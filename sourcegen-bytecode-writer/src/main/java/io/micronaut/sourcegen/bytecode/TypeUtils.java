@@ -25,9 +25,6 @@ import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import org.objectweb.asm.Type;
 
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
 /**
  * Internal bytecode type utils.
  *
@@ -38,7 +35,6 @@ import java.util.regex.Pattern;
 public final class TypeUtils {
 
     public static final Type OBJECT_TYPE = Type.getType(Object.class);
-    private static final Pattern ARRAY_PATTERN = Pattern.compile("(\\[])+$");
 
     /**
      * The descriptor of a method outside the write of an inner class: no variables of an enclosing class are in scope.
@@ -88,13 +84,11 @@ public final class TypeUtils {
     }
 
     private static String getTypeDescriptor(String className, Type... genericTypes) {
-        String internalName = getInternalName(className);
+        String internalName = io.micronaut.sourcegen.bytecode.core.TypeUtils.getInternalName(className);
         StringBuilder start = new StringBuilder(40);
-        Matcher matcher = ARRAY_PATTERN.matcher(className);
-        if (matcher.find()) {
-            int dimensions = matcher.group(0).length() / 2;
-            start.append("[".repeat(dimensions));
-        }
+        // Counted as in core's getDescriptor(String)
+        int dimensions = (className.length() - internalName.length()) / 2;
+        start.append("[".repeat(dimensions));
         start.append('L').append(internalName);
         if (genericTypes != null && genericTypes.length > 0) {
             start.append('<');
@@ -116,15 +110,6 @@ public final class TypeUtils {
 
     public static Type getType(String className) {
         return Type.getType(getTypeDescriptor(className));
-    }
-
-    private static String getInternalName(String className) {
-        String newClassName = className.replace('.', '/');
-        Matcher matcher = ARRAY_PATTERN.matcher(newClassName);
-        if (matcher.find()) {
-            newClassName = matcher.replaceFirst("");
-        }
-        return newClassName;
     }
 
 }

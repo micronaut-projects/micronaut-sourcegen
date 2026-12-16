@@ -32,8 +32,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * JVM descriptor operations shared by bytecode writers.
@@ -46,7 +44,6 @@ import java.util.regex.Pattern;
 @Internal
 public final class TypeUtils {
 
-    private static final Pattern ARRAY_PATTERN = Pattern.compile("(\\[])+$");
     private static final String OBJECT_DESCRIPTOR = "Ljava/lang/Object;";
     private static final Set<String> PRIMITIVE_NAMES = Set.of("void", "byte", "int", "boolean", "long", "char", "short", "double", "float");
 
@@ -331,7 +328,7 @@ public final class TypeUtils {
     }
 
     static String elementDescriptor(io.micronaut.inject.ast.ClassElement type) {
-        String name = type.getName().replaceAll("(\\[])+$", "");
+        String name = getInternalName(type.getName());
         String component = PRIMITIVE_NAMES.contains(name) ? primitiveDescriptor(name) : getDescriptor(name);
         return "[".repeat(type.getArrayDimensions()) + component;
     }
@@ -706,14 +703,10 @@ public final class TypeUtils {
             // descriptor: [Lcom.Example; or [I. Wrapping it again would produce L[Lcom/Example;;
             return className.replace('.', '/');
         }
-        Matcher matcher = ARRAY_PATTERN.matcher(className);
-        StringBuilder result = new StringBuilder();
-        if (matcher.find()) {
-            result.append("[".repeat(matcher.group(0).length() / 2));
-            className = matcher.replaceFirst("");
-        }
-        result.append('L').append(getInternalName(className)).append(';');
-        return result.toString();
+        String internalName = getInternalName(className);
+        // getInternalName drops only the trailing [] pairs, and its '.' to '/' keeps the length
+        int dimensions = (className.length() - internalName.length()) / 2;
+        return "[".repeat(dimensions) + 'L' + internalName + ';';
     }
 
     /**
@@ -723,7 +716,11 @@ public final class TypeUtils {
      * @return The internal name
      */
     public static String getInternalName(String className) {
-        return ARRAY_PATTERN.matcher(className.replace('.', '/')).replaceFirst("");
+        int end = className.length();
+        while (end >= 2 && className.charAt(end - 1) == ']' && className.charAt(end - 2) == '[') {
+            end -= 2;
+        }
+        return className.substring(0, end).replace('.', '/');
     }
 
     private static String primitiveDescriptor(String name) {
