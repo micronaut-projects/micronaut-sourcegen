@@ -9,7 +9,4 @@
               <!-- files="DefaultBeanContext.java|BeanDefinitionWriter.java|DefaultHttpClient.java"/> -->
 
     <suppress checks="MissingJavadocType" files=".*doc-examples.*" />
-
-    <!-- TCK suites are inherited by backend tests, and their fixtures exercise overridable methods. -->
-    <suppress checks="DesignForExtension" files="[/\\]sourcegen-bytecode-writer-tck[/\\]src[/\\]main[/\\]java[/\\]" />
 </suppressions>
