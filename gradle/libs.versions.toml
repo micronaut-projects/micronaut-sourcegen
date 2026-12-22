@@ -9,7 +9,7 @@ intellij-java-decompiler = "261.27258.209"
 
 errorprone-gradle-plugin = "5.1.1"
 error_prone_core = "2.54.0"
-nullaway = "0.14.3"
+nullaway = "0.14.4"
 
 managed-asm = "9.11.1"
 
