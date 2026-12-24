@@ -1,5 +1,8 @@
 The module Micronaut SourceGen annotations ships with annotations which you can use in your projects:
 
+[.lang-typescript]
+WARNING: These annotations generate nothing for a class written in TypeScript, because Micronaut SourceGen has no source generator for TypeScript. The following examples therefore show other languages.
+
 To use them, you need the following dependency:
 
 dependency:micronaut-sourcegen-annotations[groupId=io.micronaut.sourcegen]

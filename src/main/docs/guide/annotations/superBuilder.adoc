@@ -1,5 +1,8 @@
 To use a builder pattern with types that are using inheritance you annotate a bean with `@SuperBuilder`:
 
+[.lang-python]
+WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@SuperBuilder` will be used from Python and does not work today.
+
 snippet::io.micronaut.sourcegen.docs.superbuilder.Animal[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 
 snippet::io.micronaut.sourcegen.docs.superbuilder.Cat[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]

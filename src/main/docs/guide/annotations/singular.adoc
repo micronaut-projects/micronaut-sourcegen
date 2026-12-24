@@ -18,6 +18,9 @@ The annotation only following collection types:
 
 NOTE: The final collection is always immutable
 
+[.lang-python]
+WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@Singular` will be used from Python and does not work today.
+
 .An example of a bean with two properties annotated as singular
 snippet::io.micronaut.sourcegen.docs.singular.User[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 

@@ -2,7 +2,10 @@ The `@StagedBuilder` annotation generates a https://immutables.github.io/immutab
 
 If you annotate a type with `@StagedBuilder`, an `EmployeeStagedBuilder` class is generated at compilation-time.
 
-snippet::io.micronaut.sourcegen.docs.stagedbuilder.Employee[tags="clazz", indent=0, project-base="test-suite", source="main"]
+[.lang-python]
+WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@StagedBuilder` will be used from Python and does not work today.
+
+snippet::io.micronaut.sourcegen.docs.stagedbuilder.Employee[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin,groovy,python"]
 
 Every required property gets its own stage interface, which declares the single method that assigns that property and returns the next stage. The last of them returns `BuildFinal`, the only stage that declares the `build` method:
 
@@ -32,7 +35,7 @@ public final class EmployeeStagedBuilder {
 
 You can use the builder to create an `Employee` instance, assigning the required properties in the order they are declared in:
 
-snippet::io.micronaut.sourcegen.docs.stagedbuilder.EmployeeStagedBuilderTest[tags="test", indent=0, project-base="test-suite"]
+snippet::io.micronaut.sourcegen.docs.stagedbuilder.EmployeeStagedBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin,groovy,python"]
 
 A property is required unless the builder can leave it unassigned, which is the case for:
 

@@ -1,10 +1,13 @@
 If you annotate a type with `@Builder`, a `PersonBuilder` class is generated at compilation-time.
 
-snippet::io.micronaut.sourcegen.docs.builder.Person[tags="clazz", indent=0, project-base="test-suite", source="main"]
+[.lang-python]
+WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@Builder` will be used from Python and does not work today.
+
+snippet::io.micronaut.sourcegen.docs.builder.Person[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin,groovy,python"]
 
 You can use a https://blogs.oracle.com/javamagazine/post/exploring-joshua-blochs-builder-design-pattern-in-java[builder pattern] to create a `Person` instance:
 
-snippet::io.micronaut.sourcegen.docs.builder.PersonBuilderTest[tags="test", indent=0, project-base="test-suite"]
+snippet::io.micronaut.sourcegen.docs.builder.PersonBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin,groovy,python"]
 
 [.lang-python]
 NOTE: The generated types have no Python module yet (the Python compiler generates the modules before the sourcegen visitors run): load them with `java.type("micronaut.sourcegen.docs.builder.PersonBuilder")` until the Python source generator ships.
