@@ -2,7 +2,13 @@ plugins {
     id("io.micronaut.build.internal.sourcegen-module")
 }
 
+// Gradle ignores the repositories of the settings for a project that has its own, such as the one of the decompiler
 repositories {
+    maven {
+        name = providers.gradleProperty("mavenCentralMirrorName").get()
+        url = uri(providers.gradleProperty("mavenCentralMirrorUrl").get())
+    }
+    mavenCentral()
     maven(
         url = uri("https://www.jetbrains.com/intellij-repository/releases/")
     )
@@ -13,6 +19,7 @@ dependencies {
     api(projects.sourcegenBytecodeWriterCore)
     implementation(libs.managed.asm)
     implementation(libs.managed.asm.commons)
+    implementation(libs.managed.asm.tree)
     implementation(libs.managed.asm.util)
 
     compileOnly(mn.micronaut.core.processor) {

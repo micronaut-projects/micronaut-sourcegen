@@ -15,13 +15,16 @@
  */
 package io.micronaut.sourcegen.bytecode.tck;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
-import io.micronaut.sourcegen.model.AnnotationDef;
+import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.EnumDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.InterfaceDef;
+import io.micronaut.sourcegen.model.LambdaDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.ParameterDef;
@@ -31,6 +34,10 @@ import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.AnnotationVisitor;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.Opcodes;
 
 import javax.lang.model.element.Modifier;
 import java.io.IOException;
@@ -38,14 +45,12 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -53,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,29 +73,47 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * @since 2.2
  */
-public abstract class ByteCodeWriterTck {
+public abstract class ByteCodeWriterTck extends AbstractByteCodeWriterTck {
 
-    /**
-     * Writes one definition to class file bytes with the backend under test.
-     *
-     * <p>An implementation should assert whatever its backend guarantees about how the bytes were
-     * produced, such as verifying them or refusing a fallback path, so that a backend cannot pass
-     * the TCK by quietly declining to write the definition itself.
-     *
-     * @param definition The definition to write
-     * @return The class file bytes
-     */
-    protected abstract byte[] write(ObjectDef definition);
+    @Test
+    public void marksEveryGeneratedTypeWithAClassRetainedAnnotation() {
+        for (ObjectDef definition : List.of(
+            ClassDef.builder("example.MarkedClass").build(),
+            RecordDef.builder("example.MarkedRecord").build(),
+            EnumDef.builder("example.MarkedEnum").addEnumConstant("VALUE").build(),
+            InterfaceDef.builder("example.MarkedInterface").build(),
+            AnnotationObjectDef.builder("example.MarkedAnnotation").build()
+        )) {
+            List<AnnotationDef> annotationsBeforeEmission = definition.getAnnotations();
+            assertGeneratedMarker(write(definition.markAsGenerated()));
+            assertTrue(annotationsBeforeEmission.isEmpty());
+            assertEquals(annotationsBeforeEmission, definition.getAnnotations(), "Emission must not mutate the model");
+        }
+    }
 
-    /**
-     * Loads a definition written by {@link #write(ObjectDef)}.
-     *
-     * @param definition The definition to write and load
-     * @return The loaded class
-     * @throws ClassNotFoundException If the class cannot be loaded
-     */
-    protected final Class<?> define(ObjectDef definition) throws ClassNotFoundException {
-        return new MapClassLoader(Map.of(definition.getName(), write(definition))).loadClass(definition.getName());
+    @Test
+    public void doesNotDuplicateAnExplicitGeneratedMarker() {
+        ClassDef definition = ClassDef.builder("example.ExplicitMarker")
+            .addAnnotation(AnnotationDef.builder(ClassTypeDef.of("io.micronaut.sourcegen.annotations.GeneratedSource")).build())
+            .addAnnotation(Deprecated.class)
+            .build();
+        assertGeneratedMarker(write(definition.markAsGenerated()));
+        assertEquals(2, definition.getAnnotations().size());
+    }
+
+    private static void assertGeneratedMarker(byte[] bytes) {
+        AtomicInteger markers = new AtomicInteger();
+        new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                if (descriptor.equals("Lio/micronaut/sourcegen/annotations/GeneratedSource;")) {
+                    assertFalse(visible, "The marker must have CLASS, not RUNTIME, retention");
+                    markers.incrementAndGet();
+                }
+                return null;
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        assertEquals(1, markers.get());
     }
 
     @Test
@@ -260,46 +283,6 @@ public abstract class ByteCodeWriterTck {
     }
 
     @Test
-    public void writesWhileLoopsAndFinallyOnReturnAndThrow() throws Exception {
-        VariableDef.Local current = new VariableDef.Local("current", TypeDef.Primitive.INT);
-        ClassDef definition = ClassDef.builder("example.TckControlParity")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(MethodDef.builder("count")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("limit", TypeDef.Primitive.INT)
-                .returns(TypeDef.Primitive.INT)
-                .build((ignored, parameters) -> StatementDef.multi(
-                    current.defineAndAssign(ExpressionDef.constant(0)),
-                    current.compare(ExpressionDef.ComparisonOperation.OpType.LESS_THAN, parameters.get(0)).whileLoop(
-                        current.assign(current.math(ExpressionDef.MathBinaryOperation.OpType.ADDITION,
-                            ExpressionDef.constant(1)))
-                    ),
-                    current.returning()
-                )))
-            .addMethod(MethodDef.builder("finish")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("counter", AtomicInteger.class)
-                .addParameter("fail", TypeDef.Primitive.BOOLEAN)
-                .returns(TypeDef.Primitive.INT)
-                .build((ignored, parameters) -> StatementDef.doTry(StatementDef.multi(
-                    parameters.get(1).isTrue().doIf(
-                        ClassTypeDef.of(IllegalStateException.class).instantiate().doThrow()),
-                    ExpressionDef.constant(7).returning()
-                )).doFinally(parameters.get(0).invoke("incrementAndGet", TypeDef.Primitive.INT))))
-            .build();
-
-        Class<?> generated = define(definition);
-        assertEquals(6, generated.getMethod("count", int.class).invoke(null, 6));
-        AtomicInteger counter = new AtomicInteger();
-        Method finish = generated.getMethod("finish", AtomicInteger.class, boolean.class);
-        assertEquals(7, finish.invoke(null, counter, false));
-        InvocationTargetException exception = assertThrows(InvocationTargetException.class,
-            () -> finish.invoke(null, counter, true));
-        assertInstanceOf(IllegalStateException.class, exception.getCause());
-        assertEquals(2, counter.get());
-    }
-
-    @Test
     public void writesReflectedGenericBridgeAndGenericSignatures() throws Exception {
         FieldDef names = FieldDef.builder("names", TypeDef.parameterized(List.class, String.class))
             .addModifiers(Modifier.PUBLIC)
@@ -321,7 +304,7 @@ public abstract class ByteCodeWriterTck {
         @SuppressWarnings("unchecked")
         Function<Object, Object> function = (Function<Object, Object>) generated.getConstructor().newInstance();
         assertEquals(5, function.apply("hello"));
-        Method bridge = Arrays.stream(generated.getDeclaredMethods())
+        Method bridge = Arrays.stream(declaredMethods(generated))
             .filter(Method::isBridge)
             .findFirst()
             .orElseThrow();
@@ -331,24 +314,6 @@ public abstract class ByteCodeWriterTck {
         assertEquals("java.util.List<java.lang.String>", generated.getField("names").getGenericType().getTypeName());
         assertEquals("java.util.function.Function<java.lang.String, java.lang.Integer>",
             generated.getGenericInterfaces()[0].getTypeName());
-    }
-
-    @Test
-    public void invokesMethodsThroughInterfaceBoundTypeVariables() throws Exception {
-        TypeDef.TypeVariable variable = TypeDef.variable("T", TypeDef.of(CharSequence.class));
-        ClassDef definition = ClassDef.builder("example.TckTypeVariableInvocationParity")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(MethodDef.builder("length")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addTypeVariable(variable)
-                .addParameter("value", variable)
-                .returns(TypeDef.Primitive.INT)
-                .build((ignored, parameters) -> parameters.get(0)
-                    .invoke("length", TypeDef.Primitive.INT).returning()))
-            .build();
-
-        Class<?> generated = define(definition);
-        assertEquals(5, generated.getMethod("length", CharSequence.class).invoke(null, "hello"));
     }
 
     @Test
@@ -365,63 +330,13 @@ public abstract class ByteCodeWriterTck {
             .superclass(ClassTypeDef.of(parent))
             .build();
 
-        MapClassLoader loader = new MapClassLoader(Map.of(
+        GeneratedClassLoader loader = new GeneratedClassLoader(Map.of(
             parent.getName(), write(parent),
             child.getName(), write(child)
         ));
         Class<?> childClass = loader.loadClass(child.getName());
         assertEquals(parent.getName(), childClass.getSuperclass().getName());
         assertEquals("parent", childClass.getMethod("value").invoke(childClass.getConstructor().newInstance()));
-    }
-
-    @Test
-    public void writesReferencesToAMemberTypeByItsBinaryName() throws Exception {
-        // A member type is named when it is built, before it knows what it will be declared in, and the
-        // model is immutable - so the definition the caller holds on to keeps the simple name while the
-        // copy `addInnerType` stores carries the qualified one. A reference taken from the caller's
-        // definition therefore reads as `Inner`, which Java source resolves through scoping and a class
-        // file cannot: every name it carries is a binary name.
-        ClassDef inner = ClassDef.builder("Inner")
-            .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-            .addMethod(MethodDef.builder("name")
-                .addModifiers(Modifier.PUBLIC)
-                .returns(TypeDef.STRING)
-                .build((ignored, parameters) -> ExpressionDef.constant("inner").returning()))
-            .addMethod(MethodDef.builder("self")
-                .addModifiers(Modifier.PUBLIC)
-                .returns(ClassTypeDef.of("Inner"))
-                .build((ignored, parameters) -> ExpressionDef.nullValue().returning()))
-            .build();
-        ClassDef outer = ClassDef.builder("example.TckMemberTypeOuter")
-            .addModifiers(Modifier.PUBLIC)
-            .addInnerType(inner)
-            .addMethod(MethodDef.builder("make")
-                .addModifiers(Modifier.PUBLIC)
-                .returns(inner.asTypeDef())
-                .build((ignored, parameters) -> ExpressionDef.nullValue().returning()))
-            .addMethod(MethodDef.builder("all")
-                .addModifiers(Modifier.PUBLIC)
-                .returns(TypeDef.parameterized(ClassTypeDef.of(List.class), inner.asTypeDef()))
-                .build((ignored, parameters) -> ExpressionDef.nullValue().returning()))
-            .build();
-
-        ObjectDef member = outer.getInnerTypes().get(0);
-        assertEquals("example.TckMemberTypeOuter$Inner", member.getName());
-
-        MapClassLoader loader = new MapClassLoader(Map.of(
-            outer.getName(), write(outer),
-            member.getName(), write(member)
-        ));
-        Class<?> outerClass = loader.loadClass(outer.getName());
-        Class<?> memberClass = loader.loadClass(member.getName());
-
-        assertSame(memberClass, outerClass.getMethod("make").getReturnType());
-        assertEquals("java.util.List<example.TckMemberTypeOuter$Inner>",
-            outerClass.getMethod("all").getGenericReturnType().toString());
-        // The member type resolves a reference to itself the same way, without seeing its enclosing type
-        assertSame(memberClass, memberClass.getMethod("self").getReturnType());
-        assertEquals("inner", memberClass.getMethod("name").invoke(memberClass.getConstructor().newInstance()));
-        assertNull(outerClass.getMethod("make").invoke(outerClass.getConstructor().newInstance()));
     }
 
     @Test
@@ -457,7 +372,7 @@ public abstract class ByteCodeWriterTck {
         @SuppressWarnings("unchecked")
         Supplier<Object> supplier = (Supplier<Object>) bridgedClass.getConstructor(String.class).newInstance("value");
         assertEquals("value", supplier.get());
-        assertTrue(Arrays.stream(bridgedClass.getDeclaredMethods()).anyMatch(Method::isBridge));
+        assertTrue(Arrays.stream(declaredMethods(bridgedClass)).anyMatch(Method::isBridge));
     }
 
     @Test
@@ -627,42 +542,6 @@ public abstract class ByteCodeWriterTck {
     }
 
     @Test
-    public void writesDefaultMethodCallsOnAnInterfaceReceiverWithInvokeInterface() throws Exception {
-        MethodDef greet = MethodDef.builder("greet")
-            .addModifiers(Modifier.PUBLIC)
-            .returns(TypeDef.STRING)
-            .build((aThis, parameters) -> ExpressionDef.constant("hi").returning());
-        InterfaceDef contract = InterfaceDef.builder("example.TckDefaultCallContract")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(greet)
-            .build();
-        ClassDef implementation = ClassDef.builder("example.TckDefaultCallImpl")
-            .addModifiers(Modifier.PUBLIC)
-            .addSuperinterface(contract.asTypeDef())
-            .build();
-        ClassDef caller = ClassDef.builder("example.TckDefaultCaller")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(MethodDef.builder("call")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("target", contract.asTypeDef())
-                .returns(TypeDef.STRING)
-                // The model flags the target as a default method; the call is still virtual
-                .build((ignored, parameters) -> new ExpressionDef.InvokeInstanceMethod(
-                    parameters.get(0), greet, true, List.of()).returning()))
-            .build();
-
-        MapClassLoader loader = new MapClassLoader(Map.of(
-            contract.getName(), write(contract),
-            implementation.getName(), write(implementation),
-            caller.getName(), write(caller)
-        ));
-        Object instance = loader.loadClass(implementation.getName()).getConstructor().newInstance();
-        Class<?> callerClass = loader.loadClass(caller.getName());
-
-        assertEquals("hi", callerClass.getMethod("call", loader.loadClass(contract.getName())).invoke(null, instance));
-    }
-
-    @Test
     public void writesArrayConstantsAndMultiDimensionalArrays() throws Exception {
         ClassDef definition = ClassDef.builder("example.TckArrayParity")
             .addModifiers(Modifier.PUBLIC)
@@ -737,32 +616,6 @@ public abstract class ByteCodeWriterTck {
     }
 
     @Test
-    public void writesUnboxingOfAnyNumberAndCastsThroughUnrelatedTypes() throws Exception {
-        ClassDef definition = ClassDef.builder("example.TckUnboxParity")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(MethodDef.builder("asInt")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("value", TypeDef.OBJECT)
-                .returns(TypeDef.Primitive.INT)
-                // A Long held in an Object still unboxes to an int, as it does with the ASM backend
-                .build((ignored, parameters) -> parameters.get(0).cast(TypeDef.Primitive.INT).returning()))
-            .addMethod(MethodDef.builder("boxThenCast")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("value", TypeDef.Primitive.INT)
-                .returns(TypeDef.STRING)
-                // Boxing into an unrelated reference type must stay verifiable
-                .build((ignored, parameters) -> parameters.get(0).cast(TypeDef.STRING).returning()))
-            .build();
-
-        Class<?> generated = define(definition);
-
-        assertEquals(7, generated.getMethod("asInt", Object.class).invoke(null, 7L));
-        assertEquals(7, generated.getMethod("asInt", Object.class).invoke(null, 7));
-        assertThrows(InvocationTargetException.class,
-            () -> generated.getMethod("boxThenCast", int.class).invoke(null, 1));
-    }
-
-    @Test
     public void writesConstructorsWhoseSuperCallUsesAnEarlierLocal() throws Exception {
         MethodDef superConstructor = MethodDef.constructor(
             List.of(ParameterDef.of("initialValue", TypeDef.Primitive.INT)), Modifier.PUBLIC);
@@ -784,72 +637,6 @@ public abstract class ByteCodeWriterTck {
         Object instance = generated.getConstructor(int.class).newInstance(4);
 
         assertEquals(12, ((java.util.concurrent.atomic.AtomicInteger) instance).get());
-    }
-
-    @Test
-    public void writesSwitchesSharingOneBodyAcrossManyKeys() throws Exception {
-        // A wither-style dispatch maps many keys onto one statement; emitting that body once per
-        // key is what pushed micronaut-core's generated dispatch past the 64KB method limit
-        ExpressionDef.Constant[] keys = new ExpressionDef.Constant[60];
-        Map<ExpressionDef.Constant, StatementDef> cases = new LinkedHashMap<>();
-        MethodDef method = MethodDef.builder("classify")
-            .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-            .addParameter("index", TypeDef.Primitive.INT)
-            .returns(TypeDef.STRING)
-            .build((ignored, parameters) -> {
-                StatementDef shared = ExpressionDef.constant("shared").returning();
-                for (int i = 0; i < keys.length; i++) {
-                    keys[i] = ExpressionDef.constant(i);
-                    cases.put(keys[i], i == keys.length - 1 ? ExpressionDef.constant("last").returning() : shared);
-                }
-                return StatementDef.multi(
-                    parameters.get(0).asStatementSwitch(TypeDef.STRING, cases, ExpressionDef.constant("none").returning())
-                );
-            });
-        ClassDef definition = ClassDef.builder("example.TckSharedSwitchParity")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(method)
-            .build();
-
-        byte[] bytes = write(definition);
-        Class<?> generated = new MapClassLoader(Map.of(definition.getName(), bytes))
-            .loadClass(definition.getName());
-
-        assertEquals("shared", generated.getMethod("classify", int.class).invoke(null, 0));
-        assertEquals("shared", generated.getMethod("classify", int.class).invoke(null, 30));
-        assertEquals("last", generated.getMethod("classify", int.class).invoke(null, keys.length - 1));
-        assertEquals("none", generated.getMethod("classify", int.class).invoke(null, 999));
-        // Two distinct bodies, not sixty: the shared body is emitted once
-        assertTrue(bytes.length < 2000, () -> "Expected a compact switch, got " + bytes.length + " bytes");
-    }
-
-    @Test
-    public void writesNestedCastsWithoutUnboxingAndReboxingAReference() throws Exception {
-        ClassDef definition = ClassDef.builder("example.TckNestedCastParity")
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(MethodDef.builder("asBoolean")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("value", TypeDef.OBJECT)
-                .returns(ClassTypeDef.of(Boolean.class))
-                // A Kotlin default argument produces exactly this shape: the property value is
-                // cast to the primitive and then back to its wrapper. Emitting both casts would
-                // unbox a null and throw, so only the outer cast belongs in the bytecode.
-                .build((ignored, parameters) -> new ExpressionDef.Cast(ClassTypeDef.of(Boolean.class),
-                    new ExpressionDef.Cast(TypeDef.Primitive.BOOLEAN, parameters.get(0))).returning()))
-            .addMethod(MethodDef.builder("narrow")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("value", TypeDef.Primitive.INT)
-                .returns(TypeDef.Primitive.LONG)
-                // A primitive cast of something that is not Object is a real conversion and stays
-                .build((ignored, parameters) -> new ExpressionDef.Cast(TypeDef.Primitive.LONG,
-                    new ExpressionDef.Cast(TypeDef.Primitive.BYTE, parameters.get(0))).returning()))
-            .build();
-
-        Class<?> generated = define(definition);
-
-        assertEquals(Boolean.TRUE, generated.getMethod("asBoolean", Object.class).invoke(null, Boolean.TRUE));
-        assertNull(generated.getMethod("asBoolean", Object.class).invoke(null, new Object[] {null}));
-        assertEquals(1L, generated.getMethod("narrow", int.class).invoke(null, 257));
     }
 
     @Test
@@ -923,7 +710,7 @@ public abstract class ByteCodeWriterTck {
                 .build((ignored, parameters) -> ExpressionDef.constant("Ada").returning()))
             .build();
 
-        MapClassLoader loader = new MapClassLoader(Map.of(
+        GeneratedClassLoader loader = new GeneratedClassLoader(Map.of(
             contract.getName(), write(contract),
             implementation.getName(), write(implementation)
         ));
@@ -965,38 +752,6 @@ public abstract class ByteCodeWriterTck {
         assertSame(constants[1], beta);
         assertEquals("tagged", generated.getMethod("tag").invoke(beta));
         assertArrayEquals(constants, (Object[]) generated.getMethod("values").invoke(null));
-    }
-
-    @Test
-    public void writesTryWhoseCatchCompletesInsideAnIfBranch() throws Exception {
-        ClassTypeDef self = ClassTypeDef.of("example.TckTryCompletionParity");
-        MethodDef boom = MethodDef.builder("boom")
-            .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-            .returns(TypeDef.STRING)
-            .build((ignored, parameters) -> ClassTypeDef.of(IllegalStateException.class)
-                .instantiate(ExpressionDef.constant("boom")).doThrow());
-        ClassDef definition = ClassDef.builder(self.getName())
-            .addModifiers(Modifier.PUBLIC)
-            .addMethod(boom)
-            .addMethod(MethodDef.builder("pick")
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .addParameter("flag", TypeDef.Primitive.BOOLEAN)
-                .returns(TypeDef.STRING)
-                .build((ignored, parameters) -> StatementDef.multi(
-                    parameters.get(0).isTrue().doIfElse(
-                        StatementDef.doTry(self.invokeStatic(boom).returning())
-                            .doCatch(RuntimeException.class, exception -> StatementDef.multi()),
-                        ExpressionDef.constant("else").returning()
-                    ),
-                    ExpressionDef.constant("after").returning()
-                )))
-            .build();
-
-        Class<?> generated = define(definition);
-
-        // The caught exception must not fall through into the else branch
-        assertEquals("after", generated.getMethod("pick", boolean.class).invoke(null, true));
-        assertEquals("else", generated.getMethod("pick", boolean.class).invoke(null, false));
     }
 
     @Test
@@ -1051,9 +806,139 @@ public abstract class ByteCodeWriterTck {
         assertEquals(1, generated.getField("initializations").get(null));
     }
 
-    @Retention(RetentionPolicy.RUNTIME)
-    @Target(ElementType.PARAMETER)
-    private @interface ParameterMarker {
+    @Test
+    public void writesSuperConstructorCallsThatNameTheSuperType() throws Exception {
+        var objectConstructor = Object.class.getConstructor();
+        ClassDef definition = ClassDef.builder("example.TckNamedSuperConstructor")
+            .addModifiers(Modifier.PUBLIC)
+            .superclass(ClassTypeDef.of(Object.class))
+            .addMethod(MethodDef.constructor()
+                .addModifiers(Modifier.PUBLIC)
+                .build((aThis, parameters) -> aThis.superRef(ClassTypeDef.of(Object.class))
+                    .invokeConstructor(objectConstructor)))
+            .build();
+
+        Class<?> generated = define(definition);
+
+        assertNotNull(generated.getConstructor().newInstance());
+    }
+
+    @Test
+    public void writesSuperCallsToASuperclassMethodAndAnInterfaceDefaultMethod() throws Exception {
+        ClassTypeDef iteratorType = ClassTypeDef.of(Iterator.class);
+        Method removeMethod = Iterator.class.getMethod("remove");
+        Method toStringMethod = Object.class.getMethod("toString");
+        ClassDef definition = ClassDef.builder("example.TckNamedSuperMethods")
+            .addModifiers(Modifier.PUBLIC)
+            .addSuperinterface(iteratorType)
+            .addMethod(MethodDef.builder("hasNext").addModifiers(Modifier.PUBLIC).returns(boolean.class)
+                .build((aThis, parameters) -> ExpressionDef.constant(false).returning()))
+            .addMethod(MethodDef.builder("next").addModifiers(Modifier.PUBLIC).returns(Object.class)
+                .build((aThis, parameters) -> ExpressionDef.nullValue().returning()))
+            .addMethod(MethodDef.builder("remove").addModifiers(Modifier.PUBLIC)
+                .build((aThis, parameters) -> aThis.superRef(iteratorType)
+                    .invoke(removeMethod)))
+            .addMethod(MethodDef.builder("toString").addModifiers(Modifier.PUBLIC).returns(String.class)
+                // Dispatched virtually, super.toString() would recurse
+                .build((aThis, parameters) -> aThis.superRef(ClassTypeDef.of(Object.class))
+                    .invoke(toStringMethod).returning()))
+            .build();
+
+        Class<?> generated = define(definition);
+        Iterator<?> instance = (Iterator<?>) generated.getConstructor().newInstance();
+
+        // The default Iterator.remove() throws
+        assertThrows(UnsupportedOperationException.class, instance::remove);
+        assertTrue(instance.toString().startsWith(generated.getName() + "@"), instance.toString());
+    }
+
+    @Test
+    public void writesNamesContainingDollarSigns() throws Exception {
+        FieldDef field = FieldDef.builder("$field", String.class).addModifiers(Modifier.PRIVATE).build();
+        MethodDef getter = MethodDef.builder("$get").addModifiers(Modifier.PUBLIC).returns(String.class)
+            .build((aThis, parameters) -> aThis.field(field).returning());
+        ClassDef definition = ClassDef.builder("example.$TckHolder$Definition")
+            .addModifiers(Modifier.PUBLIC)
+            .addField(field)
+            .addMethod(getter)
+            .addMethod(MethodDef.builder("$copy").addModifiers(Modifier.PUBLIC)
+                .addParameter("$value", String.class)
+                .returns(String.class)
+                .build((aThis, parameters) -> StatementDef.multi(
+                    aThis.field(field).put(parameters.get(0)),
+                    aThis.invoke(getter).newLocal("$local", local -> local.returning())
+                )))
+            .build();
+
+        Class<?> generated = define(definition);
+        Object instance = generated.getConstructor().newInstance();
+
+        assertEquals("copied", generated.getMethod("$copy", String.class).invoke(instance, "copied"));
+        assertEquals("copied", generated.getMethod("$get").invoke(instance));
+    }
+
+    @Test
+    public void writesInstanceOfANestedType() throws Exception {
+        ClassDef definition = ClassDef.builder("example.TckInstanceOfNested")
+            .addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("isEntry").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter("value", Object.class)
+                .returns(boolean.class)
+                .build((ignored, parameters) ->
+                    new ExpressionDef.InstanceOf(parameters.get(0), ClassTypeDef.of(Map.Entry.class)).returning()))
+            .build();
+
+        Method isEntry = define(definition).getMethod("isEntry", Object.class);
+
+        assertEquals(true, isEntry.invoke(null, Map.entry("key", "value")));
+        assertEquals(false, isEntry.invoke(null, "value"));
+    }
+
+    @Test
+    public void writesAccessToAFieldOfAnotherType() throws Exception {
+        ClassTypeDef otherType = ClassTypeDef.of("example.TckFieldOwner");
+        ClassDef other = ClassDef.builder(otherType.getName())
+            .addModifiers(Modifier.PUBLIC)
+            .addField(FieldDef.builder("name", String.class).addModifiers(Modifier.PUBLIC).build())
+            .build();
+        ClassDef accessor = ClassDef.builder("example.TckFieldAccessor")
+            .addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("read").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter("value", Object.class)
+                .returns(String.class)
+                .build((ignored, parameters) -> new VariableDef.Field(
+                    parameters.get(0).cast(otherType), otherType, "name", TypeDef.STRING).returning()))
+            .build();
+
+        GeneratedClassLoader loader = new GeneratedClassLoader(Map.of(
+            other.getName(), write(other),
+            accessor.getName(), write(accessor)
+        ));
+        Class<?> otherClass = loader.loadClass(other.getName());
+        Object owner = otherClass.getConstructor().newInstance();
+        otherClass.getField("name").set(owner, "owned");
+
+        assertEquals("owned", loader.loadClass(accessor.getName()).getMethod("read", Object.class).invoke(null, owner));
+    }
+
+    @Test
+    public void writesArrayAnnotationMembersAndNestedArrayInitializers() throws Exception {
+        ClassDef definition = ClassDef.builder("example.TckArrayMembers")
+            .addModifiers(Modifier.PUBLIC)
+            .addAnnotation(AnnotationDef.builder(TypeMarker.class)
+                .addMember("value", new String[] {"unchecked", "rawtypes"})
+                .build())
+            .addMethod(MethodDef.builder("matrix").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .returns(TypeDef.STRING.array(2))
+                .build((ignored, parameters) -> TypeDef.STRING.array(2).instantiate(List.of(
+                    TypeDef.STRING.array().instantiate(List.of(ExpressionDef.constant("a")))
+                )).returning()))
+            .build();
+
+        Class<?> generated = define(definition);
+
+        assertArrayEquals(new String[] {"unchecked", "rawtypes"}, generated.getAnnotation(TypeMarker.class).value());
+        assertArrayEquals(new String[][] {{"a"}}, (String[][]) generated.getMethod("matrix").invoke(null));
     }
 
     private static MethodDef binaryMethod(String name,
@@ -1078,22 +963,93 @@ public abstract class ByteCodeWriterTck {
             .build((ignored, parameters) -> parameters.get(0).compare(operation, parameters.get(1)).returning());
     }
 
-    private static final class MapClassLoader extends ClassLoader {
-        private final Map<String, byte[]> classes;
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.PARAMETER)
+    private @interface ParameterMarker {
+    }
 
-        private MapClassLoader(Map<String, byte[]> classes) {
-            super(ByteCodeWriterTck.class.getClassLoader());
-            this.classes = new LinkedHashMap<>(classes);
-        }
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.TYPE)
+    private @interface TypeMarker {
+        String[] value();
+    }
 
-        @Override
-        protected Class<?> findClass(String name) throws ClassNotFoundException {
-            byte[] bytes = classes.get(name);
-            if (bytes == null) {
-                return super.findClass(name);
-            }
-            return defineClass(name, bytes, 0, bytes.length);
-        }
+    @Test
+    public void writesLambdasDeclaredInsideNestedBlocks() throws Exception {
+        LambdaDef supplier = ClassTypeDef.of(Supplier.class).getLambda(Map.of("T", TypeDef.STRING));
+        VariableDef.Local top = new VariableDef.Local("top", ClassTypeDef.of(Supplier.class));
+        ClassDef definition = ClassDef.builder("example.TckNestedBlockLambdas")
+            .addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("afterTopLevel")
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .addParameter("value", TypeDef.STRING)
+                .returns(TypeDef.OBJECT)
+                .build((ignored, parameters) -> StatementDef.multi(
+                    top.defineAndAssign(prefixed(supplier, "top:", parameters.get(1))),
+                    parameters.get(0).isTrue().doIf(
+                        prefixed(supplier, "if:", parameters.get(1)).invoke().returning()),
+                    top.invoke("get", TypeDef.OBJECT).returning()
+                )))
+            .addMethod(MethodDef.builder("branch")
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .addParameter("value", TypeDef.STRING)
+                .returns(TypeDef.OBJECT)
+                .build((ignored, parameters) -> parameters.get(0).isTrue().doIfElse(
+                    prefixed(supplier, "if:", parameters.get(1)).invoke().returning(),
+                    prefixed(supplier, "else:", parameters.get(1)).invoke().returning()
+                )))
+            .addMethod(MethodDef.builder("caught")
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addParameter("value", TypeDef.STRING)
+                .returns(TypeDef.OBJECT)
+                .build((ignored, parameters) -> StatementDef.doTry(
+                    ClassTypeDef.of(IllegalStateException.class).instantiate(parameters.get(0)).doThrow()
+                ).doCatch(IllegalStateException.class, exception -> prefixed(supplier, "catch:", parameters.get(0))
+                    .invoke().returning())))
+            .build();
+
+        Class<?> generated = define(definition);
+
+        // A lambda in a nested block must not be linked to the one declared before it in the method body
+        Method afterTopLevel = generated.getMethod("afterTopLevel", boolean.class, String.class);
+        assertEquals("if:value", afterTopLevel.invoke(null, true, "value"));
+        assertEquals("top:value", afterTopLevel.invoke(null, false, "value"));
+        Method branch = generated.getMethod("branch", boolean.class, String.class);
+        assertEquals("if:value", branch.invoke(null, true, "value"));
+        assertEquals("else:value", branch.invoke(null, false, "value"));
+        assertEquals("catch:value", generated.getMethod("caught", String.class).invoke(null, "value"));
+    }
+
+    @Test
+    public void writesThisInsideANestedBlockOfALambdaBody() throws Exception {
+        LambdaDef supplier = ClassTypeDef.of(Supplier.class).getLambda(Map.of("T", TypeDef.STRING));
+        FieldDef name = FieldDef.builder("name", TypeDef.STRING).addModifiers(Modifier.PUBLIC).build();
+        ClassDef definition = ClassDef.builder("example.TckLambdaNestedThis")
+            .addModifiers(Modifier.PUBLIC)
+            .addField(name)
+            .addMethod(MethodDef.builder("describe")
+                .addModifiers(Modifier.PUBLIC)
+                .addParameter("named", TypeDef.Primitive.BOOLEAN)
+                .returns(TypeDef.OBJECT)
+                .build((aThis, parameters) -> supplier.implement((ignored, lambdaParameters) -> StatementDef.multi(
+                    parameters.get(0).isTrue().doIf(aThis.field(name).returning()),
+                    ExpressionDef.constant("anonymous").returning()
+                )).invoke().returning()))
+            .build();
+
+        Class<?> generated = define(definition);
+        Object value = generated.getConstructor().newInstance();
+        generated.getField("name").set(value, "Ada");
+
+        Method describe = generated.getMethod("describe", boolean.class);
+        assertEquals("Ada", describe.invoke(value, true));
+        assertEquals("anonymous", describe.invoke(value, false));
+    }
+
+    private static ExpressionDef.Lambda prefixed(LambdaDef supplier, String prefix, ExpressionDef value) {
+        return supplier.implement((ignored, parameters) -> ExpressionDef.constant(prefix)
+            .invoke("concat", TypeDef.STRING, value).returning());
     }
 }
-

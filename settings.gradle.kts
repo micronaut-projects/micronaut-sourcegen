@@ -1,12 +1,16 @@
 pluginManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty("mavenCentralMirrorName").get()
+            url = uri(providers.gradleProperty("mavenCentralMirrorUrl").get())
+        }
         gradlePluginPortal()
         mavenCentral()
     }
 }
 
 plugins {
-    id("io.micronaut.build.shared.settings") version "8.1.3"
+    id("io.micronaut.build.shared.settings") version "8.4.0"
 }
 
 rootProject.name = "sourcegen-parent"
@@ -27,6 +31,7 @@ include("sourcegen-bom")
 include("test-suite-java")
 include("test-suite-bytecode")
 include("test-suite-bytecode-jdk")
+include("test-suite-differential")
 // Needs micronaut-core 5.3 (micronaut-projects/micronaut-core#13179 compiles the generated sources in
 // the Groovy compilation); the Groovy sources of the documentation snippets are kept here and verified against a core
 // 5.3 snapshot until then.
@@ -46,6 +51,10 @@ configure<io.micronaut.build.MicronautBuildSettingsExtension> {
 
 dependencyResolutionManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty("mavenCentralMirrorName").get()
+            url = uri(providers.gradleProperty("mavenCentralMirrorUrl").get())
+        }
         mavenCentral()
     }
 }

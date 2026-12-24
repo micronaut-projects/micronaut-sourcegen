@@ -6,6 +6,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.sourcegen.bytecode.tck.GeneratedClassLoader;
 import io.micronaut.sourcegen.custom.visitor.GenerateLambdaVisitor;
 import io.micronaut.sourcegen.custom.visitor.innerTypes.GenerateInnerTypeInEnumVisitor;
 import io.micronaut.sourcegen.model.AnnotationDef;
@@ -42,7 +43,6 @@ import java.io.StringWriter;
 import java.lang.reflect.AnnotatedArrayType;
 import java.lang.reflect.AnnotatedParameterizedType;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Type;
 import java.lang.reflect.Method;
 import java.util.AbstractList;
 import java.util.Arrays;
@@ -2799,19 +2799,19 @@ class test/MyClass {
 
   // access flags 0x1
   public interceptedTarget()Ljava/lang/Object;
-   L0
+    TRYCATCHBLOCK L0 L1 L2 null
+    TRYCATCHBLOCK L2 L3 L2 null
+   L4
     ALOAD 0
     GETFIELD test/MyClass.target : Ltest/SomeTarget;
     ASTORE 1
     ALOAD 1
-    IFNONNULL L1
-    TRYCATCHBLOCK L2 L3 L4 null
-    TRYCATCHBLOCK L4 L5 L4 null
+    IFNONNULL L5
     ALOAD 0
     DUP
     ASTORE 2
     MONITORENTER
-   L2
+   L0
     ALOAD 0
     GETFIELD test/MyClass.target : Ltest/SomeTarget;
     ASTORE 1
@@ -2826,22 +2826,22 @@ class test/MyClass {
    L6
     ALOAD 2
     MONITOREXIT
-   L3
+   L1
     GOTO L7
-   L4
+   L2
     ASTORE 3
     ALOAD 2
     MONITOREXIT
-   L5
+   L3
     ALOAD 3
     ATHROW
    L7
-   L1
+   L5
     ALOAD 0
     GETFIELD test/MyClass.target : Ltest/SomeTarget;
     ARETURN
    L8
-    LOCALVARIABLE target Ltest/SomeTarget; L0 L8 1
+    LOCALVARIABLE target Ltest/SomeTarget; L4 L8 1
 }
 """, bytecode);
 
@@ -2925,41 +2925,49 @@ class test/MyClass {
   // access flags 0x1
   public interceptedTarget()Ljava/lang/Object;
     TRYCATCHBLOCK L0 L1 L2 null
+    TRYCATCHBLOCK L3 L4 L2 null
+    TRYCATCHBLOCK L5 L6 L2 null
    L0
     ALOAD 0
     GETFIELD test/MyClass.myField : Ljava/lang/Integer;
-    IFNONNULL L3
+    IFNONNULL L7
     ICONST_1
     INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
     ASTORE 1
+   L1
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Hello"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 1
     ARETURN
    L3
+   L7
     ALOAD 0
     GETFIELD test/MyClass.myField : Ljava/lang/Integer;
-    IFNULL L4
+    IFNULL L8
     ICONST_2
     INVOKESTATIC java/lang/Integer.valueOf (I)Ljava/lang/Integer;
     ASTORE 2
+   L4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Hello"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 2
     ARETURN
-   L4
+   L5
+   L8
     ALOAD 0
     GETFIELD test/MyClass.myField : Ljava/lang/Integer;
     ASTORE 3
+   L6
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Hello"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 3
     ARETURN
-   L1
-    GOTO L5
+   L9
+   L10
+    GOTO L11
    L2
     ASTORE 4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
@@ -2967,8 +2975,8 @@ class test/MyClass {
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 4
     ATHROW
-    GOTO L5
-   L5
+    GOTO L11
+   L11
 }
 """, bytecode);
 
@@ -2979,23 +2987,24 @@ class MyClass {
    private Integer myField;
 
    public Object interceptedTarget() {
+      Integer var1;
       try {
-         if (this.myField == null) {
-            Integer var1 = 1;
-            System.out.println("Hello");
-            return var1;
-         } else if (this.myField != null) {
-            Integer var2 = 2;
-            System.out.println("Hello");
-            return var2;
-         } else {
+         if (this.myField != null) {
+            if (this.myField != null) {
+               Integer var2 = 2;
+               return var2;
+            }
+
             Integer var3 = this.myField;
-            System.out.println("Hello");
             return var3;
          }
+
+         var1 = 1;
       } finally {
          System.out.println("Hello");
       }
+
+      return var1;
    }
 }
 """, decompileToJava(bytes));
@@ -3052,12 +3061,12 @@ class test/MyClass {
 
   // access flags 0x1
   public swap(Ljava/lang/Object;)Ljava/lang/Object;
-   L0
+    TRYCATCHBLOCK L0 L1 L2 null
+   L3
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Hello"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
-    TRYCATCHBLOCK L1 L2 L3 null
-   L1
+   L0
    L4
     ALOAD 0
     GETFIELD test/MyClass.target : Ljava/lang/Object;
@@ -3067,26 +3076,28 @@ class test/MyClass {
     PUTFIELD test/MyClass.target : Ljava/lang/Object;
     ALOAD 2
     ASTORE 3
+   L1
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 3
     ARETURN
    L5
-    LOCALVARIABLE target Ljava/lang/Object; L4 L5 2
+   L6
+   L7
+    GOTO L8
    L2
-    GOTO L6
-   L3
     ASTORE 4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 4
     ATHROW
-    GOTO L6
-   L6
-   L7
-    LOCALVARIABLE arg1 Ljava/lang/Object; L0 L7 1
+    GOTO L8
+   L8
+   L9
+    LOCALVARIABLE target Ljava/lang/Object; L4 L6 2
+    LOCALVARIABLE arg1 Ljava/lang/Object; L3 L9 1
 }
 """, bytecode);
 
@@ -3099,14 +3110,16 @@ class MyClass {
    public Object swap(Object arg1) {
       System.out.println("Hello");
 
+      Object var3;
       try {
          Object target = this.target;
          this.target = arg1;
-         System.out.println("World");
-         return target;
+         var3 = target;
       } finally {
          System.out.println("World");
       }
+
+      return var3;
    }
 }
 """, decompileToJava(bytes));
@@ -3331,111 +3344,120 @@ class test/MyClass {
 
   // access flags 0x1
   public bothReturn(Z)Ljava/lang/String;
+    TRYCATCHBLOCK L0 L1 L2 null
+    TRYCATCHBLOCK L3 L4 L2 null
+   L5
    L0
-    TRYCATCHBLOCK L1 L2 L3 null
-   L1
     ILOAD 1
     ICONST_1
-    IF_ICMPNE L4
+    IF_ICMPNE L6
     LDC "a"
     ASTORE 2
+   L1
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 2
     ARETURN
-   L5
-   L4
+   L3
+   L6
     LDC "b"
     ASTORE 3
+   L4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 3
     ARETURN
+   L7
+   L8
+    GOTO L9
    L2
-    GOTO L6
-   L3
     ASTORE 4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 4
     ATHROW
-    GOTO L6
-   L6
-   L7
-    LOCALVARIABLE flag Z L0 L7 1
+    GOTO L9
+   L9
+   L10
+    LOCALVARIABLE flag Z L5 L10 1
 
   // access flags 0x1
   public elseFallsThrough(Z)V
+    TRYCATCHBLOCK L0 L1 L2 null
+    TRYCATCHBLOCK L3 L4 L2 null
+   L5
    L0
-    TRYCATCHBLOCK L1 L2 L3 null
-   L1
     ILOAD 1
     ICONST_1
-    IF_ICMPNE L4
+    IF_ICMPNE L6
+   L1
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     RETURN
-   L5
-   L4
+   L3
+   L6
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Else"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
-   L2
+   L4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
-    GOTO L6
-   L3
+    GOTO L7
+   L2
     ASTORE 2
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 2
     ATHROW
-    GOTO L6
-   L6
-    RETURN
+    GOTO L7
    L7
-    LOCALVARIABLE flag Z L0 L7 1
+    RETURN
+   L8
+    LOCALVARIABLE flag Z L5 L8 1
 
   // access flags 0x1
   public thenFallsThrough(Z)V
+    TRYCATCHBLOCK L0 L1 L2 null
+   L3
    L0
-    TRYCATCHBLOCK L1 L2 L3 null
-   L1
     ILOAD 1
     ICONST_1
     IF_ICMPNE L4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Then"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
-   L5
+    GOTO L5
    L4
+   L1
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     RETURN
-   L2
+   L6
+   L5
+   L7
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
-    GOTO L6
-   L3
+    GOTO L8
+   L2
     ASTORE 2
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 2
     ATHROW
-    GOTO L6
-   L6
+    GOTO L8
+   L8
     RETURN
-   L7
-    LOCALVARIABLE flag Z L0 L7 1
+   L9
+    LOCALVARIABLE flag Z L3 L9 1
 }
 """, bytecode);
 
@@ -3444,29 +3466,27 @@ package test;
 
 class MyClass {
    public String bothReturn(boolean flag) {
+      String var2;
       try {
-         if (flag) {
-            String var2 = "a";
-            System.out.println("World");
-            return var2;
-         } else {
+         if (!flag) {
             String var3 = "b";
-            System.out.println("World");
             return var3;
          }
+
+         var2 = "a";
       } finally {
          System.out.println("World");
       }
+
+      return var2;
    }
 
    public void elseFallsThrough(boolean flag) {
       try {
-         if (flag) {
-            System.out.println("World");
+         if (!flag) {
+            System.out.println("Else");
             return;
          }
-
-         System.out.println("Else");
       } finally {
          System.out.println("World");
       }
@@ -3477,12 +3497,12 @@ class MyClass {
       try {
          if (flag) {
             System.out.println("Then");
+            return;
          }
-
-         System.out.println("World");
       } finally {
          System.out.println("World");
       }
+
    }
 }
 """, decompileToJava(bytes));
@@ -3527,37 +3547,37 @@ class test/MyClass {
 
   // access flags 0x1
   public run(Ljava/lang/Object;)V
-   L0
-    TRYCATCHBLOCK L1 L2 L3 null
-   L1
+    TRYCATCHBLOCK L0 L1 L2 null
+    TRYCATCHBLOCK L2 L3 L2 null
     TRYCATCHBLOCK L4 L5 L6 null
-    TRYCATCHBLOCK L6 L7 L6 null
+   L7
+   L4
     ALOAD 1
     DUP
     ASTORE 2
     MONITORENTER
-   L4
+   L0
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "Hello"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     ALOAD 2
     MONITOREXIT
-   L5
+   L1
     GOTO L8
-   L6
+   L2
     ASTORE 3
     ALOAD 2
     MONITOREXIT
-   L7
+   L3
     ALOAD 3
     ATHROW
    L8
-   L2
+   L5
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
     INVOKEVIRTUAL java/io/PrintStream.println (Ljava/lang/String;)V
     GOTO L9
-   L3
+   L6
     ASTORE 4
     GETSTATIC java/lang/System.out : Ljava/io/PrintStream;
     LDC "World"
@@ -3568,7 +3588,7 @@ class test/MyClass {
    L9
     RETURN
    L10
-    LOCALVARIABLE monitor Ljava/lang/Object; L0 L10 1
+    LOCALVARIABLE monitor Ljava/lang/Object; L7 L10 1
 }
 """, bytecode);
 
@@ -3883,16 +3903,7 @@ public class example/Outer {
 
         // Both have to load through one loader for the outer class to resolve the type it names
         Map<String, byte[]> generated = Map.of("example.Outer", bytes, "example.Outer$Inner", innerBytes);
-        ClassLoader classLoader = new ClassLoader(getClass().getClassLoader()) {
-            @Override
-            protected Class<?> findClass(String name) throws ClassNotFoundException {
-                byte[] classBytes = generated.get(name);
-                if (classBytes == null) {
-                    return super.findClass(name);
-                }
-                return defineClass(name, classBytes, 0, classBytes.length);
-            }
-        };
+        ClassLoader classLoader = new GeneratedClassLoader(generated);
         Class<?> outerClass = classLoader.loadClass("example.Outer");
         assertEquals(classLoader.loadClass("example.Outer$Inner"),
             outerClass.getDeclaredMethod("make").getReturnType());
@@ -6670,11 +6681,7 @@ public final class example/MyRecord extends java/lang/Record {
     }
 
     private Class<?> defineClass(String name, byte[] bytes) {
-        return new ClassLoader(getClass().getClassLoader()) {
-            Class<?> define() {
-                return defineClass(name, bytes, 0, bytes.length);
-            }
-        }.define();
+        return GeneratedClassLoader.defineDirectly(name, bytes);
     }
 
     @Retention(RetentionPolicy.RUNTIME)

@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen.bytecode.statement;
 
+import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.bytecode.AbstractConditionalWriter;
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.model.StatementDef;
@@ -35,8 +36,15 @@ final class IfElseStatementWriter extends AbstractConditionalWriter implements S
         pushElseConditionalExpression(generatorAdapter, context, ifStatement.condition(), elseLabel);
         Label end = new Label();
         StatementWriter.of(ifStatement.statement()).writeScoped(generatorAdapter, context, finallyBlock);
-        generatorAdapter.visitLabel(end);
+        // A then branch that completes continues after the statement, not into the else branch
+        boolean completes = Completion.BYTECODE.canCompleteNormally(ifStatement.statement());
+        if (completes) {
+            generatorAdapter.goTo(end);
+        }
         generatorAdapter.visitLabel(elseLabel);
         StatementWriter.of(ifStatement.elseStatement()).writeScoped(generatorAdapter, context, finallyBlock);
+        if (completes) {
+            generatorAdapter.visitLabel(end);
+        }
     }
 }

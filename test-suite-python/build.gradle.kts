@@ -12,6 +12,8 @@ dependencies {
     testImplementation(mn.micronaut.context.python)
 
     implementation(projects.sourcegenAnnotations)
+    // The Java class the Python compiler writes for an enum has a @JsonValue
+    implementation(mn.jackson.annotations)
     testImplementation(mnTest.micronaut.test.junit5)
     testImplementation(mnTest.junit.jupiter.api)
 

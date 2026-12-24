@@ -3,6 +3,8 @@ plugins {
 }
 
 dependencies {
+    implementation(projects.sourcegenAnnotations)
+
     compileOnly(mn.micronaut.core.processor) {
         exclude("io.micronaut.sourcegen")
     }
@@ -14,6 +16,7 @@ dependencies {
         exclude("io.micronaut.sourcegen")
     }
     testImplementation(mnTest.junit.jupiter.api)
+    testImplementation(mnTest.junit.jupiter.params)
 
     testRuntimeOnly(mnTest.junit.jupiter.engine)
 }
