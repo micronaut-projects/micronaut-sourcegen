@@ -1,5 +1,8 @@
 If you annotate a type with `@Builder`, a `PersonBuilder` class is generated at compilation-time.
 
+[.lang-groovy]
+NOTE: A Groovy project needs Micronaut Core 5.3 or later to use the generated classes, because earlier versions do not compile them with the Groovy sources.
+
 [.lang-python]
 WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@Builder` will be used from Python and does not work today.
 
@@ -10,6 +13,6 @@ You can use a https://blogs.oracle.com/javamagazine/post/exploring-joshua-blochs
 snippet::io.micronaut.sourcegen.docs.builder.PersonBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin,groovy,python"]
 
 [.lang-python]
-NOTE: The generated types have no Python module yet (the Python compiler generates the modules before the sourcegen visitors run): load them with `java.type("micronaut.sourcegen.docs.builder.PersonBuilder")` until the Python source generator ships.
+NOTE: The example loads the builder with `java.type(...)`, because a class that is generated during the compilation has no Python module to import it from.
 
 NOTE: The https://github.com/micronaut-projects/micronaut-sourcegen/blob/master/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/BuilderAnnotationVisitor.java[BuilderAnnotationVisitor] is an example of how to use the Micronaut SourceGen API.

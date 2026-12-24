@@ -2,6 +2,9 @@ The `@StagedBuilder` annotation generates a https://immutables.github.io/immutab
 
 If you annotate a type with `@StagedBuilder`, an `EmployeeStagedBuilder` class is generated at compilation-time.
 
+[.lang-groovy]
+NOTE: A Groovy project needs Micronaut Core 5.3 or later to use the generated classes, because earlier versions do not compile them with the Groovy sources.
+
 [.lang-python]
 WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@StagedBuilder` will be used from Python and does not work today.
 

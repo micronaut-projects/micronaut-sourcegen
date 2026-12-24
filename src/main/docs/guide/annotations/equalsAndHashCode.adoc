@@ -18,7 +18,7 @@ NOTE: A Groovy class cannot call the class generated from itself (`Person4Object
 WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@EqualsAndHashCode` will be used from Python and does not work today.
 
 [.lang-python]
-NOTE: A Python class overrides `+__str__+`, `+__eq__+` and `+__hash__+` instead and loads the generated class with `java.type(...)`, because the generated type has no Python module yet.
+NOTE: A Python class overrides `+__str__+`, `+__eq__+` and `+__hash__+` instead and loads the generated class with `java.type(...)`, because a class that is generated during the compilation has no Python module to import it from.
 
 .An example annotated bean with different type of properties
 snippet::io.micronaut.sourcegen.docs.objects.Person4[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin,python"]
