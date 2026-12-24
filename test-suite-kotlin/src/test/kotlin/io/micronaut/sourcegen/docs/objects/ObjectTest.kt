@@ -84,7 +84,7 @@ class ObjectTest {
         val personSingleNull = Person4(124L, Person4.Title.MR, "Cédric", null)
 
         assertFalse(person.equals(null))
-        assertNotEquals(Any(), person)
+        assertFalse(person.equals(Any()))
 
         assertEquals(personDoubleNull1, personDoubleNull2)
         assertNotEquals(personSingleNull, person)

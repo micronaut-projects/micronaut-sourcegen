@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
@@ -83,8 +84,8 @@ public class ObjectTest {
         var personDoubleNull2 = new Person4(123L, Person4.Title.MR,null, new byte[]{1,2,3});
         var personSingleNull = new Person4(124L, Person4.Title.MR,"Cédric", null);
 
-        assertNotEquals(null, person);
-        assertNotEquals(new Object(), person);
+        assertFalse(person.equals(null));
+        assertFalse(person.equals(new Object()));
 
         assertEquals(personDoubleNull1, personDoubleNull2);
         assertNotEquals(personSingleNull, person);

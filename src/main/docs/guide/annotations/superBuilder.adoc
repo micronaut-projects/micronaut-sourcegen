@@ -13,7 +13,7 @@ snippet::io.micronaut.sourcegen.docs.superbuilder.Cat[tags="clazz", indent=0, pr
 snippet::io.micronaut.sourcegen.docs.superbuilder.Dog[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 
 [.lang-kotlin]
-NOTE: `@SuperBuilder` is not supported for Kotlin classes yet: the Kotlin source generator fails to generate the abstract builder of the super-class (`doesn't have a field: name`). Use `@Builder` on each class instead.
+NOTE: `@SuperBuilder` is not supported for Kotlin classes yet: the Kotlin source generator fails to generate the abstract builder of the super-class (`doesn't have a field: name`).
 
 For every class annotated with `@SuperBuilder` there going to be two builders generated at compilation-time, an abstract one intended to be inherited and second one to constructor the bean.
 

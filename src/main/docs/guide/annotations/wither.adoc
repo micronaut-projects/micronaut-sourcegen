@@ -1,6 +1,6 @@
 If you annotate a Java Record with `@Wither`, a `YourRecordWither` interface is generated at compilation-time with all the methods having a default implementation (nothing needs to be implemented). The record class can add that interface using `implements YourRecordWither` which will expand it with the default `withProperty` copy style methods like `YourRecord withPropertyName(PropertyValue)`, calling those methods will create a copy of the record with a modified property.
 
-NOTE: `@Wither` is only supported on Java records: the annotated record implements the interface generated from it, which Kotlin data classes (which are not records, even with `@JvmRecord`), Groovy records (the generated interface is not resolvable in the same Groovy compilation) and Python classes cannot do.
+NOTE: `@Wither` is only supported on Java records: the annotated record implements the interface generated from it, which Kotlin data classes (Micronaut's annotation processing does not see them as records, even with `@JvmRecord`), Groovy records (the generated interface is not resolvable in the same Groovy compilation) and Python classes cannot do.
 
 snippet::io.micronaut.sourcegen.docs.wither.Walrus[tags="clazz", indent=0, project-base="test-suite", source="main", language="java"]
 
