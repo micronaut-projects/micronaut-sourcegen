@@ -1,10 +1,9 @@
+# tag::clazz[]
 from dataclasses import dataclass
 
 from micronaut.sourcegen.annotations import SuperBuilder
 
 from .Animal import Animal
-
-# tag::clazz[]
 
 
 @SuperBuilder

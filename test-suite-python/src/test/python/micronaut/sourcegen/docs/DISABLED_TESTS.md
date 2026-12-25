@@ -73,8 +73,8 @@ None.
 
 | Guide section | Reason |
 | --- | --- |
-| Wither (`@Wither`) | The annotated record must implement the generated `<Record>Wither` interface. A Python class cannot implement a Java interface that is generated in the same compilation (the Python stubs are generated before the visitors run), and Python has no records. `languages="java"` with a `[.lang-python]` note. |
-| Delegate (`@Delegate`) | `OvertimeWorker` must extend the generated `WorkerDelegate` abstract class: Python classes cannot extend Java classes. `languages="java,kotlin"` with a `[.lang-python]` note. |
+| Wither (`@Wither`) | The annotated record must implement the generated `<Record>Wither` interface. A Python class cannot implement a Java interface that is generated in the same compilation (the Python stubs are generated before the visitors run), and Python has no records. `language="java"`, and a note for all languages says so. |
+| Delegate (`@Delegate`) | `OvertimeWorker` must extend the generated `WorkerDelegate` abstract class, which does not exist yet when the Python stubs are generated. `languages="java,kotlin"`. |
 
 ## Python Compiler Gaps Worked Around
 
@@ -83,4 +83,4 @@ None.
 | An attribute named `bytes` shadows the builtin in the class body, so `bytes: bytes` cannot be declared; `bytes \| None` is bridged as `java.lang.Byte` instead of `byte[]`. | `Person.data: bytes = b""` and `Person4.data: bytes` (the Java samples use `byte[] bytes`); the `toString()` expectation of `ObjectTest.test_to_string` uses `data=` accordingly. |
 | The generated builders' no-arg constructors are package-private (`CatSuperBuilder()`), which host interop cannot call from Python even from the same package name (`'polyglot.ForeignAbstractClass' object is not callable`). | The Python tests use the public static `CatSuperBuilder.builder()` / `UserSuperBuilder.builder()` factory. |
 | The Java `Elephant(String name, int age, boolean hasSibling, int value)` constructor fills a 3x3 `int[][]`; a dataclass has no such constructor. | The Python `Elephant` is a dataclass whose `values: list[list[int]]` is passed by the tests (`[[1] * 3] * 3`). |
-| Nested classes are not supported by the Python compiler (`Person4.Title` in Java). | `Title` is a top-level `Enum` next to `Person4`. |
+| `Person4.Title` is a nested enum in Java. Nested classes compile since Micronaut core 5.2.3, but the generated `Person4Object` was tested only with a top-level one. | `Title` is a top-level `Enum` next to `Person4`. |

@@ -8,7 +8,7 @@ You can use a delegate pattern to change the behavior of a Worker delegatee:
 
 snippet::io.micronaut.sourcegen.docs.delegate.OvertimeWorker[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin"]
 
-NOTE: The delegate extends the generated `WorkerDelegate` abstract class, which Python classes cannot do (a Python class cannot extend a Java class) and Groovy classes cannot resolve in the same compilation, so this example is only shown for Java and Kotlin.
+NOTE: The delegate extends the generated `WorkerDelegate` abstract class, which Python classes cannot do (it does not exist yet when the Python classes are compiled) and Groovy classes cannot resolve in the same compilation, so this example is only shown for Java and Kotlin.
 
 The delegate will delegate the behavior to inner object except for changed methods:
 

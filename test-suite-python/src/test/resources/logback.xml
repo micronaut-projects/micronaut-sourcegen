@@ -11,6 +11,4 @@
     <root level="error">
         <appender-ref ref="STDOUT" />
     </root>
-    <logger name="org.eclipse.paho.mqttv5.client" level="TRACE" />
-    <logger name="io.micronaut.mqtt" level="TRACE"/>
 </configuration>

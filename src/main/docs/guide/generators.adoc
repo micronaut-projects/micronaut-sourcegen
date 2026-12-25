@@ -4,11 +4,11 @@ Alternatively, you can also use the language neutral code generation API defined
 
 To get started add dependency on the `micronaut-core-processor` module:
 
-dependency:micronaut-core-processor[]
+dependency:micronaut-core-processor[pyronaut="false"]
 
 And the `micronaut-sourcegen-model` module:
 
-dependency:io.micronaut.sourcegen:micronaut-sourcegen-model[]
+dependency:io.micronaut.sourcegen:micronaut-sourcegen-model[pyronaut="false"]
 
 WARNING: The module you build will have to be placed on the annotation processor classpath of the target project. You CANNOT mix source generation code and application code is the same source tree. Typically, you will have a separate project for your source generator a separate project for your application that uses the source generator. In addition, the `micronaut-core-processor` module should NEVER be in the application classpath.
 
