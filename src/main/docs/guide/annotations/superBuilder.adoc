@@ -3,11 +3,11 @@ To use a builder pattern with types that are using inheritance you annotate a be
 [.lang-groovy]
 NOTE: A Groovy project needs Micronaut Core 5.3 or later to use the generated classes, because earlier versions do not compile them with the Groovy sources.
 
-snippet::io.micronaut.sourcegen.docs.superbuilder.Animal[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy"]
+snippet::io.micronaut.sourcegen.docs.superbuilder.Animal[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 
-snippet::io.micronaut.sourcegen.docs.superbuilder.Cat[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy"]
+snippet::io.micronaut.sourcegen.docs.superbuilder.Cat[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 
-snippet::io.micronaut.sourcegen.docs.superbuilder.Dog[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy"]
+snippet::io.micronaut.sourcegen.docs.superbuilder.Dog[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 
 [.lang-kotlin]
 NOTE: `@SuperBuilder` is not supported for Kotlin classes yet: the Kotlin source generator fails to generate the abstract builder of the super-class (`doesn't have a field: name`).
@@ -26,4 +26,7 @@ NOTE: `@SuperBuilder` requires every super-class to be annotated with `@SuperBui
 
 You can use a builder to create an instance:
 
-snippet::io.micronaut.sourcegen.docs.superbuilder.AnimalSuperBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,groovy"]
+snippet::io.micronaut.sourcegen.docs.superbuilder.AnimalSuperBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,groovy,python"]
+
+[.lang-python]
+NOTE: The no-argument constructor of the generated builder is package-private, so Python code uses the public static `builder()` factory method.
