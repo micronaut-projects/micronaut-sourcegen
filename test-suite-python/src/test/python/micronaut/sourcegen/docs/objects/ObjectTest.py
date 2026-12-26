@@ -66,7 +66,7 @@ class ObjectTest:
         person = Person4(123, Title.MR, "Cédric", bytes([1, 2, 3]))
         person_double_null1 = Person4(123, Title.MR, None, bytes([1, 2, 3]))
         person_double_null2 = Person4(123, Title.MR, None, bytes([1, 2, 3]))
-        person_single_null = Person4(124, Title.MR, "Cédric", None)
+        person_single_null = Person4(123, Title.MR, "Cédric", None)
 
         assert person != None  # noqa: E711
         assert person != object()
@@ -80,7 +80,7 @@ class ObjectTest:
         person = Person4(123, Title.MR, "Cédric", bytes([1, 2, 3]))
         person_double_null1 = Person4(123, Title.MR, None, bytes([1, 2, 3]))
         person_double_null2 = Person4(123, Title.MR, None, bytes([1, 2, 3]))
-        person_single_null = Person4(124, Title.MR, "Cédric", None)
+        person_single_null = Person4(123, Title.MR, "Cédric", None)
 
         assert hash(person_double_null1) == hash(person_double_null2)
         assert hash(person_single_null) != hash(person)
