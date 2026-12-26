@@ -1,8 +1,8 @@
-To get started add Micronaut SourceGen to the annotation processor scope of your build configuration:
+To get started add Micronaut SourceGen to your build:
 
-For Java and Python projects add:
+For Java projects add:
 
-dependency:sourcegen-generator-java[scope="annotationProcessor", groupId="io.micronaut.sourcegen"]
+dependency:sourcegen-generator-java[scope="annotationProcessor", groupId="io.micronaut.sourcegen", pyronaut="false"]
 
 For Kotlin projects using KSP add:
 
@@ -11,3 +11,21 @@ dependency:sourcegen-generator-kotlin[scope="ksp", groupId="io.micronaut.sourceg
 or, for those using KAPT add:
 
 dependency:sourcegen-generator-kotlin[scope="kapt", groupId="io.micronaut.sourcegen", pyronaut="false"]
+
+For Python projects built with Pyronaut, add the generator for Java to the build dependencies in `pyproject.toml`:
+
+[source,toml]
+----
+[tool.pyronaut.dependencies]
+build = [
+    "io.micronaut.sourcegen:micronaut-sourcegen-generator-java",
+]
+----
+
+For Python projects built with Gradle, do not use the `annotationProcessor` configuration. The Python compiler looks for the generator on the compile class path it is given, so add it there, for the main sources and for the tests:
+
+[source,kotlin]
+----
+compileOnly("io.micronaut.sourcegen:micronaut-sourcegen-generator-java")
+testImplementation("io.micronaut.sourcegen:micronaut-sourcegen-generator-java")
+----

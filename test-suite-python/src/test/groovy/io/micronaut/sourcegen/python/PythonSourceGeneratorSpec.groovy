@@ -94,4 +94,25 @@ class Point:
         cleanup:
         context?.close()
     }
+
+    void "a nested type referred to by its binary name is resolved with the context of the Python compiler"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+
+
+@Singleton
+class NestedTypeByName:
+    pass
+''')
+
+        when:
+        def generated = context.classLoader.loadClass("python.NestedTypeByNameGenerated")
+
+        then:
+        generated.getMethod("identity", Map.Entry).returnType == Map.Entry
+
+        cleanup:
+        context?.close()
+    }
 }

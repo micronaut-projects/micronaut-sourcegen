@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.sourcegen.generator.SourceGenerator;
 import io.micronaut.sourcegen.model.ObjectDef;
@@ -50,6 +51,12 @@ public final class PythonPoetSourceGenerator implements SourceGenerator {
     @Override
     public VisitorContext.@Nullable Language getLanguage() {
         return PYTHON;
+    }
+
+    @Override
+    public void write(ObjectDef objectDef, VisitorContext context, boolean markAsGenerated, Element... originatingElements) {
+        // The default writes the file without the context, which resolves the types that are only known by name
+        javaSourceGenerator.write(objectDef, context, markAsGenerated, originatingElements);
     }
 
     @Override
