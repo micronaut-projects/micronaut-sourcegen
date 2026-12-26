@@ -22,10 +22,10 @@ NOTE: The final collection is always immutable
 NOTE: A Groovy project needs Micronaut Core 5.3 or later to use the generated classes, because earlier versions do not compile them with the Groovy sources.
 
 .An example of a bean with two properties annotated as singular
-snippet::io.micronaut.sourcegen.docs.singular.User[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy"]
+snippet::io.micronaut.sourcegen.docs.singular.User[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy,python"]
 
 [.lang-kotlin]
 NOTE: `@Singular` is not supported for Kotlin classes yet: the Kotlin source generator emits a builder that does not compile (`entrySet`, `size()` and nullable collection fields).
 
 .A test case with different examples how new methods can be used
-snippet::io.micronaut.sourcegen.docs.singular.UserTest[tags="test", indent=0, project-base="test-suite", languages="java,groovy"]
+snippet::io.micronaut.sourcegen.docs.singular.UserTest[tags="test", indent=0, project-base="test-suite", languages="java,groovy,python"]

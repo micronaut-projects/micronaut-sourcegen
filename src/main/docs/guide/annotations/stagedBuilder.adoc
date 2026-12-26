@@ -5,7 +5,10 @@ If you annotate a type with `@StagedBuilder`, an `EmployeeStagedBuilder` class i
 [.lang-groovy]
 NOTE: A Groovy project needs Micronaut Core 5.3 or later to use the generated classes, because earlier versions do not compile them with the Groovy sources.
 
-snippet::io.micronaut.sourcegen.docs.stagedbuilder.Employee[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin,groovy"]
+[.lang-python]
+NOTE: Python calls the generated builder dynamically, so the compiler does not check the stages: a required property that is forgotten is not reported, and gets the default value of its Java type, for example `null` or `0`.
+
+snippet::io.micronaut.sourcegen.docs.stagedbuilder.Employee[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin,groovy,python"]
 
 Every required property gets its own stage interface, which declares the single method that assigns that property and returns the next stage. The last of them returns `BuildFinal`, the only stage that declares the `build` method:
 
@@ -35,7 +38,7 @@ public final class EmployeeStagedBuilder {
 
 You can use the builder to create an `Employee` instance, assigning the required properties in the order they are declared in:
 
-snippet::io.micronaut.sourcegen.docs.stagedbuilder.EmployeeStagedBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin,groovy"]
+snippet::io.micronaut.sourcegen.docs.stagedbuilder.EmployeeStagedBuilderTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin,groovy,python"]
 
 A property is required unless the builder can leave it unassigned, which is the case for:
 
