@@ -37,7 +37,6 @@ include("test-suite-differential")
 // 5.3 snapshot until then.
 //include("test-suite-groovy")
 include("test-suite-kotlin")
-include("test-suite-python")
 include("test-suite-custom-annotations")
 include("test-suite-custom-generators")
 include("test-suite-custom-generators-kotlin")

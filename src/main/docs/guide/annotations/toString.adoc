@@ -9,16 +9,10 @@ with a static implementation of the java.utils.Object's toString() method.
 NOTE: The user is expected to use the generated static method by overriding the toString() method themselves.
 
 [.lang-groovy]
-NOTE: A Groovy class cannot call the class generated from itself (`ElephantObject`) because the generated source is not resolvable in the same Groovy compilation, so the `toString()`, `equals()` and `hashCode()` overrides of this example are only shown for Java, Kotlin and Python.
-
-[.lang-python]
-WARNING: Micronaut SourceGen generates nothing for a class written in Python yet, so this example shows how `@ToString` will be used from Python and does not work today.
-
-[.lang-python]
-NOTE: A Python class overrides `+__str__+`, `+__eq__+` and `+__hash__+` instead and loads the generated class with `java.type(...)`, because a class that is generated during the compilation has no Python module to import it from.
+NOTE: A Groovy class cannot call the class generated from itself (`ElephantObject`) because the generated source is not resolvable in the same Groovy compilation, so the `toString()`, `equals()` and `hashCode()` overrides of this example are only shown for Java and Kotlin.
 
 .An example annotated bean with different type of properties and an overridden toString() method:
-snippet::io.micronaut.sourcegen.docs.objects.Elephant[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin,python"]
+snippet::io.micronaut.sourcegen.docs.objects.Elephant[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,kotlin"]
 
 .A test case with different examples how new methods can be used
-snippet::io.micronaut.sourcegen.docs.objects.ObjectTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin,python"]
+snippet::io.micronaut.sourcegen.docs.objects.ObjectTest[tags="test", indent=0, project-base="test-suite", languages="java,kotlin"]
