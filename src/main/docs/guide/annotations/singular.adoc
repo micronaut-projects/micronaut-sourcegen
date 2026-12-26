@@ -18,14 +18,14 @@ The annotation only following collection types:
 
 NOTE: The final collection is always immutable
 
+[.lang-groovy]
+NOTE: A Groovy project needs Micronaut Core 5.3 or later to use the generated classes, because earlier versions do not compile them with the Groovy sources.
+
 .An example of a bean with two properties annotated as singular
-[source,java]
-----
-include::test-suite-tck/src/main/java/io/micronaut/sourcegen/example/User.java[tags=clazz,indent=0]
-----
+snippet::io.micronaut.sourcegen.docs.singular.User[tags="clazz", indent=0, project-base="test-suite", source="main", languages="java,groovy"]
+
+[.lang-kotlin]
+NOTE: `@Singular` is not supported for Kotlin classes yet: the Kotlin source generator emits a builder that does not compile (`entrySet`, `size()` and nullable collection fields).
 
 .A test case with different examples how new methods can be used
-[source,java]
-----
-include::test-suite-tck/src/test/java/io/micronaut/sourcegen/example/UserTest.java[tags=test,indent=0]
-----
+snippet::io.micronaut.sourcegen.docs.singular.UserTest[tags="test", indent=0, project-base="test-suite", languages="java,groovy"]
