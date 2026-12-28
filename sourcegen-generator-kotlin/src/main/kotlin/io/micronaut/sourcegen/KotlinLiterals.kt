@@ -79,7 +79,8 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
             "java.lang.Long" -> renderPrimitiveConstant("long", value)
             "java.lang.Float" -> renderPrimitiveConstant("float", value)
             "java.lang.Double" -> renderPrimitiveConstant("double", value)
-            "java.lang.String" -> CodeBlock.of("%S", value)
+            // Nested, as KotlinPoet trims the line breaks at the end of a String that is the last argument of an initializer
+            "java.lang.String" -> CodeBlock.of("%L", CodeBlock.of("%S", value))
             else -> CodeBlock.of("%L", value)
         }
     } else {

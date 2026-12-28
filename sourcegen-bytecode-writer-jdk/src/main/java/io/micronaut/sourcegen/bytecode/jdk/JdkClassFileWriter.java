@@ -18,6 +18,7 @@ package io.micronaut.sourcegen.bytecode.jdk;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.sourcegen.bytecode.core.AnnotationTargetUtils;
 import io.micronaut.sourcegen.bytecode.core.BridgeResolver;
+import io.micronaut.sourcegen.bytecode.core.ConstantFields;
 import io.micronaut.sourcegen.bytecode.core.EnclosingScope;
 import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
@@ -49,6 +50,7 @@ import java.lang.classfile.TypeKind;
 import java.lang.classfile.TypeAnnotation;
 import java.lang.classfile.FieldBuilder;
 import java.lang.classfile.MethodBuilder;
+import java.lang.classfile.attribute.ConstantValueAttribute;
 import java.lang.classfile.attribute.ExceptionsAttribute;
 import java.lang.classfile.attribute.InnerClassInfo;
 import java.lang.classfile.attribute.InnerClassesAttribute;
@@ -67,6 +69,7 @@ import java.lang.classfile.attribute.RecordAttribute;
 import java.lang.classfile.attribute.RecordComponentInfo;
 import java.lang.classfile.attribute.SignatureAttribute;
 import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DynamicCallSiteDesc;
@@ -183,9 +186,11 @@ final class JdkClassFileWriter {
         List<StatementDef> staticInitializer = new ArrayList<>();
         for (FieldDef field : annotationDef.getFields()) {
             writeField(builder, annotationDef, field);
-            // A constant of an annotation type is implicitly static, wherever it is assigned from
-            field.getInitializer().ifPresent(initializer ->
-                staticInitializer.add(annotationDef.asTypeDef().getStaticField(field).put(initializer)));
+            if (!ConstantFields.isConstant(annotationDef, field)) {
+                // A constant of an annotation type is implicitly static, wherever it is assigned from
+                field.getInitializer().ifPresent(initializer ->
+                    staticInitializer.add(annotationDef.asTypeDef().getStaticField(field).put(initializer)));
+            }
         }
         if (!staticInitializer.isEmpty()) {
             writeMethod(builder, annotationDef, MethodDef.builder("<clinit>")
@@ -499,7 +504,7 @@ final class JdkClassFileWriter {
             writePropertyField(builder, classDef, property);
         }
         List<StatementDef> staticInitializer = classDef.getFields().stream()
-            .filter(field -> field.getModifiers().contains(Modifier.STATIC))
+            .filter(field -> field.getModifiers().contains(Modifier.STATIC) && !ConstantFields.isConstant(classDef, field))
             .flatMap(field -> field.getInitializer()
                 .<StatementDef>map(initializer -> classDef.asTypeDef().getStaticField(field).put(initializer)).stream())
             .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
@@ -642,6 +647,10 @@ final class JdkClassFileWriter {
     private void writeField(ClassBuilder builder, ObjectDef objectDef, FieldDef field) {
         builder.withField(field.getName(), classDesc(field.getType(), objectDef), fieldBuilder -> {
             fieldBuilder.withFlags(ModifierUtils.fieldFlags(objectDef, field));
+            ConstantDesc constantValue = ConstantFields.constantValue(objectDef, field);
+            if (constantValue != null) {
+                fieldBuilder.with(ConstantValueAttribute.of(constantValue));
+            }
             addAnnotations(fieldBuilder, declarationAnnotations(field.getAnnotations(), ElementType.FIELD));
             addTypeAnnotations(fieldBuilder, annotatedType(field.getType(), field.getAnnotations()));
             addSignature(fieldBuilder, SignatureUtils.getFieldSignature(objectDef, field, enclosingScope));

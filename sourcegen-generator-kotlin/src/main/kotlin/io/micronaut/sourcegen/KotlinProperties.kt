@@ -186,7 +186,12 @@ internal fun KotlinWriteContext.buildProperty(
         field.name,
         if (declaration.nullified) field.type.makeNullable() else field.type,
         (if (declaration.reassigned && !declaration.lateInit || declaration.constant) modifiers - Modifier.FINAL else modifiers),
-        if (declaration.jvmField) field.annotations + AnnotationDef.builder(ClassTypeDef.of(JvmField::class.java)).build() else field.annotations,
+        when {
+            declaration.jvmField -> field.annotations + AnnotationDef.builder(ClassTypeDef.of(JvmField::class.java)).build()
+            // A constant is a static field of the class without it, and Kotlin rejects it on one
+            declaration.constant -> field.annotations.filter { it.type.name != JvmField::class.java.name }
+            else -> field.annotations
+        },
         docs,
         field.initializer.orElse(if (declaration.nullified) null else defaultOf(field, objectDef)),
         objectDef,

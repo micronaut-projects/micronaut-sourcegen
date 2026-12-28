@@ -67,13 +67,29 @@ internal object KotlinFieldRules {
         val reassigned = nullified || field.initializer.isEmpty && (!byConstructors && assignments(objectDef, field) > 0
             || byConstructors && assignments(objectDef, field) > constructorsOf(objectDef))
         // A constant of a primitive or a String is one of the compiler, which an annotation can name
-        val constant = static && Modifier.FINAL in modifiers && !reassigned && field.initializer.orElse(null)
-            .let { it is Constant && it.value != null && (field.type is TypeDef.Primitive || field.type == TypeDef.STRING)
-                && (it.type is TypeDef.Primitive || it.type == TypeDef.STRING) }
+        val constant = static && Modifier.FINAL in modifiers && !reassigned && isConstant(field)
         // A field Java reads directly, where a method of the class is named as its getter or setter, whose name the
         // property's accessor would take
         val jvmField = !lateInit && !constant && Modifier.PRIVATE !in modifiers && clashesWithAnAccessor(objectDef, field)
         return Declaration(static, byConstructors, nullified, lateInit, reassigned, constant, jvmField)
+    }
+
+    /**
+     * Whether a field is initialized with a constant and has a type a `const val` can have: a primitive or a String,
+     * annotated or not. The constant may be typed as the wrapper of a primitive, as `ExpressionDef.constant(Object)`
+     * types it; one of a nullable type is written with `!!`, which is no constant expression. A field annotated with
+     * `@JvmStatic` asks for a static getter, which a constant does not have.
+     */
+    private fun isConstant(field: FieldDef): Boolean {
+        val constant = field.initializer.orElse(null) as? Constant ?: return false
+        val type = TypeHierarchy.unwrap(field.type)
+        val constantType = TypeHierarchy.unwrap(constant.type)
+        if (constant.value == null || constantType.isNullable
+            || field.annotations.any { it.type.name == JvmStatic::class.java.name }) {
+            return false
+        }
+        return if (type is TypeDef.Primitive) constantType is TypeDef.Primitive || KotlinConversions.unboxed(constantType) != null
+            else type == TypeDef.STRING && constantType == TypeDef.STRING
     }
 
     /**

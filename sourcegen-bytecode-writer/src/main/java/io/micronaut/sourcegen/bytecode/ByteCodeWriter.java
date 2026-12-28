@@ -21,6 +21,7 @@ import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.sourcegen.bytecode.core.AnnotationTargetUtils;
 import io.micronaut.sourcegen.bytecode.core.BridgeResolver;
+import io.micronaut.sourcegen.bytecode.core.ConstantFields;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
 import io.micronaut.sourcegen.bytecode.core.ModifierUtils;
 import io.micronaut.sourcegen.bytecode.statement.StatementWriter;
@@ -280,7 +281,7 @@ public final class ByteCodeWriter {
             fieldDef.getName(),
             TypeUtils.getType(fieldDef.getType(), objectDef, enclosingScope).getDescriptor(),
             SignatureWriterUtils.getFieldSignature(objectDef, fieldDef, enclosingScope),
-            null
+            ConstantFields.constantValue(objectDef, fieldDef)
         );
         for (AnnotationDef annotation : declarationAnnotations(fieldDef.getAnnotations(), ElementType.FIELD)) {
             writeAnnotation(annotation, fieldVisitor::visitAnnotation);
@@ -352,9 +353,11 @@ public final class ByteCodeWriter {
         List<StatementDef> staticInitStatements = new ArrayList<>();
         for (FieldDef field : annotationDef.getFields()) {
             writeField(classVisitor, annotationDef, field);
-            // A constant of an annotation type is implicitly static, wherever it is assigned from
-            field.getInitializer().ifPresent(initializer ->
-                staticInitStatements.add(typeDef.getStaticField(field).put(initializer)));
+            if (!ConstantFields.isConstant(annotationDef, field)) {
+                // A constant of an annotation type is implicitly static, wherever it is assigned from
+                field.getInitializer().ifPresent(initializer ->
+                    staticInitStatements.add(typeDef.getStaticField(field).put(initializer)));
+            }
         }
         if (!staticInitStatements.isEmpty()) {
             writeMethod(classVisitor, annotationDef,
@@ -702,7 +705,7 @@ public final class ByteCodeWriter {
         for (FieldDef field : classDef.getFields()) {
             writeField(classVisitor, classDef, field);
             field.getInitializer().ifPresent(expressionDef -> {
-                if (field.getModifiers().contains(Modifier.STATIC)) {
+                if (field.getModifiers().contains(Modifier.STATIC) && !ConstantFields.isConstant(classDef, field)) {
                     staticInitStatements.add(typeDef.getStaticField(field).put(expressionDef));
                 }
             });
