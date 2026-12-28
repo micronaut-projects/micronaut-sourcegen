@@ -13,11 +13,11 @@ nullaway = "0.14.3"
 
 managed-asm = "9.11.1"
 
-micronaut = "5.2.20"
-micronaut-platform = "5.2.3"
-micronaut-data = "5.2.4"
+micronaut = "5.3.3"
+micronaut-platform = "5.2.11"
+micronaut-data = "5.2.5"
 micronaut-validation = "5.2.1"
-micronaut-gradle-plugin = "5.0.2"
+micronaut-gradle-plugin = "5.1.0"
 
 [libraries]
 # Micronaut
