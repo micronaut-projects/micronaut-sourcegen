@@ -15,22 +15,44 @@
  */
 package io.micronaut.sourcegen.javapoet;
 
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.inject.visitor.VisitorContext.Language;
+import io.micronaut.inject.writer.GeneratedFile;
+import io.micronaut.sourcegen.JavaPoetSourceGenerator;
 import io.micronaut.sourcegen.generator.CompiledConstants;
 import io.micronaut.sourcegen.generator.GenerationScope;
+import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.ExpressionDef;
+import io.micronaut.sourcegen.model.MethodDef;
+import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.tools.ToolProvider;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.StringWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class CompiledConstantsTest {
 
@@ -83,6 +105,113 @@ class CompiledConstantsTest {
         }
     }
 
+    /** A class whose bytes the loader does not hand out may declare the field, which then hides the inherited one. */
+    @Test
+    void constantOfAClassWithoutBytesIsUnknown() throws Exception {
+        String child = Child.class.getName();
+        ClassLoader loader = new ClassLoader(CompiledConstantsTest.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.equals(child)) {
+                    return super.loadClass(name, resolve);
+                }
+                Class<?> loaded = findLoadedClass(name);
+                return loaded == null ? findClass(name) : loaded;
+            }
+
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                try (InputStream in = CompiledConstantsTest.class.getClassLoader().getResourceAsStream(resourceOf(name))) {
+                    byte[] bytes = in.readAllBytes();
+                    return defineClass(name, bytes, 0, bytes.length);
+                } catch (IOException e) {
+                    throw new ClassNotFoundException(name, e);
+                }
+            }
+
+            @Override
+            public URL getResource(String name) {
+                return name.equals(resourceOf(child)) ? null : super.getResource(name);
+            }
+        };
+
+        assertEquals("child", valueOf(Child.class, "NAME"));
+        assertNull(valueOf(loader.loadClass(child), "NAME"));
+        assertEquals("parent", valueOf(loader.loadClass(Parent.class.getName()), "NAME"));
+    }
+
+    private static String resourceOf(String name) {
+        return name.replace('.', '/') + ".class";
+    }
+
+    /** The class on the path of the generators is of another version than the one the source is compiled with. */
+    @Test
+    void theCompilerTellsWhetherAFieldIsAConstant() {
+        for (Language language : Language.values()) {
+            assertEquals(6, valueOf(language, field(true, true, 6)), language.name());
+            assertNull(valueOf(language, field(true, false, null)), language.name());
+            // Groovy tells the initial value of a field that is not final
+            assertNull(valueOf(language, field(true, false, 6)), language.name());
+        }
+        // Java tells the value of every constant
+        assertNull(valueOf(Language.JAVA, field(true, true, null)));
+        assertNull(valueOf(Language.JAVA, field(false, true, 6)));
+        // Kotlin tells none, and has a constant of an object for a field that is not static
+        assertEquals(5, valueOf(Language.KOTLIN, field(true, true, null)));
+        assertEquals(5, valueOf(Language.KOTLIN, field(false, true, null)));
+        // It does not tell every field either
+        assertEquals(5, valueOf(Language.KOTLIN, null));
+    }
+
+    /** The body of a loop over a constant false is not written, but the compiler sees a field that is assigned later. */
+    @Test
+    void loopOverAFieldTheCompilerDoesNotTakeForAConstantIsWritten() throws Exception {
+        ClassTypeDef flags = ClassTypeDef.of(Constants.class);
+        ClassDef definition = ClassDef.builder("test.Loop").addMethod(MethodDef.builder("run").returns(TypeDef.Primitive.INT)
+            .build((self, parameters) -> StatementDef.multi(
+                flags.getStaticField("OFF", TypeDef.Primitive.BOOLEAN).isTrue().whileLoop(ExpressionDef.constant(1).returning()),
+                ExpressionDef.constant(2).returning()))).build();
+
+        for (Language language : List.of(Language.JAVA, Language.KOTLIN)) {
+            assertTrue(write(definition, context(language, field(true, false, null))).contains("while ("), language.name());
+            assertFalse(write(definition, context(language, field(true, true, false))).contains("while ("), language.name());
+        }
+    }
+
+    private static String write(ClassDef definition, VisitorContext context) throws IOException {
+        StringWriter source = new StringWriter();
+        GeneratedFile file = mock(GeneratedFile.class);
+        when(file.openWriter()).thenReturn(source);
+        doCallRealMethod().when(file).write(any());
+        when(context.visitGeneratedSourceFile(any(), any(), any(Element[].class))).thenReturn(Optional.of(file));
+        new JavaPoetSourceGenerator().write(definition, context);
+        return source.toString();
+    }
+
+    /** The value of the constant {@code INT}, 5 on the path of the generators, where a compiler has another field. */
+    private static Object valueOf(Language language, FieldElement field) {
+        return CompiledConstants.valueOf(ClassTypeDef.of(Constants.class).getStaticField("INT", TypeDef.Primitive.INT),
+            GenerationScope.of(null, context(language, field)));
+    }
+
+    /** A compiler that has the field in {@link Constants}. */
+    private static VisitorContext context(Language language, FieldElement field) {
+        ClassElement element = mock(ClassElement.class);
+        when(element.getEnclosedElements(any())).thenAnswer(invocation -> field == null ? List.of() : List.of(field));
+        VisitorContext context = mock(VisitorContext.class);
+        when(context.getLanguage()).thenReturn(language);
+        when(context.getClassElement(Constants.class.getName())).thenReturn(Optional.of(element));
+        return context;
+    }
+
+    private static FieldElement field(boolean isStatic, boolean isFinal, Object value) {
+        FieldElement field = mock(FieldElement.class);
+        when(field.isStatic()).thenReturn(isStatic);
+        when(field.isFinal()).thenReturn(isFinal);
+        when(field.getConstantValue()).thenReturn(value);
+        return field;
+    }
+
     private static Object valueOf(Class<?> owner, String name) {
         return CompiledConstants.valueOf(ClassTypeDef.of(owner).getStaticField(name, TypeDef.OBJECT), GenerationScope.of(null, null));
     }
@@ -93,6 +222,7 @@ class CompiledConstantsTest {
 
     static class Constants {
         static final boolean BOOLEAN = true;
+        static final boolean OFF = false;
         static final byte BYTE = -5;
         static final short SHORT = -500;
         static final char CHAR = 'x';
@@ -104,6 +234,15 @@ class CompiledConstantsTest {
         static final String computed = String.valueOf(5);
         static String reassignable = "text";
         final String instance = "text";
+    }
+
+    // Public, as a class of another loader extends it
+    public static class Parent {
+        static final String NAME = "parent";
+    }
+
+    static class Child extends Parent {
+        static final String NAME = "child";
     }
 
     static class Inheriting extends Constants implements OfInterface {

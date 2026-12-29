@@ -19,9 +19,11 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.classfile.Attributes;
@@ -57,13 +59,14 @@ public final class CompiledConstants {
      */
     @Nullable
     public static Object valueOf(VariableDef.StaticField field, GenerationScope scope) {
-        ClassElement element = scope.typeLookup().classElement(field.ownerType().getName());
+        FieldElement element = fieldElement(field, scope);
         if (element != null) {
-            Optional<Object> value = element.getEnclosedElements(ElementQuery.ALL_FIELDS.named(field.name())).stream().findFirst()
-                .filter(candidate -> candidate.isStatic() && candidate.isFinal())
-                .map(FieldElement::getConstantValue);
-            if (value.isPresent()) {
-                return value.get();
+            Object value = element.getConstantValue();
+            if (!element.isFinal() || value != null && !element.isStatic()) {
+                return null;
+            }
+            if (value != null || tellsEveryConstant(scope.visitorContext())) {
+                return value;
             }
         }
         Class<?> owner = scope.typeLookup().loadClass(field.ownerType());
@@ -71,11 +74,34 @@ public final class CompiledConstants {
     }
 
     /**
+     * The field as the compiler sees it, or {@code null} where there is no compiler or it does not tell the field.
+     */
+    @Nullable
+    private static FieldElement fieldElement(VariableDef.StaticField field, GenerationScope scope) {
+        ClassElement owner = scope.typeLookup().classElement(field.ownerType().getName());
+        return owner == null ? null
+            : owner.getEnclosedElements(ElementQuery.ALL_FIELDS.named(field.name())).stream().findFirst().orElse(null);
+    }
+
+    /**
+     * Whether a final field without a value is no constant: javac tells the value of every constant, while the elements
+     * of other compilers may leave it out, as those of Kotlin do.
+     */
+    private static boolean tellsEveryConstant(@Nullable VisitorContext context) {
+        return context != null && context.getLanguage() == VisitorContext.Language.JAVA;
+    }
+
+    /**
      * The value a compiled field is a constant of, read from its {@code ConstantValue} attribute: reflection does not
      * tell a constant variable from a field its class initializes.
      */
     private static Optional<Object> compiledValue(NamedField field) {
-        FieldModel model = fieldOf(field.owner(), field.name());
+        FieldModel model;
+        try {
+            model = fieldOf(field.owner(), field.name());
+        } catch (IOException | IllegalArgumentException _) {
+            return Optional.empty();
+        }
         if (model == null || !model.flags().has(AccessFlag.STATIC) || !model.flags().has(AccessFlag.FINAL)) {
             return Optional.empty();
         }
@@ -86,9 +112,12 @@ public final class CompiledConstants {
     /**
      * The field a class declares or inherits (JVMS 5.4.3.2), whichever classes see it: a source that names one it does not
      * see does not compile. The class file tells it without the types of the other fields, which may be missing.
+     *
+     * @throws IOException If a class file on the way cannot be read: its class may declare the field, which then hides
+     *                     the one that is inherited
      */
     @Nullable
-    private static FieldModel fieldOf(@Nullable Class<?> owner, String name) {
+    private static FieldModel fieldOf(@Nullable Class<?> owner, String name) throws IOException {
         if (owner == null) {
             return null;
         }
@@ -106,12 +135,13 @@ public final class CompiledConstants {
         return fieldOf(owner.getSuperclass(), name);
     }
 
-    private static List<FieldModel> fieldsOf(Class<?> owner) {
+    private static List<FieldModel> fieldsOf(Class<?> owner) throws IOException {
         String binaryName = owner.getName();
         try (InputStream in = owner.getResourceAsStream(binaryName.substring(binaryName.lastIndexOf('.') + 1) + ".class")) {
-            return in == null ? List.of() : ClassFile.of().parse(in.readAllBytes()).fields();
-        } catch (IOException | IllegalArgumentException _) {
-            return List.of();
+            if (in == null) {
+                throw new FileNotFoundException(binaryName);
+            }
+            return ClassFile.of().parse(in.readAllBytes()).fields();
         }
     }
 
