@@ -422,21 +422,24 @@ class ConstantFieldWriteTest {
     @Test
     fun methodOfAnUnknownNameIsWrittenInPlaceOfTheGetter() {
         val definition = constantsWithMethodNamed(ClassTypeDef.of("test.Names").getStaticField("NAME", TypeDef.STRING))
-        assertEquals("method", compileAndLoad(render(definition), names("getVALUE")).use(::getterResult))
+        assertEquals("method", compileAndLoad(render(definition), names("Names", "getVALUE")).use(::getterResult))
     }
 
-    private fun names(name: String) = """
+    private fun names(type: String, name: String) = """
         package test
-        object Names {
+        object $type {
             const val NAME = "$name"
         }
     """.trimIndent()
 
-    /** The compiler looks up the constant of a class that is not generated: the getter is left out for its name only. */
+    /**
+     * The compiler looks up the constant of a class that is not generated: the getter is left out for its name only. The
+     * path of the generator may have the class with another value, or not at all.
+     */
     @ParameterizedTest
-    @CsvSource("getVALUE, method", "other, text")
-    fun compilerLooksUpTheNameOfAMethod(name: String, expected: String) {
-        val names = "test.Names"
+    @CsvSource("Names, getVALUE, method", "Names, other, text", "VersionedNames, getVALUE, method")
+    fun compilerLooksUpTheNameOfAMethod(type: String, name: String, expected: String) {
+        val names = "test.$type"
         val definition = constantsWithMethodNamed(ClassTypeDef.of(names).getStaticField("NAME", TypeDef.STRING))
         val field = stub(FieldElement::class.java) { if (it == "getConstantValue") name else true.takeIf { _ -> it == "isStatic" || it == "isFinal" } }
         val owner = stub(ClassElement::class.java) { if (it == "getEnclosedElements") listOf(field) else null }
@@ -445,7 +448,7 @@ class ConstantFieldWriteTest {
         } as VisitorContext
         val source = StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
 
-        assertEquals(expected, compileAndLoad(source, names(name)).use(::getterResult))
+        assertEquals(expected, compileAndLoad(source, names(type, name)).use(::getterResult))
     }
 
     private fun <T> stub(type: Class<T>, value: (String) -> Any?): T = type.cast(
@@ -589,7 +592,9 @@ class ConstantFieldWriteTest {
         @JvmStatic
         fun nameConstants(): List<VariableDef.StaticField> = listOf(
             ClassTypeDef.of("test.Constants").getStaticField("NAME", TypeDef.STRING),
-            ClassTypeDef.of(ConstantFieldWriteTest::class.java).getStaticField("GETTER", TypeDef.STRING)
+            ClassTypeDef.of(ConstantFieldWriteTest::class.java).getStaticField("GETTER", TypeDef.STRING),
+            ClassTypeDef.of("test.PackageNames").getStaticField("NAME", TypeDef.STRING),
+            ClassTypeDef.of("test.PackageNames\$Inheriting", true).getStaticField("NAME", TypeDef.STRING)
         )
 
         @JvmStatic
