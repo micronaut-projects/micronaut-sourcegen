@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.MethodSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.net.URLClassLoader
 import javax.lang.model.element.Modifier
 
@@ -92,19 +93,19 @@ class ConstantFieldWriteTest {
     @MethodSource("formerProperties")
     fun constantKeepsTheGetterItHadAsAProperty(former: FormerProperty) {
         val source = render(former.definition)
-        assertTrue(source.contains("const val ${former.name}"), source)
+        assertTrue(source.contains("const val "), source)
         val property = """
             package test
             class Constants {
                 companion object {
-                    val ${former.name}: ${former.expected::class.simpleName} = TODO()
+                    val `${former.name}`: ${former.expected::class.simpleName} = TODO()
                 }
             }
         """.trimIndent()
         val client = """
             package test
             class Client {
-                fun read(): Any = Constants.${former.name}
+                fun read(): Any = Constants.`${former.name}`
             }
         """.trimIndent()
         compileAndLoad(property, client).use { before ->
@@ -120,21 +121,55 @@ class ConstantFieldWriteTest {
         }
     }
 
-    /** A private property and a `@JvmField` had no getter, and a constant that is one already has not since. */
+    /** A private property and a `@JvmField` had no getter. */
     @Test
     fun constantThatHadNoGetterHasNoneAdded() {
-        val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
-        fun field(type: TypeDef, vararg modifiers: Modifier) =
-            FieldDef.builder("VALUE", type).addModifiers(*modifiers).initializer(ExpressionDef.constant("text"))
+        fun field(vararg modifiers: Modifier) =
+            FieldDef.builder("VALUE", TypeDef.STRING).addModifiers(*modifiers).initializer(ExpressionDef.constant("text"))
         for (field in listOf(
-            field(annotated, Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL),
-            field(annotated, Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL).addAnnotation(ClassTypeDef.of(JvmField::class.java)),
-            field(TypeDef.STRING, Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+            field(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL),
+            field(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL).addAnnotation(ClassTypeDef.of(JvmField::class.java))
         )) {
             val source = render(ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addField(field.build()).build())
             assertTrue(source.contains("const val VALUE"), source)
             assertFalse(source.contains("getVALUE"), source)
             compileAndLoad(source).close()
+        }
+    }
+
+    /** The getter is no function by the name of the constant, which a reference to the constant would be ambiguous with. */
+    @ParameterizedTest
+    @ValueSource(strings = ["VALUE", "isFlag"])
+    fun constantCanBeReferenced(name: String) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(FieldDef.builder(name, TypeDef.Primitive.BOOLEAN).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.trueValue()).build())
+            .build()
+        compileAndLoad(render(definition), """
+            package test
+            class Consumer {
+                fun read(): Any {
+                    val reference = Constants.Companion::$name
+                    return reference.get()
+                }
+            }
+        """.trimIndent()).use { loader ->
+            val consumer = loader.loadClass("test.Consumer")
+            assertEquals(true, consumer.getMethod("read").invoke(consumer.getConstructor().newInstance()))
+        }
+    }
+
+    /** The companion object cannot have the same function twice, so constants that share a getter have none. */
+    @Test
+    fun constantsThatShareAGetterHaveNone() {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+        for (name in listOf("value", "Value")) {
+            definition.addField(FieldDef.builder(name, TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant(name)).build())
+        }
+        compileAndLoad(render(definition.build())).use { loader ->
+            val constants = loader.loadClass("test.Constants")
+            assertEquals(listOf("value", "Value"), listOf("value", "Value").map { constants.getField(it).get(null) })
         }
     }
 
@@ -276,31 +311,44 @@ class ConstantFieldWriteTest {
         @JvmStatic
         fun formerProperties(): List<FormerProperty> {
             val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
-            val text = constantField(annotated, ExpressionDef.constant("text"))
-            fun int(name: String) = FieldDef.builder(name, TypeDef.Primitive.INT)
+            val text = constantField(TypeDef.STRING, ExpressionDef.constant("text"))
+            val getter = MethodDef.builder("getVALUE").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING)
+                .build { _, _ -> ExpressionDef.constant("other").returning() }
+            fun int(name: String, value: ExpressionDef = ExpressionDef.constant(5)) = FieldDef.builder(name, TypeDef.Primitive.INT)
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
-                .initializer(ExpressionDef.constant(5 as Any))
+                .initializer(value)
                 .build()
-            val flag = FieldDef.builder("isFlag", TypeDef.Primitive.BOOLEAN)
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
-                .initializer(ExpressionDef.constant(true as Any))
-                .build()
-            fun constants(field: FieldDef) = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addField(field).build()
+            fun constants(field: FieldDef) = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addField(field)
             return listOf(
-                FormerProperty("an annotated String", "VALUE", "getVALUE", constants(text), "text"),
-                FormerProperty("an Integer", "VALUE", "getVALUE",
-                    constants(constantField(TypeDef.Primitive.INT, ExpressionDef.constant(5 as Any))), 5),
-                FormerProperty("an Integer of a lower case name", "limit", "getLimit", constants(int("limit")), 5),
-                // Kotlin capitalizes the letters a to z only
-                FormerProperty("an Integer of a name that starts with another letter", "\u00e9clair", "get\u00e9clair", constants(int("\u00e9clair")), 5),
-                FormerProperty("an Integer named as an is getter with another letter", "is\u00e9clair", "is\u00e9clair", constants(int("is\u00e9clair")), 5),
-                FormerProperty("a Boolean named as its getter", "isFlag", "isFlag", constants(flag), true),
+                FormerProperty("a String", "VALUE", "getVALUE", constants(text).build(), "text"),
+                FormerProperty("an annotated String", "VALUE", "getVALUE",
+                    constants(constantField(annotated, ExpressionDef.constant("text"))).build(), "text"),
+                FormerProperty("an int", "VALUE", "getVALUE", constants(int("VALUE")).build(), 5),
+                FormerProperty("an Integer", "VALUE", "getVALUE", constants(int("VALUE", ExpressionDef.constant(5 as Any))).build(), 5),
+                FormerProperty("a protected constant", "VALUE", "getVALUE", constants(FieldDef.builder("VALUE", TypeDef.STRING)
+                    .addModifiers(Modifier.PROTECTED, Modifier.STATIC, Modifier.FINAL).initializer(ExpressionDef.constant("text")).build()).build(), "text"),
+                FormerProperty("a constant without a visibility", "VALUE", "getVALUE", constants(FieldDef.builder("VALUE", TypeDef.STRING)
+                    .addModifiers(Modifier.STATIC, Modifier.FINAL).initializer(ExpressionDef.constant("text")).build()).build(), "text"),
+                // The name of a getter is that of the property where it starts with `is`, and Kotlin capitalizes the
+                // letters a to z only
+                FormerProperty("a lower case name", "limit", "getLimit", constants(int("limit")).build(), 5),
+                FormerProperty("a name that starts with another letter", "\u00e9clair", "get\u00e9clair", constants(int("\u00e9clair")).build(), 5),
+                FormerProperty("a name that starts with no letter", "_x", "get_x", constants(int("_x")).build(), 5),
+                FormerProperty("a name of an is getter", "isFlag", "isFlag", constants(int("isFlag")).build(), 5),
+                FormerProperty("a name of an is getter with another letter", "is\u00e9clair", "is\u00e9clair", constants(int("is\u00e9clair")).build(), 5),
+                FormerProperty("a name that only starts as an is getter", "island", "getIsland", constants(int("island")).build(), 5),
+                FormerProperty("a name of two letters", "is", "getIs", constants(int("is")).build(), 5),
+                FormerProperty("a name with a dollar sign", "A\$B", "getA\$B", constants(int("A\$B")).build(), 5),
+                // The JVM tells getters of the same name and another type apart
+                FormerProperty("a constant that shares the name of its getter with one of another type", "value", "getValue",
+                    constants(int("value")).addField(FieldDef.builder("Value", TypeDef.Primitive.LONG)
+                        .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL).initializer(ExpressionDef.constant(6L)).build()).build(), 5),
+                FormerProperty("a constant of a class with a static method of the name and another type", "VALUE", "getVALUE",
+                    constants(text).addMethod(MethodDef.builder("getVALUE").addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.Primitive.INT)
+                        .build { _, _ -> ExpressionDef.constant(1).returning() }).build(), "text"),
                 // An instance method is no member of the companion object
-                FormerProperty("a Boolean named as an instance method", "isFlag", "isFlag", ClassDef.builder("test.Constants")
-                    .addModifiers(Modifier.PUBLIC).addField(flag)
-                    .addMethod(MethodDef.builder("isFlag").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN)
-                        .build { _, _ -> ExpressionDef.falseValue().returning() })
-                    .build(), true),
+                FormerProperty("a constant of a class with an instance method of the name", "VALUE", "getVALUE",
+                    constants(text).addMethod(getter).build(), "text"),
                 FormerProperty("a constant of an enum", "VALUE", "getVALUE", EnumDef.builder("test.Constants")
                     .addModifiers(Modifier.PUBLIC).addEnumConstant("FIRST").addField(text).build(), "text"),
                 FormerProperty("a constant of an annotation type", "VALUE", "getVALUE", AnnotationObjectDef.builder("test.Constants")

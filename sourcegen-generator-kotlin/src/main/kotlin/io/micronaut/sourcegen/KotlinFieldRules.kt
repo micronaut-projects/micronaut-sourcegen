@@ -38,7 +38,7 @@ internal object KotlinFieldRules {
      * @property reassigned     Whether the model assigns it where a val cannot be: a var
      * @property constant       Whether it is a constant of the compiler
      * @property jvmField       Whether it is a @JvmField, whose accessors would clash with a method
-     * @property getter         The name of the getter a constant is written with, or null without one
+     * @property getter         The name the JVM knows the getter a constant is written with by, or null without one
      */
     class Declaration(
         val static: Boolean,
@@ -73,7 +73,7 @@ internal object KotlinFieldRules {
         // A field Java reads directly, where a method of the class is named as its getter or setter, whose name the
         // property's accessor would take
         val jvmField = !lateInit && !constant && Modifier.PRIVATE !in modifiers && clashesWithAnAccessor(objectDef, field)
-        val getter = if (constant) getterOfConstant(objectDef, field, modifiers) else null
+        val getter = if (constant) getterOfConstant(objectDef, field) else null
         return Declaration(static, byConstructors, nullified, lateInit, reassigned, constant, jvmField, getter)
     }
 
@@ -96,25 +96,53 @@ internal object KotlinFieldRules {
     }
 
     /**
-     * The getter a constant is written with. One whose type is annotated, or whose value is typed as the wrapper of a
-     * primitive, was an ordinary property before it became a constant of the compiler, and code compiled then calls
-     * the getter of the property. A private property and a `@JvmField` had none, and the companion object may have a
-     * static method of the definition by its name.
+     * The getter a constant is written with. A constant was an ordinary property of the companion object before it was
+     * one of the compiler, and code compiled then calls the getter of the property. A private property and a
+     * `@JvmField` had none. The JVM has one method of a name and a type: a static method of the definition is written
+     * in place of the getter, and constants that would share one, two of `String` named `value` and `Value`, have none.
      */
-    private fun getterOfConstant(objectDef: ObjectDef?, field: FieldDef, modifiers: Set<Modifier>): String? {
-        val types = listOf(field.type, field.initializer.get().type())
-        if (types.all { it is TypeDef.Primitive || it == TypeDef.STRING } || Modifier.PRIVATE in modifiers
-            || clashesWithAnAccessor(objectDef, field) || field.annotations.any { it.type.name == JvmField::class.java.name }) {
+    private fun getterOfConstant(objectDef: ObjectDef?, field: FieldDef): String? {
+        if (!hasGetter(field)) {
             return null
         }
+        val getter = getterName(field)
+        val type = jvmType(field.type)
+        val methods = objectDef?.methods.orEmpty()
+        return getter.takeIf {
+            methods.none { it.name == getter && it.parameters.isEmpty() && Modifier.STATIC in it.modifiers && jvmType(it.returnType) == type }
+                && staticFieldsOf(objectDef).none {
+                    it.name != field.name && hasGetter(it) && getterName(it) == getter && jvmType(it.type) == type
+                }
+        }
+    }
+
+    /** The type Kotlin compiles the type of a constant to: the primitive of a wrapper, unless it is nullable. */
+    private fun jvmType(type: TypeDef): TypeDef {
+        val unwrapped = TypeHierarchy.unwrap(type)
+        return when {
+            unwrapped is ClassTypeDef && unwrapped.name == TypeDef.STRING.name -> TypeDef.STRING
+            unwrapped.isNullable -> unwrapped
+            else -> KotlinConversions.unboxed(unwrapped) ?: unwrapped
+        }
+    }
+
+    private fun hasGetter(field: FieldDef): Boolean =
+        Modifier.PRIVATE !in field.modifiers && field.annotations.none { it.type.name == JvmField::class.java.name }
+
+    /** The name Kotlin gives the getter of a property. */
+    private fun getterName(field: FieldDef): String {
         // A property that reads as a getter, `isEmpty`, has one of its own name
         val readsAsGetter = field.name.length > 2 && field.name.startsWith("is") && field.name[2] !in 'a'..'z'
         // Kotlin capitalizes the letters a to z only
-        val getter = if (readsAsGetter) field.name else "get" + field.name.replaceFirstChar { if (it in 'a'..'z') it.uppercaseChar() else it }
-        return getter.takeIf {
-            objectDef?.methods.orEmpty().none { it.name == getter && it.parameters.isEmpty() && Modifier.STATIC in it.modifiers }
-        }
+        return if (readsAsGetter) field.name else "get" + field.name.replaceFirstChar { if (it in 'a'..'z') it.uppercaseChar() else it }
     }
+
+    private fun staticFieldsOf(objectDef: ObjectDef?): List<FieldDef> = when (objectDef) {
+        is ClassDef -> objectDef.fields
+        is EnumDef -> objectDef.fields
+        is AnnotationObjectDef -> objectDef.fields
+        else -> emptyList()
+    }.filter { Modifier.STATIC in it.modifiers }
 
     /**
      * Whether every constructor assigns a field of a reference type, and the definition assigns it again: a
