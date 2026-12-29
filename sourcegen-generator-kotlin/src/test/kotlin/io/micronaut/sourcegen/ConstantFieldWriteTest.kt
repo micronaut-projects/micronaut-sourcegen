@@ -36,8 +36,12 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.URLClassLoader
+import java.nio.file.Files
 import javax.lang.model.element.Modifier
+import javax.tools.ToolProvider
 
 /**
  * The static final fields that are constants of the compiler, `const val`, which other Kotlin code names in an
@@ -108,14 +112,21 @@ class ConstantFieldWriteTest {
                 fun read(): Any = Constants.`${former.name}`
             }
         """.trimIndent()
+        assertClientOfThePropertyReads(former.expected, "test.Constants", former.getter, source, property, client)
+    }
+
+    /** Runs a client compiled against the property with the constant of the same class. */
+    private fun assertClientOfThePropertyReads(
+        expected: Any, constants: String, getter: String, source: String, property: String, client: String
+    ) {
         compileAndLoad(property, client).use { before ->
             compileAndLoad(source).use { after ->
                 // The class loader finds the constants as they are written now, and the client compiled against the property
                 URLClassLoader(after.urLs + before.urLs, javaClass.classLoader).use { loader ->
                     val type = loader.loadClass("test.Client")
-                    assertEquals(former.expected, type.getMethod("read").invoke(type.getConstructor().newInstance()))
+                    assertEquals(expected, type.getMethod("read").invoke(type.getConstructor().newInstance()))
                     // Java source calls it too
-                    assertFalse(loader.loadClass("test.Constants\$Companion").getMethod(former.getter).isSynthetic)
+                    assertTrue(loader.loadClass("$constants\$Companion").declaredMethods.any { it.name == getter && !it.isSynthetic })
                 }
             }
         }
@@ -135,6 +146,93 @@ class ConstantFieldWriteTest {
             assertFalse(source.contains("getVALUE"), source)
             compileAndLoad(source).close()
         }
+    }
+
+    /**
+     * Java source calls the static method a definition declares by the name of the getter, whose type is another one.
+     * It would be ambiguous with the getter. A private method is none that Java could mean.
+     */
+    @ParameterizedTest
+    @CsvSource("PUBLIC, 1", "PRIVATE, text")
+    fun declaredMethodOfAnotherTypeIsCalledByJava(visibility: Modifier, expected: String) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(constantField(TypeDef.STRING, ExpressionDef.constant("text")))
+            .addMethod(MethodDef.builder("getVALUE").addModifiers(visibility, Modifier.STATIC).returns(TypeDef.Primitive.INT)
+                .build { _, _ -> ExpressionDef.constant(1).returning() })
+            .build()
+        compileAndLoad(render(definition)).use { loader ->
+            val consumer = compileJava(loader, "test.Consumer", """
+                package test;
+                public class Consumer {
+                    public static String read() {
+                        return String.valueOf(Constants.Companion.getVALUE());
+                    }
+                }
+            """.trimIndent())
+            assertEquals(expected, consumer.getMethod("read").invoke(null))
+        }
+    }
+
+    /** A private field that a sibling type reads is a public property, which has a getter. */
+    @Test
+    fun privateConstantReadByASiblingKeepsTheGetter() {
+        val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
+        val source = render(outerReading(privateField("VALUE", annotated).addModifiers(Modifier.FINAL).build()))
+        assertTrue(source.contains("const val VALUE"), source)
+        assertClientOfThePropertyReads("text", "test.Outer\$Constants", "getVALUE", source, """
+            package test
+            class Outer {
+                class Constants {
+                    companion object {
+                        val VALUE: String = TODO()
+                    }
+                }
+            }
+        """.trimIndent(), """
+            package test
+            class Client {
+                fun read(): Any = Outer.Constants.VALUE
+            }
+        """.trimIndent())
+    }
+
+    /** The accessor of a private field that a sibling type reads is the only one of its name. */
+    @Test
+    fun constantSharesNoGetterWithAPrivateFieldReadByASibling() {
+        val constant = FieldDef.builder("value", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+            .initializer(ExpressionDef.constant("constant")).build()
+        compileAndLoad(render(outerReading(privateField("Value", TypeDef.STRING).build(), constant))).use { loader ->
+            assertEquals("constant", loader.loadClass("test.Outer\$Constants").getField("value").get(null))
+            val reader = loader.loadClass("test.Outer\$Reader")
+            assertEquals("text", reader.getMethod("read").invoke(reader.getConstructor().newInstance()))
+        }
+    }
+
+    private fun privateField(name: String, type: TypeDef) = FieldDef.builder(name, type)
+        .addModifiers(Modifier.PRIVATE, Modifier.STATIC).initializer(ExpressionDef.constant("text"))
+
+    /** A class of two nested ones: the constants, and one whose method `read` returns the first of them. */
+    private fun outerReading(vararg fields: FieldDef): ClassDef {
+        val constants = ClassDef.builder("test.Outer\$Constants").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+            .also { fields.forEach(it::addField) }.build()
+        val reader = ClassDef.builder("test.Outer\$Reader").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+            .addMethod(MethodDef.builder("read").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING)
+                .build { _, _ -> ClassTypeDef.of(constants.name, true).getStaticField(fields[0]).returning() }).build()
+        return ClassDef.builder("test.Outer").addModifiers(Modifier.PUBLIC).addInnerType(constants).addInnerType(reader).build()
+    }
+
+    /** Compiles a Java class against the loaded classes and loads it with them. */
+    private fun compileJava(classes: URLClassLoader, name: String, source: String): Class<*> {
+        val directory = Files.createTempDirectory("sourcegen-kotlin-java")
+        val file = directory.resolve("${name.substringAfterLast('.')}.java")
+        Files.writeString(file, source)
+        val errors = ByteArrayOutputStream()
+        val classPath = classes.urLs.joinToString(File.pathSeparator) { File(it.toURI()).path } +
+            File.pathSeparator + System.getProperty("java.class.path")
+        val result = ToolProvider.getSystemJavaCompiler()
+            .run(null, null, errors, "-proc:none", "-d", directory.toString(), "-cp", classPath, file.toString())
+        assertEquals(0, result, errors.toString())
+        return URLClassLoader(arrayOf(directory.toUri().toURL()), classes).loadClass(name)
     }
 
     /** The getter is no function by the name of the constant, which a reference to the constant would be ambiguous with. */
@@ -173,21 +271,24 @@ class ConstantFieldWriteTest {
         }
     }
 
-    /** The method a definition declares by the name of the getter is the only one of it. */
+    /** The method a definition declares by the name of the getter, or by a `@JvmName` of it, is the only one of it. */
     @ParameterizedTest
-    @CsvSource("VALUE, getVALUE", "isFlag, isFlag")
-    fun declaredMethodIsWrittenInPlaceOfTheGetter(field: String, method: String) {
+    @CsvSource("VALUE, getVALUE, getVALUE", "isFlag, isFlag, isFlag", "VALUE, read, getVALUE")
+    fun declaredMethodIsWrittenInPlaceOfTheGetter(field: String, method: String, getter: String) {
+        val declared = MethodDef.builder(method).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.Primitive.BOOLEAN)
+        if (method != getter) {
+            declared.addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java)).addMember("name", getter).build())
+        }
         val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
             .addField(FieldDef.builder(field, TypeDef.Primitive.BOOLEAN)
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
                 .initializer(ExpressionDef.constant(true as Any))
                 .build())
-            .addMethod(MethodDef.builder(method).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.Primitive.BOOLEAN)
-                .build { _, _ -> ExpressionDef.falseValue().returning() })
+            .addMethod(declared.build { _, _ -> ExpressionDef.falseValue().returning() })
             .build()
         compileAndLoad(render(definition)).use { loader ->
             val companion = loader.loadClass("test.Constants").getField("Companion").get(null)
-            assertEquals(false, companion.javaClass.getMethod(method).invoke(companion))
+            assertEquals(false, companion.javaClass.getMethod(getter).invoke(companion))
         }
     }
 
@@ -319,6 +420,7 @@ class ConstantFieldWriteTest {
                 .initializer(value)
                 .build()
             fun constants(field: FieldDef) = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addField(field)
+            fun staticGetter(type: TypeDef) = MethodDef.builder("getVALUE").addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(type)
             return listOf(
                 FormerProperty("a String", "VALUE", "getVALUE", constants(text).build(), "text"),
                 FormerProperty("an annotated String", "VALUE", "getVALUE",
@@ -343,6 +445,18 @@ class ConstantFieldWriteTest {
                 FormerProperty("a constant that shares the name of its getter with one of another type", "value", "getValue",
                     constants(int("value")).addField(FieldDef.builder("Value", TypeDef.Primitive.LONG)
                         .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL).initializer(ExpressionDef.constant(6L)).build()).build(), 5),
+                // The JVM knows a method by the name of its `@JvmName`, and Java source cannot call a synthetic one
+                FormerProperty("a constant of a class with a static method the JVM knows by another name", "VALUE", "getVALUE",
+                    constants(text).addMethod(staticGetter(TypeDef.STRING)
+                        .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java)).addMember("name", "other").build())
+                        .build { _, _ -> ExpressionDef.constant("other").returning() }).build(), "text"),
+                FormerProperty("a constant of a class with a synthetic static method of the name", "VALUE", "getVALUE",
+                    constants(text).addMethod(staticGetter(TypeDef.Primitive.INT)
+                        .addAnnotation(ClassTypeDef.of(JvmSynthetic::class.java))
+                        .build { _, _ -> ExpressionDef.constant(1).returning() }).build(), "text"),
+                FormerProperty("a constant that shares the name of its getter with a private field", "value", "getValue",
+                    constants(int("value")).addField(FieldDef.builder("Value", TypeDef.Primitive.INT)
+                        .addModifiers(Modifier.PRIVATE, Modifier.STATIC).initializer(ExpressionDef.constant(6)).build()).build(), 5),
                 FormerProperty("a constant of a class with a static method of the name and another type", "VALUE", "getVALUE",
                     constants(text).addMethod(MethodDef.builder("getVALUE").addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.Primitive.INT)
                         .build { _, _ -> ExpressionDef.constant(1).returning() }).build(), "text"),

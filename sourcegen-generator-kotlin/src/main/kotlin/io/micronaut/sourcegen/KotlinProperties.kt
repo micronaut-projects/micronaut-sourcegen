@@ -106,16 +106,23 @@ internal fun KotlinWriteContext.buildStaticField(objectDef: ObjectDef, field: Fi
     val declaredModifiers = stripStatic(field.modifiers)
     companion.members.addProperty(buildProperty(field, declaredModifiers, field.javadoc, objectDef))
     val modifiers = exposedToNest(objectDef, field.name, declaredModifiers)
-    KotlinFieldRules.declarationOf(objectDef, field, modifiers).getter?.let { getter ->
-        // Only the JVM knows it by the name of the getter: Kotlin would take a function `isFlag` for the constant in a
-        // reference to it, and has no two functions that only differ in the type they return
-        companion.members.addFunction(FunSpec.builder("get-${field.name}")
-            .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", getter).build())
-            .addModifiers(asKModifiers(modifiers - Modifier.FINAL))
-            .returns(asType(field.type, objectDef, true))
-            .addStatement("return %N", field.name)
-            .build())
+    if (!KotlinFieldRules.declarationOf(objectDef, field, modifiers).constant) {
+        return
     }
+    val getter = KotlinFieldRules.getterOfConstant(objectDef, field) { member, declared ->
+        Modifier.PRIVATE in exposedToNest(objectDef, member, declared)
+    } ?: return
+    // Only the JVM knows it by the name of the getter: Kotlin would take a function `isFlag` for the constant in a
+    // reference to it, and has no two functions that only differ in the type they return
+    val function = FunSpec.builder("get-${field.name}")
+        .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", getter.name).build())
+        .addModifiers(asKModifiers(modifiers - Modifier.FINAL))
+        .returns(asType(field.type, objectDef, true))
+        .addStatement("return %N", field.name)
+    if (getter.synthetic) {
+        function.addAnnotation(JvmSynthetic::class)
+    }
+    companion.members.addFunction(function.build())
 }
 
 internal fun KotlinWriteContext.buildProperty(

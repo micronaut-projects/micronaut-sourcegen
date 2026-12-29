@@ -38,7 +38,6 @@ internal object KotlinFieldRules {
      * @property reassigned     Whether the model assigns it where a val cannot be: a var
      * @property constant       Whether it is a constant of the compiler
      * @property jvmField       Whether it is a @JvmField, whose accessors would clash with a method
-     * @property getter         The name the JVM knows the getter a constant is written with by, or null without one
      */
     class Declaration(
         val static: Boolean,
@@ -47,8 +46,7 @@ internal object KotlinFieldRules {
         val lateInit: Boolean,
         val reassigned: Boolean,
         val constant: Boolean,
-        val jvmField: Boolean,
-        val getter: String?
+        val jvmField: Boolean
     )
 
     /**
@@ -73,8 +71,7 @@ internal object KotlinFieldRules {
         // A field Java reads directly, where a method of the class is named as its getter or setter, whose name the
         // property's accessor would take
         val jvmField = !lateInit && !constant && Modifier.PRIVATE !in modifiers && clashesWithAnAccessor(objectDef, field)
-        val getter = if (constant) getterOfConstant(objectDef, field) else null
-        return Declaration(static, byConstructors, nullified, lateInit, reassigned, constant, jvmField, getter)
+        return Declaration(static, byConstructors, nullified, lateInit, reassigned, constant, jvmField)
     }
 
     /**
@@ -96,24 +93,51 @@ internal object KotlinFieldRules {
     }
 
     /**
+     * The getter of a constant.
+     *
+     * @property name      The name the JVM knows it by
+     * @property synthetic Whether only compiled code can call it
+     */
+    class Getter(val name: String, val synthetic: Boolean)
+
+    /**
      * The getter a constant is written with. A constant was an ordinary property of the companion object before it was
      * one of the compiler, and code compiled then calls the getter of the property. A private property and a
      * `@JvmField` had none. The JVM has one method of a name and a type: a static method of the definition is written
      * in place of the getter, and constants that would share one, two of `String` named `value` and `Value`, have none.
+     * Beside a static method of another type that Java can call, the getter is synthetic: Java source could call neither
+     * of the two.
+     *
+     * @param objectDef The definition declaring the constant
+     * @param field     The constant
+     * @param isPrivate Whether a member of the definition, by its name and modifiers, is written as a private one
+     * @return The getter, or null without one
      */
-    private fun getterOfConstant(objectDef: ObjectDef?, field: FieldDef): String? {
+    fun getterOfConstant(objectDef: ObjectDef, field: FieldDef, isPrivate: (String, Set<Modifier>) -> Boolean): Getter? {
+        val hasGetter = { property: FieldDef ->
+            !isPrivate(property.name, property.modifiers) && property.annotations.none { it.type.name == JvmField::class.java.name }
+        }
         if (!hasGetter(field)) {
             return null
         }
-        val getter = getterName(field)
+        val name = getterName(field)
         val type = jvmType(field.type)
-        val methods = objectDef?.methods.orEmpty()
-        return getter.takeIf {
-            methods.none { it.name == getter && it.parameters.isEmpty() && Modifier.STATIC in it.modifiers && jvmType(it.returnType) == type }
-                && staticFieldsOf(objectDef).none {
-                    it.name != field.name && hasGetter(it) && getterName(it) == getter && jvmType(it.type) == type
-                }
+        val methods = objectDef.methods.filter { Modifier.STATIC in it.modifiers && it.parameters.isEmpty() && jvmName(it) == name }
+        if (methods.any { jvmType(it.returnType) == type } || staticFieldsOf(objectDef).any {
+                it.name != field.name && it.name.equals(field.name, ignoreCase = true)
+                    && getterName(it) == name && jvmType(it.type) == type && hasGetter(it)
+            }) {
+            return null
         }
+        return Getter(name, synthetic = methods.any { method ->
+            !isPrivate(method.name, method.modifiers) && method.annotations.none { it.type.name == JvmSynthetic::class.java.name }
+        })
+    }
+
+    /** The name the JVM knows a method by: the one of its `@JvmName`, if it has one. */
+    private fun jvmName(method: MethodDef): String {
+        val name = method.annotations.find { it.type.name == JvmName::class.java.name }?.values?.get("name")
+        return ((name as? Constant)?.value ?: name)?.toString() ?: method.name
     }
 
     /** The type Kotlin compiles the type of a constant to: the primitive of a wrapper, unless it is nullable. */
@@ -126,9 +150,6 @@ internal object KotlinFieldRules {
         }
     }
 
-    private fun hasGetter(field: FieldDef): Boolean =
-        Modifier.PRIVATE !in field.modifiers && field.annotations.none { it.type.name == JvmField::class.java.name }
-
     /** The name Kotlin gives the getter of a property. */
     private fun getterName(field: FieldDef): String {
         // A property that reads as a getter, `isEmpty`, has one of its own name
@@ -137,7 +158,7 @@ internal object KotlinFieldRules {
         return if (readsAsGetter) field.name else "get" + field.name.replaceFirstChar { if (it in 'a'..'z') it.uppercaseChar() else it }
     }
 
-    private fun staticFieldsOf(objectDef: ObjectDef?): List<FieldDef> = when (objectDef) {
+    private fun staticFieldsOf(objectDef: ObjectDef): List<FieldDef> = when (objectDef) {
         is ClassDef -> objectDef.fields
         is EnumDef -> objectDef.fields
         is AnnotationObjectDef -> objectDef.fields
