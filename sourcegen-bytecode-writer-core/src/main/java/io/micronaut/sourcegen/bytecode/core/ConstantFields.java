@@ -15,22 +15,30 @@
  */
 package io.micronaut.sourcegen.bytecode.core;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.EnumDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.TypeHierarchy;
+import io.micronaut.sourcegen.model.TypeLookup;
+import io.micronaut.sourcegen.model.TypeOperations;
 import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.lang.constant.ConstantDesc;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * The fields of a definition both bytecode writers write with a {@code ConstantValue} attribute, as javac writes a
@@ -44,8 +52,8 @@ public final class ConstantFields {
 
     private final ObjectDef objectDef;
     private final String descriptor;
-    /** The names of the static fields the static initializer assigns other than by their own initializers. */
-    private final Set<String> assignedAgain = new HashSet<>();
+    /** The static fields the static initializer assigns other than by their own initializers. */
+    private final Set<NamedField> assignedAgain = new HashSet<>();
 
     private ConstantFields(ObjectDef objectDef) {
         this.objectDef = objectDef;
@@ -86,7 +94,7 @@ public final class ConstantFields {
     public @Nullable ConstantDesc valueOf(FieldDef field) {
         if (!field.getModifiers().contains(Modifier.STATIC) || !field.getModifiers().contains(Modifier.FINAL)
             || !(field.getInitializer().orElse(null) instanceof ExpressionDef.Constant constant)
-            || assignedAgain.contains(field.getName())) {
+            || assignedAgain.contains(NamedField.of(field, objectDef))) {
             return null;
         }
         Object value = constant.value();
@@ -135,8 +143,9 @@ public final class ConstantFields {
     private void collectPuts(@Nullable StatementDef statement) {
         switch (statement) {
             case StatementDef.PutStaticField put -> {
-                if (TypeUtils.getDescriptor(put.field().ownerType(), objectDef).equals(descriptor)) {
-                    assignedAgain.add(put.field().name());
+                var field = new NamedField(put.field().name(), TypeUtils.getDescriptor(put.field().type(), objectDef));
+                if (mayBeOfDefinition(put.field().ownerType(), field)) {
+                    assignedAgain.add(field);
                 }
             }
             case StatementDef.Multi multi -> multi.statements().forEach(this::collectPuts);
@@ -159,6 +168,66 @@ public final class ConstantFields {
             case null, default -> {
                 // Assigns no static field, or does in an expression
             }
+        }
+    }
+
+    /**
+     * Whether the static field a type names is one of the definition: the type is the definition, or a subtype that
+     * inherits the field, as neither it nor a type between them declares one of the name and the type (JVMS 5.4.3.2).
+     * A type that is only known by its name may be such a subtype. It counts as one, since a field without its constant
+     * still has the right value, where a constant the field does not keep is wrong in the code compiled against it.
+     */
+    private boolean mayBeOfDefinition(TypeDef owner, NamedField field) {
+        TypeDef type = TypeHierarchy.unwrap(objectDef.getContextualType(owner));
+        if (TypeUtils.getDescriptor(type, objectDef).equals(descriptor)) {
+            return true;
+        }
+        if (!(type instanceof ClassTypeDef classType)) {
+            return false;
+        }
+        ClassTypeDef declared = TypeOperations.declaredClass(classType);
+        Stream<? extends TypeDef> supertypes;
+        if (declared instanceof ClassTypeDef.ClassDefType generated) {
+            ObjectDef generatedDef = generated.objectDef();
+            if (fieldsOf(generatedDef).stream().anyMatch(declaredField -> NamedField.of(declaredField, generatedDef).equals(field))) {
+                return false;
+            }
+            supertypes = TypeHierarchy.superTypesOf(generatedDef).stream();
+        } else if (declared instanceof ClassTypeDef.ClassElementType elementType) {
+            ClassElement element = elementType.classElement();
+            if (element.getEnclosedElements(ElementQuery.ALL_FIELDS.onlyDeclared().named(field.name())).stream()
+                .anyMatch(declaredField -> TypeUtils.getDescriptor(TypeDef.of(declaredField.getType()), null).equals(field.descriptor()))) {
+                return false;
+            }
+            supertypes = Stream.concat(element.getSuperType().stream(), element.getInterfaces().stream()).map(ClassTypeDef::of);
+        } else {
+            Class<?> loaded = TypeLookup.reflective().loadClass(declared);
+            if (loaded == null) {
+                return true;
+            }
+            if (declaresField(loaded, field)) {
+                return false;
+            }
+            supertypes = Stream.concat(Stream.ofNullable(loaded.getSuperclass()), Arrays.stream(loaded.getInterfaces())).map(ClassTypeDef::of);
+        }
+        return supertypes.anyMatch(supertype -> mayBeOfDefinition(supertype, field));
+    }
+
+    private static List<FieldDef> fieldsOf(ObjectDef objectDef) {
+        return switch (objectDef) {
+            case ClassDef classDef -> classDef.getFields();
+            case EnumDef enumDef -> enumDef.getFields();
+            case AnnotationObjectDef annotationDef -> annotationDef.getFields();
+            default -> List.of();
+        };
+    }
+
+    private static boolean declaresField(Class<?> type, NamedField field) {
+        try {
+            return type.getDeclaredField(field.name()).getType().descriptorString().equals(field.descriptor());
+        } catch (NoSuchFieldException | LinkageError e) {
+            // It has no such field, or one of a class that is not on the path of the generators
+            return false;
         }
     }
 
@@ -186,5 +255,18 @@ public final class ConstantFields {
             case "double" -> number.doubleValue();
             default -> null;
         };
+    }
+
+    /**
+     * A field as the JVM resolves it, by its name and its type.
+     *
+     * @param name       The name
+     * @param descriptor The descriptor of its type
+     */
+    private record NamedField(String name, String descriptor) {
+
+        static NamedField of(FieldDef field, ObjectDef declaring) {
+            return new NamedField(field.getName(), TypeUtils.getDescriptor(field.getType(), declaring));
+        }
     }
 }

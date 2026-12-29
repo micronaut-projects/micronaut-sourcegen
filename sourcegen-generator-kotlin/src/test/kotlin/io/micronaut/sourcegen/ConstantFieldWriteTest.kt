@@ -277,6 +277,10 @@ class ConstantFieldWriteTest {
         fun formerProperties(): List<FormerProperty> {
             val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
             val text = constantField(annotated, ExpressionDef.constant("text"))
+            fun int(name: String) = FieldDef.builder(name, TypeDef.Primitive.INT)
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant(5 as Any))
+                .build()
             val flag = FieldDef.builder("isFlag", TypeDef.Primitive.BOOLEAN)
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
                 .initializer(ExpressionDef.constant(true as Any))
@@ -286,6 +290,10 @@ class ConstantFieldWriteTest {
                 FormerProperty("an annotated String", "VALUE", "getVALUE", constants(text), "text"),
                 FormerProperty("an Integer", "VALUE", "getVALUE",
                     constants(constantField(TypeDef.Primitive.INT, ExpressionDef.constant(5 as Any))), 5),
+                FormerProperty("an Integer of a lower case name", "limit", "getLimit", constants(int("limit")), 5),
+                // Kotlin capitalizes the letters a to z only
+                FormerProperty("an Integer of a name that starts with another letter", "\u00e9clair", "get\u00e9clair", constants(int("\u00e9clair")), 5),
+                FormerProperty("an Integer named as an is getter with another letter", "is\u00e9clair", "is\u00e9clair", constants(int("is\u00e9clair")), 5),
                 FormerProperty("a Boolean named as its getter", "isFlag", "isFlag", constants(flag), true),
                 // An instance method is no member of the companion object
                 FormerProperty("a Boolean named as an instance method", "isFlag", "isFlag", ClassDef.builder("test.Constants")

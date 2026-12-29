@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen.bytecode.tck;
 
+import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.ClassDef;
@@ -234,17 +235,39 @@ public abstract class ConstantFieldTck extends AbstractByteCodeWriterTck {
         assertEquals(reassigning.expected(), define(definition).getField("VALUE").get(null));
     }
 
+    /**
+     * A subclass that does not declare the field inherits it, so an assignment that names the subclass is one of the
+     * field (JVMS 5.4.3.2). A class that is only known by name may be such a subclass.
+     *
+     * @throws Exception If a class cannot be written or loaded
+     */
     @Test
-    public void fieldOfTheSameNameInAnotherClassLeavesTheConstant() throws Exception {
-        ClassDef other = ClassDef.builder("test.constants.Other")
-            .addModifiers(Modifier.PUBLIC)
-            .addField(FieldDef.builder("VALUE", TypeDef.Primitive.INT).addModifiers(Modifier.PUBLIC, Modifier.STATIC).build())
+    public void fieldAssignedThroughASubclassIsNoConstant() throws Exception {
+        ClassDef child = subclass("test.constants.Child", ClassTypeDef.of(CONSTANTS)).build();
+        ClassDef grandchild = subclass("test.constants.Grandchild", child.asTypeDef()).build();
+        // A field of another type is another field
+        ClassDef other = subclass("test.constants.Other", ClassTypeDef.of(CONSTANTS))
+            .addField(FieldDef.builder("VALUE", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC).build())
             .build();
-        ClassDef definition = ClassDef.builder(CONSTANTS)
-            .addModifiers(Modifier.PUBLIC)
-            .addField(constantField("VALUE", TypeDef.Primitive.INT, ExpressionDef.constant(1)))
-            .addStaticInitializer(other.asTypeDef().getStaticField("VALUE", TypeDef.Primitive.INT).put(ExpressionDef.constant(2)))
-            .build();
+        for (ClassTypeDef owner : List.of(child.asTypeDef(), grandchild.asTypeDef(), other.asTypeDef(), ClassTypeDef.of("test.constants.Child"))) {
+            ClassDef definition = assigningThrough(owner);
+
+            assertEquals(new StaticFields(Map.of(), List.of("VALUE", "VALUE")), StaticFields.of(write(definition)), owner.getName());
+            ClassLoader loader = load(definition, child, grandchild, other);
+            assertEquals(2, loader.loadClass(CONSTANTS).getField("VALUE").get(null), owner.getName());
+        }
+    }
+
+    /**
+     * An assignment of the field another class declares by the same name leaves the constant.
+     *
+     * @param other The other class
+     * @throws Exception If a class cannot be written, compiled or loaded
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("classesDeclaringTheirOwnField")
+    public void fieldOfTheSameNameInAnotherClassLeavesTheConstant(ClassDef other) throws Exception {
+        ClassDef definition = assigningThrough(other.asTypeDef());
 
         Class<?> consumer = compileConsumer("""
             package test.constants;
@@ -266,7 +289,53 @@ public abstract class ConstantFieldTck extends AbstractByteCodeWriterTck {
 
         ClassLoader loader = load(definition, other);
         assertEquals(1, loader.loadClass(CONSTANTS).getField("VALUE").get(null));
-        assertEquals(2, loader.loadClass("test.constants.Other").getField("VALUE").get(null));
+        assertEquals(2, loader.loadClass(other.getName()).getField("VALUE").get(null));
+    }
+
+    @Test
+    public void fieldOfTheSameNameInACompiledClassLeavesTheConstant() throws Exception {
+        for (ClassTypeDef owner : List.of(ClassTypeDef.of(Declaring.class), ClassTypeDef.of(Declaring.class.getName()),
+            ClassTypeDef.of(ClassElement.of(Declaring.class)), ClassTypeDef.of(Inheriting.class))) {
+            Declaring.VALUE = 0;
+            ClassDef definition = assigningThrough(owner);
+
+            assertEquals(new StaticFields(Map.of("VALUE", 1), List.of("VALUE")), StaticFields.of(write(definition)), owner.toString());
+            assertEquals(1, define(definition).getField("VALUE").get(null));
+            assertEquals(2, Declaring.VALUE);
+        }
+    }
+
+    @Test
+    public void fieldOfTheSameNameAndAnotherTypeLeavesTheConstant() throws Exception {
+        // The class is only known by its name, but no field of it is the constant
+        ClassDef definition = reassigning(constantField("VALUE", TypeDef.Primitive.INT, ExpressionDef.constant(1)),
+            ClassTypeDef.of("test.constants.Other").getStaticField("VALUE", TypeDef.STRING).put(ExpressionDef.constant("text"))).build();
+
+        assertEquals(new StaticFields(Map.of("VALUE", 1), List.of("VALUE")), StaticFields.of(write(definition)));
+    }
+
+    /**
+     * The classes that declare a static field by the name of the constant: an unrelated one, and a subclass, whose own
+     * field hides the constant.
+     *
+     * @return The classes
+     */
+    static List<ClassDef> classesDeclaringTheirOwnField() {
+        FieldDef field = FieldDef.builder("VALUE", TypeDef.Primitive.INT).addModifiers(Modifier.PUBLIC, Modifier.STATIC).build();
+        return List.of(
+            ClassDef.builder("test.constants.Other").addModifiers(Modifier.PUBLIC).addField(field).build(),
+            subclass("test.constants.Child", ClassTypeDef.of(CONSTANTS)).addField(field).build()
+        );
+    }
+
+    private static ClassDef.ClassDefBuilder subclass(String name, ClassTypeDef superclass) {
+        return ClassDef.builder(name).addModifiers(Modifier.PUBLIC).superclass(superclass);
+    }
+
+    /** The constants, whose static initializer assigns 2 to the static {@code VALUE} it names through a type. */
+    private static ClassDef assigningThrough(ClassTypeDef owner) {
+        FieldDef value = constantField("VALUE", TypeDef.Primitive.INT, ExpressionDef.constant(1));
+        return reassigning(value, owner.getStaticField(value).put(ExpressionDef.constant(2))).build();
     }
 
     /**
@@ -462,6 +531,17 @@ public abstract class ConstantFieldTck extends AbstractByteCodeWriterTck {
         public String toString() {
             return description;
         }
+    }
+
+    /** A compiled class that declares a static field by the name of the constant. */
+    public static class Declaring {
+        /** The field. */
+        @SuppressWarnings({"checkstyle:VisibilityModifier", "checkstyle:StaticVariableName"})
+        public static int VALUE;
+    }
+
+    /** A compiled class that inherits it. */
+    public static class Inheriting extends Declaring {
     }
 
     /**

@@ -109,7 +109,8 @@ internal object KotlinFieldRules {
         }
         // A property that reads as a getter, `isEmpty`, has one of its own name
         val readsAsGetter = field.name.length > 2 && field.name.startsWith("is") && field.name[2] !in 'a'..'z'
-        val getter = if (readsAsGetter) field.name else "get" + field.name.replaceFirstChar { it.uppercaseChar() }
+        // Kotlin capitalizes the letters a to z only
+        val getter = if (readsAsGetter) field.name else "get" + field.name.replaceFirstChar { if (it in 'a'..'z') it.uppercaseChar() else it }
         return getter.takeIf {
             objectDef?.methods.orEmpty().none { it.name == getter && it.parameters.isEmpty() && Modifier.STATIC in it.modifiers }
         }
