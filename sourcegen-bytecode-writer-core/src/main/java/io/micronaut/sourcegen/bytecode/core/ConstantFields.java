@@ -34,10 +34,11 @@ import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.lang.constant.ConstantDesc;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -52,8 +53,12 @@ public final class ConstantFields {
 
     private final ObjectDef objectDef;
     private final String descriptor;
-    /** The static fields the static initializer assigns other than by their own initializers. */
-    private final Set<NamedField> assignedAgain = new HashSet<>();
+    /**
+     * The types the static initializer names in the assignments of a static field, other than by its own initializer.
+     * Whether such a type has the field of the definition is only looked up for a field that is otherwise a constant, as
+     * that may load classes.
+     */
+    private final Map<NamedField, List<TypeDef>> assignedOwners = new HashMap<>();
 
     private ConstantFields(ObjectDef objectDef) {
         this.objectDef = objectDef;
@@ -94,16 +99,20 @@ public final class ConstantFields {
      */
     public @Nullable ConstantDesc valueOf(FieldDef field) {
         if (!field.getModifiers().contains(Modifier.STATIC) || !field.getModifiers().contains(Modifier.FINAL)
-            || !(field.getInitializer().orElse(null) instanceof ExpressionDef.Constant constant)
-            || assignedAgain.contains(NamedField.of(field, objectDef))) {
+            || !(field.getInitializer().orElse(null) instanceof ExpressionDef.Constant constant)) {
             return null;
         }
-        return switch (TypeHierarchy.unwrap(field.getType())) {
+        ConstantDesc value = switch (TypeHierarchy.unwrap(field.getType())) {
             case TypeDef.Primitive primitive -> primitiveValueOf(constant, primitive);
             case ClassTypeDef type when type.getName().equals(String.class.getName())
                 && constant.value() instanceof String string -> string;
             default -> null;
         };
+        return value == null || isAssignedAgain(NamedField.of(field, objectDef)) ? null : value;
+    }
+
+    private boolean isAssignedAgain(NamedField field) {
+        return assignedOwners.getOrDefault(field, List.of()).stream().anyMatch(owner -> mayBeOfDefinition(owner, field));
     }
 
     private static @Nullable ConstantDesc primitiveValueOf(ExpressionDef.Constant constant, TypeDef.Primitive primitive) {
@@ -121,8 +130,7 @@ public final class ConstantFields {
     }
 
     /**
-     * Collects the static fields of the definition a statement assigns, itself or in a statement or an expression nested
-     * in it.
+     * Collects the static fields a statement assigns, itself or in a statement or an expression nested in it.
      */
     private void collectAssigned(StatementDef statement) {
         collectPuts(statement);
@@ -131,8 +139,8 @@ public final class ConstantFields {
     }
 
     /**
-     * Collects the static fields of the definition an expression assigns, in the block of a switch expression. The body
-     * of a lambda is a method of its own, which cannot assign a final field.
+     * Collects the static fields an expression assigns, in the block of a switch expression. The body of a lambda is a
+     * method of its own, which cannot assign a final field.
      */
     private void collectAssigned(ExpressionDef expression) {
         switch (expression) {
@@ -143,16 +151,13 @@ public final class ConstantFields {
     }
 
     /**
-     * Collects the static fields of the definition a statement, or one nested in it, assigns, not looking into
-     * expressions.
+     * Collects the static fields a statement, or one nested in it, assigns, not looking into expressions.
      */
     private void collectPuts(@Nullable StatementDef statement) {
         switch (statement) {
             case StatementDef.PutStaticField put -> {
                 var field = new NamedField(put.field().name(), TypeUtils.getDescriptor(put.field().type(), objectDef));
-                if (mayBeOfDefinition(put.field().ownerType(), field)) {
-                    assignedAgain.add(field);
-                }
+                assignedOwners.computeIfAbsent(field, name -> new ArrayList<>()).add(put.field().ownerType());
             }
             case StatementDef.Multi multi -> multi.statements().forEach(this::collectPuts);
             case StatementDef.If anIf -> collectPuts(anIf.statement());
