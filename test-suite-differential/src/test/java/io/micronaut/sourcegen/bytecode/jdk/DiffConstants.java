@@ -60,7 +60,7 @@ final class DiffConstants {
     }
 
     static void annotated(DiffModels m) {
-        var annotation = AnnotationDef.builder(Deprecated.class).build();
+        var annotation = AnnotationDef.builder(DiffTypeAnnotation.class).build();
         for (Ty t : List.of(INT, LONG, CHAR, BYTE, DOUBLE, INTEGER, LONG_W)) {
             ExpressionDef.Constant c = new ExpressionDef.Constant((TypeDef) t.def().annotated(annotation), 'a');
             m.add("constant annotated " + t, t, List.of(), (self, p) -> c.returning());
@@ -68,8 +68,15 @@ final class DiffConstants {
             m.add("constant annotated " + t + " concat", STRING, List.of(), (self, p) -> constant("r=").stringConcat(c).returning());
         }
         TypeDef component = (TypeDef) TypeDef.Primitive.BYTE.annotated(annotation);
-        m.add("constant array of annotated byte", OBJECT, List.of(), (self, p) ->
-            new ExpressionDef.Constant(component.array(), new byte[]{1, -2}).returning());
+        TypeDef.Array array = component.array();
+        // Declared as the array too, which the literal has to be one of
+        for (Ty t : List.of(OBJECT, new Ty("byte[]", array, byte[].class, List.of()))) {
+            m.add("constant array of annotated byte as " + t, t, List.of(), (self, p) ->
+                new ExpressionDef.Constant(array, new byte[]{1, -2}).returning());
+            m.add("new array of annotated byte as " + t, t, List.of(), (self, p) ->
+                array.instantiate(TypeDef.Primitive.BYTE.constant(1), TypeDef.Primitive.BYTE.constant(-2)).returning());
+            m.add("sized array of annotated byte as " + t, t, List.of(), (self, p) -> array.instantiate(2).returning());
+        }
     }
 
     static void switchKeys(DiffModels m) {
