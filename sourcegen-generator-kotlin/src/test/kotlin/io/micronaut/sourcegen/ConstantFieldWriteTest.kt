@@ -340,6 +340,9 @@ class ConstantFieldWriteTest {
         compileAndLoad(render(definition.build())).use { loader ->
             val constants = loader.loadClass("test.Constants")
             assertEquals(listOf("value", "Value"), listOf("value", "Value").map { constants.getField(it).get(null) })
+            val getters = loader.loadClass("test.Constants\$Companion").declaredMethods
+                .filter { it.name == "getValue" && it.parameterCount == 0 }
+            assertTrue(getters.isEmpty(), getters.toString())
         }
     }
 
