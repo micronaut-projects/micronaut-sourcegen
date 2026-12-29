@@ -103,6 +103,7 @@ internal class KotlinConstantGetters {
     /** @return The getters the constants are written with */
     fun build(): List<FunSpec> {
         val propertiesByGetter = properties.groupBy { getterName(it.name) }
+        val functionNames = functions.values.flatMapTo(HashSet()) { named -> named.map { it.name } }
         return properties.filter { it.isConstant() }.mapNotNull { constant ->
             val name = getterName(constant.name)
             // A method of an unknown name may have this one
@@ -114,15 +115,18 @@ internal class KotlinConstantGetters {
             // call the getter in place of the one of `Object`
             val ambiguous = name == "getClass" || others.any { !it.isConstant() }
                 || methods.any { KModifier.PRIVATE !in it.modifiers && !it.annotations.has(JvmSynthetic::class) }
-            if (taken) null else buildGetter(constant, name, ambiguous)
+            if (taken) null else {
+                val functionName = generateSequence("get-${constant.name}") { "$it-" }.first(functionNames::add)
+                buildGetter(constant, functionName, name, ambiguous)
+            }
         }
     }
 
-    private fun buildGetter(constant: PropertySpec, name: String, synthetic: Boolean): FunSpec {
+    private fun buildGetter(constant: PropertySpec, functionName: String, jvmName: String, synthetic: Boolean): FunSpec {
         // Only the JVM knows it by the name of the getter: Kotlin would take a function `isFlag` for the constant in a
         // reference to it, and has no two functions that only differ in the type they return
-        val getter = FunSpec.builder("get-${constant.name}")
-            .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", name).build())
+        val getter = FunSpec.builder(functionName)
+            .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", jvmName).build())
             .addModifiers(constant.modifiers - KModifier.CONST)
             .returns(constant.type)
             .addStatement("return %L", valueOf(constant))

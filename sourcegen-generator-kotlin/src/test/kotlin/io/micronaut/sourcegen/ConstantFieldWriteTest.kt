@@ -409,6 +409,23 @@ class ConstantFieldWriteTest {
         }
     }
 
+    /** The function a getter is written as has a name of its own beside the methods of the definition. */
+    @Test
+    fun methodNamedLikeTheFunctionOfAGetterIsKept() {
+        val methods = listOf("get-VALUE", "get-VALUE-")
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(constantField(TypeDef.STRING, ExpressionDef.constant("text")))
+        methods.forEach { name ->
+            definition.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.STRING)
+                .build { _, _ -> ExpressionDef.constant(name).returning() })
+        }
+        compileAndLoad(render(definition.build())).use { loader ->
+            assertEquals("text", getterResult(loader))
+            val companion = loader.loadClass("test.Constants").getField("Companion").get(null)
+            methods.forEach { assertEquals(it, companion.javaClass.getMethod(it).invoke(companion)) }
+        }
+    }
+
     /** The `@JvmName` of a method may be a constant, of a generated or a compiled class: other getters are not left out. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("nameConstants")

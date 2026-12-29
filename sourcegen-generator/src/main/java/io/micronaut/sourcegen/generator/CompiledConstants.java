@@ -44,7 +44,13 @@ import java.util.concurrent.ConcurrentHashMap;
 @Internal
 public final class CompiledConstants {
 
-    private static final Map<NamedField, Optional<Object>> COMPILED = new ConcurrentHashMap<>();
+    /** The values of the fields that were read on a class, by name: kept with the class, which can still be unloaded. */
+    private static final ClassValue<Map<String, Optional<Object>>> COMPILED = new ClassValue<>() {
+        @Override
+        protected Map<String, Optional<Object>> computeValue(Class<?> owner) {
+            return new ConcurrentHashMap<>();
+        }
+    };
 
     private CompiledConstants() {
     }
@@ -70,7 +76,8 @@ public final class CompiledConstants {
             }
         }
         Class<?> owner = scope.typeLookup().loadClass(field.ownerType());
-        return owner == null ? null : COMPILED.computeIfAbsent(new NamedField(owner, field.name()), CompiledConstants::compiledValue).orElse(null);
+        return owner == null ? null
+            : COMPILED.get(owner).computeIfAbsent(field.name(), name -> compiledValue(owner, name)).orElse(null);
     }
 
     /**
@@ -95,10 +102,10 @@ public final class CompiledConstants {
      * The value a compiled field is a constant of, read from its {@code ConstantValue} attribute: reflection does not
      * tell a constant variable from a field its class initializes.
      */
-    private static Optional<Object> compiledValue(NamedField field) {
+    private static Optional<Object> compiledValue(Class<?> owner, String name) {
         FieldModel model;
         try {
-            model = fieldOf(field.owner(), field.name());
+            model = fieldOf(owner, name);
         } catch (IOException | IllegalArgumentException _) {
             return Optional.empty();
         }
@@ -159,12 +166,5 @@ public final class CompiledConstants {
             case "S" -> number.shortValue();
             default -> number;
         };
-    }
-
-    /**
-     * @param owner The class a field is read on
-     * @param name  The name of the field
-     */
-    private record NamedField(Class<?> owner, String name) {
     }
 }
