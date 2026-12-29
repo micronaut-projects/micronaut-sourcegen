@@ -259,6 +259,23 @@ public abstract class ConstantFieldTck extends AbstractByteCodeWriterTck {
     }
 
     /**
+     * An assignment through a generated subclass may type the field as a variable of the subclass, which the JVM knows by
+     * its bound.
+     *
+     * @throws Exception If a class cannot be written or loaded
+     */
+    @Test
+    public void fieldAssignedAsAVariableOfASubclassIsNoConstant() throws Exception {
+        ClassDef child = subclass("test.constants.Child", ClassTypeDef.of(CONSTANTS))
+            .addTypeVariable(TypeDef.variable("T", TypeDef.STRING)).build();
+        ClassDef definition = reassigning(constantField("VALUE", TypeDef.STRING, ExpressionDef.constant("first")),
+            child.asTypeDef().getStaticField("VALUE", TypeDef.variable("T")).put(ExpressionDef.constant("second"))).build();
+
+        assertEquals(new StaticFields(Map.of(), List.of("VALUE", "VALUE")), StaticFields.of(write(definition)));
+        assertEquals("second", load(definition, child).loadClass(CONSTANTS).getField("VALUE").get(null));
+    }
+
+    /**
      * An assignment of the field another class declares by the same name leaves the constant.
      *
      * @param other The other class

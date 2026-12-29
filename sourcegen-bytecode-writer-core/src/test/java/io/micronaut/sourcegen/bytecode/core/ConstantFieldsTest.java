@@ -45,7 +45,7 @@ class ConstantFieldsTest {
             write("OTHER", TypeDef.Primitive.INT, ExpressionDef.constant(6)),
             write("LIMIT", TypeDef.Primitive.LONG, ExpressionDef.constant(6L)));
 
-        assertEquals(5, ConstantFields.of(definition).valueOf(limit));
+        assertEquals(5, ConstantFields.of(definition, EnclosingScope.NONE).valueOf(limit));
         assertEquals(0, lookups.get());
     }
 
@@ -55,7 +55,7 @@ class ConstantFieldsTest {
             ClassTypeDef.of(Integer.class).invokeStatic("parseInt", TypeDef.Primitive.INT, ExpressionDef.constant("5")));
         ClassDef definition = definition(computed, write("LIMIT", TypeDef.Primitive.INT, ExpressionDef.constant(6)));
 
-        assertNull(ConstantFields.of(definition).valueOf(computed));
+        assertNull(ConstantFields.of(definition, EnclosingScope.NONE).valueOf(computed));
         assertEquals(0, lookups.get());
     }
 
@@ -64,8 +64,25 @@ class ConstantFieldsTest {
         FieldDef limit = field("LIMIT", TypeDef.Primitive.INT, ExpressionDef.constant(5));
         ClassDef definition = definition(limit, write("LIMIT", TypeDef.Primitive.INT, ExpressionDef.constant(6)));
 
-        assertEquals(5, ConstantFields.of(definition).valueOf(limit));
+        assertEquals(5, ConstantFields.of(definition, EnclosingScope.NONE).valueOf(limit));
         assertEquals(1, lookups.get());
+    }
+
+    /** The bound of a variable of the enclosing class is the type the JVM knows the assigned field by. */
+    @Test
+    void writeAsAVariableOfTheEnclosingClassIsOneOfTheConstant() {
+        FieldDef name = field("NAME", TypeDef.STRING, ExpressionDef.constant("first"));
+        ClassDef inner = ClassDef.builder("example.Outer$Inner")
+            .addField(name)
+            .addStaticInitializer(ClassTypeDef.of("example.Outer$Inner").getStaticField("NAME", TypeDef.variable("T"))
+                .put(ExpressionDef.constant("second")))
+            .build();
+        ClassDef outer = ClassDef.builder("example.Outer")
+            .addTypeVariable(TypeDef.variable("T", TypeDef.STRING))
+            .addInnerType(inner)
+            .build();
+
+        assertNull(ConstantFields.of(inner, EnclosingScope.of(inner, outer.asTypeDef())).valueOf(name));
     }
 
     private static FieldDef field(String name, TypeDef type, ExpressionDef initializer) {

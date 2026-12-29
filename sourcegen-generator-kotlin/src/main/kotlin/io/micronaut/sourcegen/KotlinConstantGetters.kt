@@ -16,10 +16,40 @@
 package io.micronaut.sourcegen
 
 import com.squareup.kotlinpoet.*
+import io.micronaut.sourcegen.model.AnnotationObjectDef
+import io.micronaut.sourcegen.model.ClassDef
+import io.micronaut.sourcegen.model.EnumDef
 import io.micronaut.sourcegen.model.ExpressionDef.Constant
 import io.micronaut.sourcegen.model.FieldDef
 import io.micronaut.sourcegen.model.MethodDef
+import io.micronaut.sourcegen.model.ObjectDef
+import io.micronaut.sourcegen.model.VariableDef
 import kotlin.reflect.KClass
+
+/**
+ * The name the JVM knows a method by: its own, or the one of its `@JvmName`, which may be a constant.
+ *
+ * @param objectDef The definition declaring the method
+ * @param method    The method
+ * @return The name, or `null` where it is a constant of a class that is not generated
+ */
+internal fun KotlinWriteContext.jvmNameOf(objectDef: ObjectDef, method: MethodDef): String? {
+    val annotation = method.annotations.find { it.type.name == JvmName::class.java.name } ?: return method.name
+    return when (val name = annotation.values["name"]) {
+        is String -> name
+        is Constant -> name.value as? String
+        is VariableDef.StaticField -> {
+            val fields = when (val owner = generationScope.definitionOf(name.ownerType, objectDef)) {
+                is ClassDef -> owner.fields
+                is EnumDef -> owner.fields
+                is AnnotationObjectDef -> owner.fields
+                else -> emptyList()
+            }
+            (fields.find { it.name == name.name }?.initializer?.orElse(null) as? Constant)?.value as? String
+        }
+        else -> null
+    }
+}
 
 /**
  * The getters of the constants of a companion object. A constant was an ordinary property before it was one of the
@@ -35,8 +65,11 @@ internal class KotlinConstantGetters {
     /** The properties the JVM knows a getter of, or knew one of before they were constants. */
     private val properties = ArrayList<PropertySpec>()
 
-    /** The functions without parameters, by the name the JVM knows them by. */
-    private val functions = HashMap<String, MutableList<FunSpec>>()
+    /** The values of the fields that are initialized with a constant, by the name of the property. */
+    private val values = HashMap<String, Any?>()
+
+    /** The functions without parameters, by the name the JVM knows them by: `null` where that is not known. */
+    private val functions = HashMap<String?, MutableList<FunSpec>>()
 
     /**
      * @param field    A static field of the definition
@@ -47,18 +80,17 @@ internal class KotlinConstantGetters {
         if (KModifier.PRIVATE !in property.modifiers && field.annotations.none { it.type.name == JvmField::class.java.name }
             && !property.annotations.has(JvmField::class)) {
             properties.add(property)
+            values[property.name] = (field.initializer.orElse(null) as? Constant)?.value
         }
     }
 
     /**
-     * @param method   A static method of the definition
+     * @param jvmName  The name the JVM knows a static method of the definition by, or `null` where that is not known
      * @param function The function it is written as
      */
-    fun addFunction(method: MethodDef, function: FunSpec) {
+    fun addFunction(jvmName: String?, function: FunSpec) {
         if (function.parameters.isEmpty()) {
-            val annotation = method.annotations.find { it.type.name == JvmName::class.java.name }
-            val name = annotation?.values?.get("name").let { if (it is Constant) it.value else it }
-            functions.getOrPut(name?.toString() ?: method.name) { ArrayList() }.add(function)
+            functions.getOrPut(jvmName) { ArrayList() }.add(function)
         }
     }
 
@@ -67,12 +99,14 @@ internal class KotlinConstantGetters {
         val propertiesByGetter = properties.groupBy { getterName(it.name) }
         return properties.filter { it.isConstant() }.mapNotNull { constant ->
             val name = getterName(constant.name)
-            val methods = functions[name].orEmpty()
+            // A method of an unknown name may have this one
+            val methods = functions[name].orEmpty() + functions[null].orEmpty()
             val others = propertiesByGetter.getValue(name).filter { it !== constant }
             val taken = methods.any { isSameJvmType(constant.type, erased(it.returnType, it)) }
                 || others.any { isSameJvmType(constant.type, it.type) }
-            // Beside a method of another type that Java can call, Java source could call neither of the two
-            val ambiguous = others.any { !it.isConstant() }
+            // Beside a method of another type that Java can call, Java source could call neither of the two, and it would
+            // call the getter in place of the one of `Object`
+            val ambiguous = name == "getClass" || others.any { !it.isConstant() }
                 || methods.any { KModifier.PRIVATE !in it.modifiers && !it.annotations.has(JvmSynthetic::class) }
             if (taken) null else buildGetter(constant, name, ambiguous)
         }
@@ -95,12 +129,21 @@ internal class KotlinConstantGetters {
     /**
      * The value of a constant, and not the constant: Kotlin rejects any use of one that is `@Deprecated` with the level
      * ERROR or HIDDEN, or that asks for an opt-in. In a function KotlinPoet writes a string of several lines as a raw one,
-     * where Kotlin reads a carriage return as a line break: the constant has it.
+     * where Kotlin reads a carriage return as a line break: one with both is written on one line, with escapes.
      */
     private fun valueOf(constant: PropertySpec): CodeBlock {
-        val value = constant.initializer!!
-        return if ('\r' in value.toString()) CodeBlock.of("%N", constant) else value
+        val value = values[constant.name]
+        return if (value is String && '\n' in value && '\r' in value) CodeBlock.of("%L", escaped(value)) else constant.initializer!!
     }
+
+    private fun escaped(value: String): String = value.map {
+        when (it) {
+            '"', '$' -> "\\$it"
+            // KotlinPoet writes these two as a space and as a place to wrap the line
+            '\u00b7', '\u2662' -> String.format("\\u%04x", it.code)
+            else -> characterLiteralWithoutSingleQuotes(it)
+        }
+    }.joinToString("", "\"", "\"")
 
     private fun PropertySpec.isConstant(): Boolean = KModifier.CONST in modifiers
 

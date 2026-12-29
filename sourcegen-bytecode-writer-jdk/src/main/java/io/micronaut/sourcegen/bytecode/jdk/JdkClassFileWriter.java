@@ -184,7 +184,7 @@ final class JdkClassFileWriter {
         writeOuterInner(builder, annotationDef, owner, outerType);
         addAnnotations(builder, annotationDef.getAnnotations());
         List<StatementDef> staticInitializer = new ArrayList<>();
-        ConstantFields constants = ConstantFields.of(annotationDef);
+        ConstantFields constants = ConstantFields.of(annotationDef, enclosingScope);
         for (FieldDef field : annotationDef.getFields()) {
             ConstantDesc constantValue = constants.valueOf(field);
             writeField(builder, annotationDef, field, constantValue);
@@ -500,7 +500,7 @@ final class JdkClassFileWriter {
         addSignature(builder, classSignature(classDef));
         addBoundAnnotations(builder, classDef.getTypeVariables(), classDef.getSuperclass(), classDef.getSuperinterfaces());
         List<StatementDef> staticInitializer = new ArrayList<>();
-        ConstantFields constants = ConstantFields.of(classDef);
+        ConstantFields constants = ConstantFields.of(classDef, enclosingScope);
         for (FieldDef field : classDef.getFields()) {
             ConstantDesc constantValue = constants.valueOf(field);
             writeField(builder, classDef, field, constantValue);

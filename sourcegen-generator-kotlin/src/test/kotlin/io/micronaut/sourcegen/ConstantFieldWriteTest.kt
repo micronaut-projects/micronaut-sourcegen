@@ -27,6 +27,7 @@ import io.micronaut.sourcegen.model.FieldDef
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
+import io.micronaut.sourcegen.model.VariableDef
 import org.jspecify.annotations.NonNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -148,11 +149,39 @@ class ConstantFieldWriteTest {
     @ParameterizedTest(name = "{index}")
     @MethodSource("restrictions")
     fun constantOfRestrictedUseKeepsTheGetter(restriction: AnnotationDef) {
+        // A raw string of Kotlin has no carriage return
+        for (value in listOf("text", "a\r\nb\n", "\r\n\"\"\" \\ \$d \${e} \u00b7 \u2662 \u0000")) {
+            val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+                .addField(FieldDef.builder("VALUE", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                    .addAnnotation(restriction).initializer(ExpressionDef.constant(value)).build())
+                .build()
+            assertEquals(value, getterResult(definition))
+        }
+    }
+
+    /** Java source calls `getClass()` of `Object`, and compiled code the getter of a constant by that name. */
+    @ParameterizedTest
+    @ValueSource(strings = ["Class", "class"])
+    fun getterNamedGetClassIsNotCalledByJava(name: String, @TempDir directory: Path) {
         val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
-            .addField(FieldDef.builder("VALUE", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
-                .addAnnotation(restriction).initializer(ExpressionDef.constant("text")).build())
+            .addField(FieldDef.builder(name, TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant("text")).build())
             .build()
-        assertEquals("text", getterResult(definition))
+        compileAndLoad(render(definition)).use { loader ->
+            compileJava(directory, loader, "Consumer", """
+                package test;
+                public class Consumer {
+                    public static Class<?> read() {
+                        return Constants.Companion.getClass();
+                    }
+                }
+            """.trimIndent()).use { java ->
+                val companion = loader.loadClass("test.Constants\$Companion")
+                assertEquals(companion, java.loadClass("test.Consumer").getMethod("read").invoke(null))
+                val getter = companion.declaredMethods.single { it.name == "getClass" }
+                assertEquals("text", getter.invoke(loader.loadClass("test.Constants").getField("Companion").get(null)))
+            }
+        }
     }
 
     private fun getterResult(definition: ObjectDef): Any? = compileAndLoad(render(definition)).use { loader ->
@@ -367,6 +396,21 @@ class ConstantFieldWriteTest {
         }
     }
 
+    /** The `@JvmName` of a method may be a constant: a generated one, or one that only the compiler knows the value of. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("nameConstants")
+    fun methodNamedByAConstantIsWrittenInPlaceOfTheGetter(name: VariableDef.StaticField) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(constantField(TypeDef.STRING, ExpressionDef.constant("text")))
+            .addField(FieldDef.builder("NAME", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant("getVALUE")).build())
+            .addMethod(MethodDef.builder("read").addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.STRING)
+                .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java)).addMember("name", name).build())
+                .build { _, _ -> ExpressionDef.constant("method").returning() })
+            .build()
+        assertEquals("method", getterResult(definition))
+    }
+
     /** Kotlin has no constant of a nullable type or of a wrapper, and none of a value that is computed. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("otherFields")
@@ -489,6 +533,15 @@ class ConstantFieldWriteTest {
             AnnotationDef.builder(ClassTypeDef.of(Deprecated::class.java)).addMember("message", "retired").addMember("level", it).build()
         } + AnnotationDef.builder(ClassTypeDef.of("kotlin.ExperimentalStdlibApi")).build()
 
+        /** The name of the getter, for the `@JvmName` of a method. */
+        const val GETTER = "getVALUE"
+
+        @JvmStatic
+        fun nameConstants(): List<VariableDef.StaticField> = listOf(
+            ClassTypeDef.of("test.Constants").getStaticField("NAME", TypeDef.STRING),
+            ClassTypeDef.of(ConstantFieldWriteTest::class.java).getStaticField("GETTER", TypeDef.STRING)
+        )
+
         @JvmStatic
         fun boundedGetters(): List<Arguments> = listOf(
             Arguments.of(TypeDef.STRING, TypeDef.STRING, ExpressionDef.constant("text"), "text"),
@@ -536,6 +589,13 @@ class ConstantFieldWriteTest {
                     constants(text).addMethod(staticGetter(TypeDef.STRING)
                         .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java)).addMember("name", "other").build())
                         .build { _, _ -> ExpressionDef.constant("other").returning() }).build(), "text"),
+                FormerProperty("a constant of a class with a static method the JVM knows by the name another constant has", "VALUE", "getVALUE",
+                    constants(text)
+                        .addField(FieldDef.builder("NAME", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                            .initializer(ExpressionDef.constant("other")).build())
+                        .addMethod(staticGetter(TypeDef.STRING).addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java))
+                            .addMember("name", ClassTypeDef.of("test.Constants").getStaticField("NAME", TypeDef.STRING)).build())
+                            .build { _, _ -> ExpressionDef.constant("other").returning() }).build(), "text"),
                 FormerProperty("a constant of a class with a synthetic static method of the name", "VALUE", "getVALUE",
                     constants(text).addMethod(staticGetter(TypeDef.Primitive.INT)
                         .addAnnotation(ClassTypeDef.of(JvmSynthetic::class.java))

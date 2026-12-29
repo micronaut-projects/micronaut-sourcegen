@@ -276,7 +276,7 @@ public final class ByteCodeWriter {
      * @param fieldDef     The field definition
      */
     public void writeField(ClassVisitor classVisitor, ObjectDef objectDef, FieldDef fieldDef) {
-        writeField(classVisitor, objectDef, fieldDef, ConstantFields.of(objectDef).valueOf(fieldDef));
+        writeField(classVisitor, objectDef, fieldDef, ConstantFields.of(objectDef, enclosingScope).valueOf(fieldDef));
     }
 
     private void writeField(ClassVisitor classVisitor, ObjectDef objectDef, FieldDef fieldDef, @Nullable ConstantDesc constantValue) {
@@ -356,7 +356,7 @@ public final class ByteCodeWriter {
             writeAnnotation(annotation, classVisitor::visitAnnotation);
         }
         List<StatementDef> staticInitStatements = new ArrayList<>();
-        ConstantFields constants = ConstantFields.of(annotationDef);
+        ConstantFields constants = ConstantFields.of(annotationDef, enclosingScope);
         for (FieldDef field : annotationDef.getFields()) {
             ConstantDesc constantValue = constants.valueOf(field);
             writeField(classVisitor, annotationDef, field, constantValue);
@@ -709,7 +709,7 @@ public final class ByteCodeWriter {
         writeSupertypeAnnotations(classDef.getSuperclass(), classDef.getSuperinterfaces(), classVisitor::visitTypeAnnotation);
 
         List<StatementDef> staticInitStatements = new ArrayList<>();
-        ConstantFields constants = ConstantFields.of(classDef);
+        ConstantFields constants = ConstantFields.of(classDef, enclosingScope);
         for (FieldDef field : classDef.getFields()) {
             ConstantDesc constantValue = constants.valueOf(field);
             writeField(classVisitor, classDef, field, constantValue);

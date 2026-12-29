@@ -453,12 +453,12 @@ internal class CompanionMembers {
     /**
      * Adds a static method of the definition.
      *
-     * @param method   The method
+     * @param jvmName  The name the JVM knows the method by, or `null` where that is not known
      * @param function The function it is written as
      */
-    fun addFunction(method: MethodDef, function: FunSpec) {
+    fun addFunction(jvmName: String?, function: FunSpec) {
         members.addFunction(function)
-        getters.addFunction(method, function)
+        getters.addFunction(jvmName, function)
     }
 
     /**
@@ -483,7 +483,7 @@ private fun KotlinWriteContext.addMethods(
 ) {
     for (method in OverloadRules.writtenMethods(definition, generationScope, true)) {
         if (method.modifiers.contains(Modifier.STATIC)) {
-            companion.addFunction(method, buildFunction(definition, method, stripStatic(method.modifiers)))
+            companion.addFunction(jvmNameOf(definition, method), buildFunction(definition, method, stripStatic(method.modifiers)))
         } else {
             addInstanceMethod(method)
         }

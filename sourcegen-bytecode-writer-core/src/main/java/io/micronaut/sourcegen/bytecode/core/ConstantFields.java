@@ -52,6 +52,7 @@ import java.util.stream.Stream;
 public final class ConstantFields {
 
     private final ObjectDef objectDef;
+    private final EnclosingScope enclosingScope;
     private final String descriptor;
     /**
      * The types the static initializer names in the assignments of a static field, other than by its own initializer.
@@ -60,8 +61,9 @@ public final class ConstantFields {
      */
     private final Map<NamedField, List<TypeDef>> assignedOwners = new HashMap<>();
 
-    private ConstantFields(ObjectDef objectDef) {
+    private ConstantFields(ObjectDef objectDef, EnclosingScope enclosingScope) {
         this.objectDef = objectDef;
+        this.enclosingScope = enclosingScope;
         this.descriptor = TypeUtils.getDescriptor(objectDef.asTypeDef(), objectDef);
         if (objectDef instanceof ClassDef classDef) {
             classDef.getFields().stream()
@@ -79,11 +81,12 @@ public final class ConstantFields {
     /**
      * The constant fields of a definition.
      *
-     * @param objectDef The definition declaring the fields
+     * @param objectDef      The definition declaring the fields
+     * @param enclosingScope The scope the definition is written in
      * @return The constant fields
      */
-    public static ConstantFields of(ObjectDef objectDef) {
-        return new ConstantFields(objectDef);
+    public static ConstantFields of(ObjectDef objectDef, EnclosingScope enclosingScope) {
+        return new ConstantFields(objectDef, enclosingScope);
     }
 
     /**
@@ -108,7 +111,7 @@ public final class ConstantFields {
                 && constant.value() instanceof String string -> string;
             default -> null;
         };
-        return value == null || isAssignedAgain(NamedField.of(field, objectDef)) ? null : value;
+        return value == null || isAssignedAgain(NamedField.of(field, objectDef, enclosingScope)) ? null : value;
     }
 
     private boolean isAssignedAgain(NamedField field) {
@@ -156,8 +159,11 @@ public final class ConstantFields {
     private void collectPuts(@Nullable StatementDef statement) {
         switch (statement) {
             case StatementDef.PutStaticField put -> {
-                var field = new NamedField(put.field().name(), TypeUtils.getDescriptor(put.field().type(), objectDef));
-                assignedOwners.computeIfAbsent(field, name -> new ArrayList<>()).add(put.field().ownerType());
+                VariableDef.StaticField assigned = put.field();
+                // The descriptor the writers give the instruction: a variable of a subclass is known by its bound
+                ObjectDef scope = TypeUtils.fieldScope(assigned.ownerType(), objectDef, assigned.name());
+                var field = new NamedField(assigned.name(), TypeUtils.getDescriptor(assigned.type(), scope, enclosingScope));
+                assignedOwners.computeIfAbsent(field, name -> new ArrayList<>()).add(assigned.ownerType());
             }
             case StatementDef.Multi multi -> multi.statements().forEach(this::collectPuts);
             case StatementDef.If anIf -> collectPuts(anIf.statement());
@@ -200,7 +206,7 @@ public final class ConstantFields {
         Stream<? extends TypeDef> supertypes;
         if (declared instanceof ClassTypeDef.ClassDefType generated) {
             ObjectDef generatedDef = generated.objectDef();
-            if (fieldsOf(generatedDef).stream().anyMatch(declaredField -> NamedField.of(declaredField, generatedDef).equals(field))) {
+            if (fieldsOf(generatedDef).stream().anyMatch(declaredField -> NamedField.of(declaredField, generatedDef, enclosingScope).equals(field))) {
                 return false;
             }
             supertypes = TypeHierarchy.superTypesOf(generatedDef).stream();
@@ -276,8 +282,8 @@ public final class ConstantFields {
      */
     private record NamedField(String name, String descriptor) {
 
-        static NamedField of(FieldDef field, ObjectDef declaring) {
-            return new NamedField(field.getName(), TypeUtils.getDescriptor(field.getType(), declaring));
+        static NamedField of(FieldDef field, ObjectDef declaring, EnclosingScope enclosingScope) {
+            return new NamedField(field.getName(), TypeUtils.getDescriptor(field.getType(), declaring, enclosingScope));
         }
     }
 }
