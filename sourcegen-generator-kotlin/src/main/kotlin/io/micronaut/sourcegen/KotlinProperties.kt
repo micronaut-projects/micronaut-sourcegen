@@ -94,10 +94,24 @@ internal fun KotlinWriteContext.buildFields(
     for (field in fields) {
         val modifiers = field.modifiers
         if (modifiers.contains(Modifier.STATIC)) {
-            companion.members.addProperty(buildProperty(field, stripStatic(modifiers), field.javadoc, objectDef))
+            buildStaticField(objectDef, field, companion)
         } else {
             builder.addProperty(buildProperty(field, modifiers, field.javadoc, objectDef))
         }
+    }
+}
+
+/** Adds a static field as a property of the companion object, and the getter a constant is written with. */
+internal fun KotlinWriteContext.buildStaticField(objectDef: ObjectDef, field: FieldDef, companion: CompanionMembers) {
+    val declaredModifiers = stripStatic(field.modifiers)
+    companion.members.addProperty(buildProperty(field, declaredModifiers, field.javadoc, objectDef))
+    val modifiers = exposedToNest(objectDef, field.name, declaredModifiers)
+    KotlinFieldRules.declarationOf(objectDef, field, modifiers).getter?.let { getter ->
+        companion.members.addFunction(FunSpec.builder(getter)
+            .addModifiers(asKModifiers(modifiers - Modifier.FINAL))
+            .returns(asType(field.type, objectDef, true))
+            .addStatement("return %N", field.name)
+            .build())
     }
 }
 

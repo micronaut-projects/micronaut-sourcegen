@@ -24,14 +24,18 @@ import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.EnumDef
 import io.micronaut.sourcegen.model.ExpressionDef
 import io.micronaut.sourcegen.model.FieldDef
+import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
 import org.jspecify.annotations.NonNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.MethodSource
+import java.net.URLClassLoader
 import javax.lang.model.element.Modifier
 
 /**
@@ -80,6 +84,78 @@ class ConstantFieldWriteTest {
         }
     }
 
+    /**
+     * A constant that was an ordinary property until now keeps the getter of one, which code compiled then calls: that
+     * of the companion object, in Kotlin and in Java.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("formerProperties")
+    fun constantKeepsTheGetterItHadAsAProperty(former: FormerProperty) {
+        val source = render(former.definition)
+        assertTrue(source.contains("const val ${former.name}"), source)
+        val property = """
+            package test
+            class Constants {
+                companion object {
+                    val ${former.name}: ${former.expected::class.simpleName} = TODO()
+                }
+            }
+        """.trimIndent()
+        val client = """
+            package test
+            class Client {
+                fun read(): Any = Constants.${former.name}
+            }
+        """.trimIndent()
+        compileAndLoad(property, client).use { before ->
+            compileAndLoad(source).use { after ->
+                // The class loader finds the constants as they are written now, and the client compiled against the property
+                URLClassLoader(after.urLs + before.urLs, javaClass.classLoader).use { loader ->
+                    val type = loader.loadClass("test.Client")
+                    assertEquals(former.expected, type.getMethod("read").invoke(type.getConstructor().newInstance()))
+                    // Java source calls it too
+                    assertFalse(loader.loadClass("test.Constants\$Companion").getMethod(former.getter).isSynthetic)
+                }
+            }
+        }
+    }
+
+    /** A private property and a `@JvmField` had no getter, and a constant that is one already has not since. */
+    @Test
+    fun constantThatHadNoGetterHasNoneAdded() {
+        val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
+        fun field(type: TypeDef, vararg modifiers: Modifier) =
+            FieldDef.builder("VALUE", type).addModifiers(*modifiers).initializer(ExpressionDef.constant("text"))
+        for (field in listOf(
+            field(annotated, Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL),
+            field(annotated, Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL).addAnnotation(ClassTypeDef.of(JvmField::class.java)),
+            field(TypeDef.STRING, Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+        )) {
+            val source = render(ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addField(field.build()).build())
+            assertTrue(source.contains("const val VALUE"), source)
+            assertFalse(source.contains("getVALUE"), source)
+            compileAndLoad(source).close()
+        }
+    }
+
+    /** The method a definition declares by the name of the getter is the only one of it. */
+    @ParameterizedTest
+    @CsvSource("VALUE, getVALUE", "isFlag, isFlag")
+    fun declaredMethodIsWrittenInPlaceOfTheGetter(field: String, method: String) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(FieldDef.builder(field, TypeDef.Primitive.BOOLEAN)
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant(true as Any))
+                .build())
+            .addMethod(MethodDef.builder(method).addModifiers(Modifier.PUBLIC, Modifier.STATIC).returns(TypeDef.Primitive.BOOLEAN)
+                .build { _, _ -> ExpressionDef.falseValue().returning() })
+            .build()
+        compileAndLoad(render(definition)).use { loader ->
+            val companion = loader.loadClass("test.Constants").getField("Companion").get(null)
+            assertEquals(false, companion.javaClass.getMethod(method).invoke(companion))
+        }
+    }
+
     /** Kotlin has no constant of a nullable type or of a wrapper, and none of a value that is computed. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("otherFields")
@@ -117,6 +193,25 @@ class ConstantFieldWriteTest {
         val kotlinType: String
             get() = (type as? TypeDef.Primitive)?.name()?.replaceFirstChar { it.uppercaseChar() } ?: "String"
 
+        override fun toString() = description
+    }
+
+    /**
+     * A constant that was written as an ordinary property.
+     *
+     * @property description What the constant is
+     * @property name        The name of the field
+     * @property getter      The name of the getter of a property of the name
+     * @property definition  The definition declaring it
+     * @property expected    The value of the field
+     */
+    data class FormerProperty(
+        val description: String,
+        val name: String,
+        val getter: String,
+        val definition: ObjectDef,
+        val expected: Any
+    ) {
         override fun toString() = description
     }
 
@@ -177,6 +272,33 @@ class ConstantFieldWriteTest {
             ConstantField("a Character", TypeDef.Primitive.CHAR, ExpressionDef.constant('x' as Any), 'x'),
             ConstantField("a Boolean", TypeDef.Primitive.BOOLEAN, ExpressionDef.constant(true as Any), true)
         )
+
+        @JvmStatic
+        fun formerProperties(): List<FormerProperty> {
+            val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
+            val text = constantField(annotated, ExpressionDef.constant("text"))
+            val flag = FieldDef.builder("isFlag", TypeDef.Primitive.BOOLEAN)
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant(true as Any))
+                .build()
+            fun constants(field: FieldDef) = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addField(field).build()
+            return listOf(
+                FormerProperty("an annotated String", "VALUE", "getVALUE", constants(text), "text"),
+                FormerProperty("an Integer", "VALUE", "getVALUE",
+                    constants(constantField(TypeDef.Primitive.INT, ExpressionDef.constant(5 as Any))), 5),
+                FormerProperty("a Boolean named as its getter", "isFlag", "isFlag", constants(flag), true),
+                // An instance method is no member of the companion object
+                FormerProperty("a Boolean named as an instance method", "isFlag", "isFlag", ClassDef.builder("test.Constants")
+                    .addModifiers(Modifier.PUBLIC).addField(flag)
+                    .addMethod(MethodDef.builder("isFlag").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN)
+                        .build { _, _ -> ExpressionDef.falseValue().returning() })
+                    .build(), true),
+                FormerProperty("a constant of an enum", "VALUE", "getVALUE", EnumDef.builder("test.Constants")
+                    .addModifiers(Modifier.PUBLIC).addEnumConstant("FIRST").addField(text).build(), "text"),
+                FormerProperty("a constant of an annotation type", "VALUE", "getVALUE", AnnotationObjectDef.builder("test.Constants")
+                    .addModifiers(Modifier.PUBLIC).addField(text).build(), "text")
+            )
+        }
 
         @JvmStatic
         fun otherFields(): List<ConstantField> = listOf(

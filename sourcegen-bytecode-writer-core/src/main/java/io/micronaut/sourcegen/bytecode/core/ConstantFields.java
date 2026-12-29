@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 package io.micronaut.sourcegen.bytecode.core;
-
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.sourcegen.model.AnnotationObjectDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -24,51 +24,69 @@ import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.TypeHierarchy;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
 import java.lang.constant.ConstantDesc;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
- * The fields both bytecode writers write with a {@code ConstantValue} attribute, as javac writes a constant variable
- * (JLS 4.12.4): the JVM assigns them, so the static initializer does not, and code compiled against the class can name
- * them in an annotation or a {@code case} label.
+ * The fields of a definition both bytecode writers write with a {@code ConstantValue} attribute, as javac writes a
+ * constant variable (JLS 4.12.4): the JVM assigns them, so the static initializer does not, and code compiled against
+ * the class can name them in an annotation or a {@code case} label.
  *
  * @since 2.3
  */
 @Internal
 public final class ConstantFields {
 
-    private ConstantFields() {
+    private final ObjectDef objectDef;
+    private final String descriptor;
+    /** The names of the static fields the static initializer assigns other than by their own initializers. */
+    private final Set<String> assignedAgain = new HashSet<>();
+
+    private ConstantFields(ObjectDef objectDef) {
+        this.objectDef = objectDef;
+        this.descriptor = TypeUtils.getDescriptor(objectDef.asTypeDef(), objectDef);
+        if (objectDef instanceof ClassDef classDef) {
+            classDef.getFields().stream()
+                .filter(field -> field.getModifiers().contains(Modifier.STATIC))
+                .forEach(field -> field.getInitializer().ifPresent(this::collectAssigned));
+            if (classDef.getStaticInitializer() != null) {
+                collectAssigned(classDef.getStaticInitializer());
+            }
+        } else if (objectDef instanceof AnnotationObjectDef annotationDef) {
+            annotationDef.getFields().forEach(field -> field.getInitializer().ifPresent(this::collectAssigned));
+        }
     }
 
     /**
-     * Whether a field gets its value from a {@code ConstantValue} attribute, and must not be assigned by the static
-     * initializer.
+     * The constant fields of a definition.
      *
-     * @param objectDef The definition declaring the field
-     * @param field     The field
-     * @return true if the field has a {@link #constantValue(ObjectDef, FieldDef) constant value}
+     * @param objectDef The definition declaring the fields
+     * @return The constant fields
      */
-    public static boolean isConstant(ObjectDef objectDef, FieldDef field) {
-        return constantValue(objectDef, field) != null;
+    public static ConstantFields of(ObjectDef objectDef) {
+        return new ConstantFields(objectDef);
     }
 
     /**
      * The value of the {@code ConstantValue} attribute of a field: of one that is {@code static} and {@code final}, of a
      * primitive type or {@code String}, and initialized with a constant. It is the value the static initializer would
-     * assign, converted to the type of the field. A field that the static initializer of the model assigns again, which
-     * the JVM accepts though Java does not, has none: code compiled against the class would inline the first value.
+     * assign, converted to the type of the field, which the static initializer then must not assign. A field that the
+     * static initializer assigns again, which the JVM accepts though Java does not, has none: code compiled against the
+     * class would inline the first value.
      *
-     * @param objectDef The definition declaring the field
-     * @param field     The field
+     * @param field The field
      * @return The value, an {@link Integer} for a {@code boolean}, {@code byte}, {@code short} and {@code char} as in
      * the class file, or {@code null} if the field has no such attribute
      */
-    public static @Nullable ConstantDesc constantValue(ObjectDef objectDef, FieldDef field) {
+    public @Nullable ConstantDesc valueOf(FieldDef field) {
         if (!field.getModifiers().contains(Modifier.STATIC) || !field.getModifiers().contains(Modifier.FINAL)
             || !(field.getInitializer().orElse(null) instanceof ExpressionDef.Constant constant)
-            || objectDef instanceof ClassDef classDef && assigns(classDef.getStaticInitializer(), field)) {
+            || assignedAgain.contains(field.getName())) {
             return null;
         }
         Object value = constant.value();
@@ -87,22 +105,61 @@ public final class ConstantFields {
     }
 
     /**
-     * Whether a statement, or one nested in it, assigns a static field of the name of the field.
+     * Collects the static fields of the definition a statement assigns, itself or in a statement or an expression nested
+     * in it.
      */
-    private static boolean assigns(@Nullable StatementDef statement, FieldDef field) {
-        return switch (statement) {
-            case StatementDef.PutStaticField put -> put.field().name().equals(field.getName());
-            case StatementDef.Multi multi -> multi.statements().stream().anyMatch(child -> assigns(child, field));
-            case StatementDef.If anIf -> assigns(anIf.statement(), field);
-            case StatementDef.IfElse ifElse -> assigns(ifElse.statement(), field) || assigns(ifElse.elseStatement(), field);
-            case StatementDef.While aWhile -> assigns(aWhile.statement(), field);
-            case StatementDef.Synchronized aSynchronized -> assigns(aSynchronized.statement(), field);
-            case StatementDef.Switch aSwitch -> assigns(aSwitch.defaultCase(), field)
-                || aSwitch.cases().values().stream().anyMatch(child -> assigns(child, field));
-            case StatementDef.Try aTry -> assigns(aTry.statement(), field) || assigns(aTry.finallyStatement(), field)
-                || aTry.catches().stream().anyMatch(aCatch -> assigns(aCatch.statement(), field));
-            case null, default -> false;
-        };
+    private void collectAssigned(StatementDef statement) {
+        collectPuts(statement);
+        // The expressions of a statement include those of the statements nested in it
+        statement.nestedExpressionsStream().forEach(this::collectAssigned);
+    }
+
+    /**
+     * Collects the static fields of the definition an expression assigns, in the block of a switch expression. The body
+     * of a lambda is a method of its own, which cannot assign a final field.
+     */
+    private void collectAssigned(ExpressionDef expression) {
+        if (expression instanceof ExpressionDef.SwitchYieldCase block) {
+            collectAssigned(block.statement());
+        } else if (expression instanceof VariableDef.Field instanceField) {
+            collectAssigned(instanceField.instance());
+        } else {
+            expression.nestedExpressionsStream().forEach(this::collectAssigned);
+        }
+    }
+
+    /**
+     * Collects the static fields of the definition a statement, or one nested in it, assigns, not looking into
+     * expressions.
+     */
+    private void collectPuts(@Nullable StatementDef statement) {
+        switch (statement) {
+            case StatementDef.PutStaticField put -> {
+                if (TypeUtils.getDescriptor(put.field().ownerType(), objectDef).equals(descriptor)) {
+                    assignedAgain.add(put.field().name());
+                }
+            }
+            case StatementDef.Multi multi -> multi.statements().forEach(this::collectPuts);
+            case StatementDef.If anIf -> collectPuts(anIf.statement());
+            case StatementDef.IfElse ifElse -> {
+                collectPuts(ifElse.statement());
+                collectPuts(ifElse.elseStatement());
+            }
+            case StatementDef.While aWhile -> collectPuts(aWhile.statement());
+            case StatementDef.Synchronized aSynchronized -> collectPuts(aSynchronized.statement());
+            case StatementDef.Switch aSwitch -> {
+                aSwitch.cases().values().forEach(this::collectPuts);
+                collectPuts(aSwitch.defaultCase());
+            }
+            case StatementDef.Try aTry -> {
+                collectPuts(aTry.statement());
+                aTry.catches().forEach(aCatch -> collectPuts(aCatch.statement()));
+                collectPuts(aTry.finallyStatement());
+            }
+            case null, default -> {
+                // Assigns no static field, or does in an expression
+            }
+        }
     }
 
     /**

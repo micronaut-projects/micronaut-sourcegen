@@ -83,7 +83,7 @@ private fun KotlinWriteContext.getAnnotationObjectBuilder(def: AnnotationObjectD
     }
     val companion = CompanionMembers()
     for (field in def.fields) {
-        companion.members.addProperty(buildProperty(field, stripStatic(field.modifiers), field.javadoc, def))
+        buildStaticField(def, field, companion)
     }
     companion.addTo(builder)
     addInnerTypes(def.innerTypes, builder)

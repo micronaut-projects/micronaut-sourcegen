@@ -216,19 +216,107 @@ public abstract class ConstantFieldTck extends AbstractByteCodeWriterTck {
         assertEquals(5, type.getField("instance").get(type.getConstructor().newInstance()));
     }
 
+    /**
+     * A field that the static initializer of the class assigns again has no constant: compiled code would inline the
+     * first value, where the field holds the second.
+     *
+     * @param reassigning The definition
+     * @throws Exception If the class cannot be written or loaded
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reassigningDefinitions")
+    public void fieldAssignedAgainByTheStaticInitializerIsNoConstant(ReassigningDefinition reassigning) throws Exception {
+        ClassDef definition = reassigning.definition();
+
+        StaticFields fields = StaticFields.of(write(definition));
+        assertEquals(Map.of(), fields.constants());
+        assertEquals(2, fields.assigned().stream().filter("VALUE"::equals).count());
+        assertEquals(reassigning.expected(), define(definition).getField("VALUE").get(null));
+    }
+
     @Test
-    public void fieldAssignedAgainByTheStaticInitializerIsNoConstant() throws Exception {
-        FieldDef field = constantField("VALUE", TypeDef.Primitive.INT, ExpressionDef.constant(1));
+    public void fieldOfTheSameNameInAnotherClassLeavesTheConstant() throws Exception {
+        ClassDef other = ClassDef.builder("test.constants.Other")
+            .addModifiers(Modifier.PUBLIC)
+            .addField(FieldDef.builder("VALUE", TypeDef.Primitive.INT).addModifiers(Modifier.PUBLIC, Modifier.STATIC).build())
+            .build();
         ClassDef definition = ClassDef.builder(CONSTANTS)
             .addModifiers(Modifier.PUBLIC)
-            .addField(field)
-            .addStaticInitializer(StatementDef.doTry(ClassTypeDef.of(CONSTANTS).getStaticField(field).put(ExpressionDef.constant(2)))
-                .doCatch(RuntimeException.class, exception -> exception.doThrow()))
+            .addField(constantField("VALUE", TypeDef.Primitive.INT, ExpressionDef.constant(1)))
+            .addStaticInitializer(other.asTypeDef().getStaticField("VALUE", TypeDef.Primitive.INT).put(ExpressionDef.constant(2)))
             .build();
 
-        // Compiled code would inline the first value, where the field holds the second
-        assertEquals(new StaticFields(Map.of(), List.of("VALUE", "VALUE")), StaticFields.of(write(definition)));
-        assertEquals(2, define(definition).getField("VALUE").get(null));
+        Class<?> consumer = compileConsumer("""
+            package test.constants;
+
+            public class Consumer {
+                public static boolean matches(int value) {
+                    switch (value) {
+                        case Constants.VALUE:
+                            return true;
+                        default:
+                            return false;
+                    }
+                }
+            }
+            """, definition);
+        var matches = consumer.getMethod("matches", int.class);
+        assertEquals(true, matches.invoke(null, 1));
+        assertEquals(false, matches.invoke(null, 2));
+
+        ClassLoader loader = load(definition, other);
+        assertEquals(1, loader.loadClass(CONSTANTS).getField("VALUE").get(null));
+        assertEquals(2, loader.loadClass("test.constants.Other").getField("VALUE").get(null));
+    }
+
+    /**
+     * The definitions whose static initializer assigns the constant {@code VALUE} again: named through each of the ways
+     * a model names the class, and in a block of an expression, wherever the static initializer evaluates that.
+     *
+     * @return The definitions
+     */
+    static List<ReassigningDefinition> reassigningDefinitions() {
+        FieldDef value = constantField("VALUE", TypeDef.Primitive.INT, ExpressionDef.constant(1));
+        ClassTypeDef constants = ClassTypeDef.of(CONSTANTS);
+        StatementDef assignment = constants.getStaticField(value).put(ExpressionDef.constant(2));
+        // switch (0) { default -> { VALUE = 2; yield 3; } }
+        ExpressionDef block = new ExpressionDef.Switch(ExpressionDef.constant(0), TypeDef.Primitive.INT, Map.of(),
+            new ExpressionDef.SwitchYieldCase(TypeDef.Primitive.INT,
+                StatementDef.multi(assignment, ExpressionDef.constant(3).returning())));
+        FieldDef holder = FieldDef.builder("held", TypeDef.Primitive.INT).addModifiers(Modifier.PUBLIC).build();
+        // switch (0) { default -> { VALUE = 2; yield new Constants(); } }
+        ExpressionDef instance = new ExpressionDef.Switch(ExpressionDef.constant(0), constants, Map.of(),
+            new ExpressionDef.SwitchYieldCase(constants,
+                StatementDef.multi(assignment, constants.instantiate().returning())));
+        return List.of(
+            new ReassigningDefinition("in a try", 2, reassigning(value, StatementDef.doTry(assignment)
+                .doCatch(RuntimeException.class, exception -> exception.doThrow())).build()),
+            new ReassigningDefinition("through the type of this", 2, reassigning(value,
+                TypeDef.THIS.getStaticField(value).put(ExpressionDef.constant(2))).build()),
+            new ReassigningDefinition("through the simple name", 2, reassigning(value,
+                ClassTypeDef.of("Constants").getStaticField(value).put(ExpressionDef.constant(2))).build()),
+            new ReassigningDefinition("in the block of a local variable", 2, reassigning(value,
+                block.newLocal("local")).build()),
+            new ReassigningDefinition("in the block of an operand", 2, reassigning(value,
+                block.math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, ExpressionDef.constant(1)).newLocal("local")).build()),
+            new ReassigningDefinition("in the block of the instance of a field", 2, reassigning(value,
+                instance.field(holder).newLocal("local")).addField(holder).build()),
+            new ReassigningDefinition("in the block of a later field", 2, ClassDef.builder(CONSTANTS)
+                .addModifiers(Modifier.PUBLIC)
+                .addField(value)
+                .addField(constantField("OTHER", TypeDef.Primitive.INT, block))
+                .build()),
+            // Its own initializer runs last, and assigns the first value again
+            new ReassigningDefinition("in the block of an earlier field", 1, ClassDef.builder(CONSTANTS)
+                .addModifiers(Modifier.PUBLIC)
+                .addField(constantField("OTHER", TypeDef.Primitive.INT, block))
+                .addField(value)
+                .build())
+        );
+    }
+
+    private static ClassDef.ClassDefBuilder reassigning(FieldDef value, StatementDef staticInitializer) {
+        return ClassDef.builder(CONSTANTS).addModifiers(Modifier.PUBLIC).addField(value).addStaticInitializer(staticInitializer);
     }
 
     /**
@@ -354,6 +442,21 @@ public abstract class ConstantFieldTck extends AbstractByteCodeWriterTck {
         String javaType() {
             return type instanceof TypeDef.Primitive primitive ? primitive.name() : "String";
         }
+
+        @Override
+        public String toString() {
+            return description;
+        }
+    }
+
+    /**
+     * A definition whose static initializer assigns the constant {@code VALUE} again.
+     *
+     * @param description How it assigns it
+     * @param expected    The value the field has at run time
+     * @param definition  The definition
+     */
+    record ReassigningDefinition(String description, int expected, ClassDef definition) {
 
         @Override
         public String toString() {

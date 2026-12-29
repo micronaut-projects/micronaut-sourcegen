@@ -184,9 +184,11 @@ final class JdkClassFileWriter {
         writeOuterInner(builder, annotationDef, owner, outerType);
         addAnnotations(builder, annotationDef.getAnnotations());
         List<StatementDef> staticInitializer = new ArrayList<>();
+        ConstantFields constants = ConstantFields.of(annotationDef);
         for (FieldDef field : annotationDef.getFields()) {
-            writeField(builder, annotationDef, field);
-            if (!ConstantFields.isConstant(annotationDef, field)) {
+            ConstantDesc constantValue = constants.valueOf(field);
+            writeField(builder, annotationDef, field, constantValue);
+            if (constantValue == null) {
                 // A constant of an annotation type is implicitly static, wherever it is assigned from
                 field.getInitializer().ifPresent(initializer ->
                     staticInitializer.add(annotationDef.asTypeDef().getStaticField(field).put(initializer)));
@@ -364,7 +366,7 @@ final class JdkClassFileWriter {
                 attributes.add(RuntimeInvisibleTypeAnnotationsAttribute.of(invisibleComponentType));
             }
             components.add(RecordComponentInfo.of(property.getName(), type, attributes));
-            writeField(builder, recordDef, field);
+            writeField(builder, recordDef, field, null);
         }
         builder.with(RecordAttribute.of(components));
 
@@ -497,14 +499,15 @@ final class JdkClassFileWriter {
         addAnnotations(builder, classDef.getAnnotations());
         addSignature(builder, classSignature(classDef));
         addBoundAnnotations(builder, classDef.getTypeVariables(), classDef.getSuperclass(), classDef.getSuperinterfaces());
+        ConstantFields constants = ConstantFields.of(classDef);
         for (FieldDef field : classDef.getFields()) {
-            writeField(builder, classDef, field);
+            writeField(builder, classDef, field, constants.valueOf(field));
         }
         for (PropertyDef property : classDef.getProperties()) {
             writePropertyField(builder, classDef, property);
         }
         List<StatementDef> staticInitializer = classDef.getFields().stream()
-            .filter(field -> field.getModifiers().contains(Modifier.STATIC) && !ConstantFields.isConstant(classDef, field))
+            .filter(field -> field.getModifiers().contains(Modifier.STATIC) && constants.valueOf(field) == null)
             .flatMap(field -> field.getInitializer()
                 .<StatementDef>map(initializer -> classDef.asTypeDef().getStaticField(field).put(initializer)).stream())
             .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
@@ -644,10 +647,9 @@ final class JdkClassFileWriter {
         });
     }
 
-    private void writeField(ClassBuilder builder, ObjectDef objectDef, FieldDef field) {
+    private void writeField(ClassBuilder builder, ObjectDef objectDef, FieldDef field, @Nullable ConstantDesc constantValue) {
         builder.withField(field.getName(), classDesc(field.getType(), objectDef), fieldBuilder -> {
             fieldBuilder.withFlags(ModifierUtils.fieldFlags(objectDef, field));
-            ConstantDesc constantValue = ConstantFields.constantValue(objectDef, field);
             if (constantValue != null) {
                 fieldBuilder.with(ConstantValueAttribute.of(constantValue));
             }
@@ -662,7 +664,7 @@ final class JdkClassFileWriter {
             .addModifiers(Modifier.PRIVATE)
             .addAnnotations(property.getAnnotations())
             .build();
-        writeField(builder, classDef, field);
+        writeField(builder, classDef, field, null);
     }
 
     private void writePropertyMethods(ClassBuilder builder, ClassDef classDef, PropertyDef property, ClassDesc owner) {
