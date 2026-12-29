@@ -499,18 +499,19 @@ final class JdkClassFileWriter {
         addAnnotations(builder, classDef.getAnnotations());
         addSignature(builder, classSignature(classDef));
         addBoundAnnotations(builder, classDef.getTypeVariables(), classDef.getSuperclass(), classDef.getSuperinterfaces());
+        List<StatementDef> staticInitializer = new ArrayList<>();
         ConstantFields constants = ConstantFields.of(classDef);
         for (FieldDef field : classDef.getFields()) {
-            writeField(builder, classDef, field, constants.valueOf(field));
+            ConstantDesc constantValue = constants.valueOf(field);
+            writeField(builder, classDef, field, constantValue);
+            if (field.getModifiers().contains(Modifier.STATIC) && constantValue == null) {
+                field.getInitializer().ifPresent(initializer ->
+                    staticInitializer.add(classDef.asTypeDef().getStaticField(field).put(initializer)));
+            }
         }
         for (PropertyDef property : classDef.getProperties()) {
             writePropertyField(builder, classDef, property);
         }
-        List<StatementDef> staticInitializer = classDef.getFields().stream()
-            .filter(field -> field.getModifiers().contains(Modifier.STATIC) && constants.valueOf(field) == null)
-            .flatMap(field -> field.getInitializer()
-                .<StatementDef>map(initializer -> classDef.asTypeDef().getStaticField(field).put(initializer)).stream())
-            .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
         if (classDef.getStaticInitializer() != null) {
             staticInitializer.add(classDef.getStaticInitializer());
         }
