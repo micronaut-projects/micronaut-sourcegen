@@ -84,6 +84,7 @@ final class DiffFamilies {
             DiffStatements.generate(m);
             DiffKotlinParity.generate(m);
             DiffJavaReview.generate(m);
+            DiffConstants.generate(m);
         }
         return expressions;
     }

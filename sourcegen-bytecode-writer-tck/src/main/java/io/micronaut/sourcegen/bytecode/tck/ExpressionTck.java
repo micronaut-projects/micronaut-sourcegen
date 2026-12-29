@@ -28,6 +28,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -226,5 +227,39 @@ public abstract class ExpressionTck extends AbstractByteCodeWriterTck {
             Arguments.of(Named.of("Short", TypeDef.Primitive.SHORT), (short) 7, (short) -7),
             Arguments.of(Named.of("Character", TypeDef.Primitive.CHAR), 'a', (char) -'a')
         );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("constantsOfAnotherClass")
+    public void constantIsConvertedToItsType(ExpressionDef.Constant constant, Object expected) throws Exception {
+        // Object value() { return (byte) 300; }, and the same constant in a concatenation
+        Method value = run("test.hardening.ConvertedConstant", TypeDef.OBJECT, List.of(), (self, p) ->
+            constant.cast(TypeDef.OBJECT).returning());
+        assertEquals(expected, invoke(value));
+        Method text = run("test.hardening.ConvertedConstantText", TypeDef.STRING, List.of(TypeDef.STRING), (self, p) ->
+            p.get(0).stringConcat(constant).returning());
+        assertEquals("=" + expected, invoke(text, "="));
+    }
+
+    private static Stream<Arguments> constantsOfAnotherClass() {
+        return Stream.of(
+            Arguments.of(Named.of("int of 'a'", TypeDef.Primitive.INT.constant('a')), 97),
+            Arguments.of(Named.of("Integer of 'a'", new ExpressionDef.Constant(TypeDef.of(Integer.class), 'a')), 97),
+            Arguments.of(Named.of("double of 'a'", TypeDef.Primitive.DOUBLE.constant('a')), 97.0),
+            Arguments.of(Named.of("char of 97", TypeDef.Primitive.CHAR.constant(97)), 'a'),
+            Arguments.of(Named.of("char of -1", TypeDef.Primitive.CHAR.constant(-1)), '\uffff'),
+            Arguments.of(Named.of("byte of 300", TypeDef.Primitive.BYTE.constant(300)), (byte) 300),
+            Arguments.of(Named.of("Long of 5", new ExpressionDef.Constant(TypeDef.of(Long.class), 5)), 5L)
+        );
+    }
+
+    @Test
+    public void switchKeyIsConvertedToItsType() throws Exception {
+        // switch (value) { case (byte) 300 -> "44"; default -> "other"; }
+        Method run = run("test.hardening.ConvertedSwitchKey", TypeDef.STRING, List.of(TypeDef.Primitive.BYTE), (self, p) ->
+            p.get(0).asExpressionSwitch(TypeDef.STRING, Map.of(TypeDef.Primitive.BYTE.constant(300), ExpressionDef.constant("44")),
+                ExpressionDef.constant("other")).returning());
+        assertEquals("44", invoke(run, (byte) 44));
+        assertEquals("other", invoke(run, (byte) 1));
     }
 }

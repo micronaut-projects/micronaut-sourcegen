@@ -79,7 +79,7 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
             "java.lang.Long" -> renderPrimitiveConstant("long", value)
             "java.lang.Float" -> renderPrimitiveConstant("float", value)
             "java.lang.Double" -> renderPrimitiveConstant("double", value)
-            "java.lang.String" -> CodeBlock.of("%S", value)
+            "java.lang.String" -> asStringLiteral(value.toString())
             else -> CodeBlock.of("%L", value)
         }
     } else {
@@ -181,7 +181,28 @@ internal fun characterLiteralWithoutSingleQuotes(c: Char): String {
         '\"' -> "\""
         '\'' -> "\\'"
         '\\' -> "\\\\"
+        // KotlinPoet writes these two as a space and as a place to wrap the line
+        '\u00b7', '\u2662' -> unicodeEscape(c)
         // A surrogate is escaped: unpaired, it has no encoding a source file can hold
-        else -> if (Character.isISOControl(c) || Character.isSurrogate(c)) String.format("\\u%04x", c.code) else c.toString()
+        else -> if (Character.isISOControl(c) || Character.isSurrogate(c)) unicodeEscape(c) else c.toString()
     }
+}
+
+private fun unicodeEscape(c: Char): String = String.format("\\u%04x", c.code)
+
+/**
+ * A string literal. KotlinPoet writes the characters of a string as they are, and a string of several lines as a raw
+ * one. A source file cannot hold an unpaired surrogate, and Kotlin reads the carriage return of a raw string as a line
+ * break: a string with either is written on one line, with escapes.
+ *
+ * @param value The string
+ * @return The literal
+ */
+internal fun asStringLiteral(value: String): CodeBlock {
+    if (Charsets.UTF_8.newEncoder().canEncode(value) && !('\n' in value && '\r' in value)) {
+        // Nested, as KotlinPoet trims the line breaks at the end of a String that is the last argument of an initializer
+        return CodeBlock.of("%L", CodeBlock.of("%S", value))
+    }
+    val escaped = value.map { if (it == '"' || it == '$') "\\$it" else characterLiteralWithoutSingleQuotes(it) }
+    return CodeBlock.of("%L", escaped.joinToString("", "\"", "\""))
 }
