@@ -101,29 +101,9 @@ internal fun KotlinWriteContext.buildFields(
     }
 }
 
-/** Adds a static field as a property of the companion object, and the getter a constant is written with. */
-internal fun KotlinWriteContext.buildStaticField(objectDef: ObjectDef, field: FieldDef, companion: CompanionMembers) {
-    val declaredModifiers = stripStatic(field.modifiers)
-    companion.members.addProperty(buildProperty(field, declaredModifiers, field.javadoc, objectDef))
-    val modifiers = exposedToNest(objectDef, field.name, declaredModifiers)
-    if (!KotlinFieldRules.declarationOf(objectDef, field, modifiers).constant) {
-        return
-    }
-    val getter = KotlinFieldRules.getterOfConstant(objectDef, field) { member, declared ->
-        Modifier.PRIVATE in exposedToNest(objectDef, member, declared)
-    } ?: return
-    // Only the JVM knows it by the name of the getter: Kotlin would take a function `isFlag` for the constant in a
-    // reference to it, and has no two functions that only differ in the type they return
-    val function = FunSpec.builder("get-${field.name}")
-        .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", getter.name).build())
-        .addModifiers(asKModifiers(modifiers - Modifier.FINAL))
-        .returns(asType(field.type, objectDef, true))
-        .addStatement("return %N", field.name)
-    if (getter.synthetic) {
-        function.addAnnotation(JvmSynthetic::class)
-    }
-    companion.members.addFunction(function.build())
-}
+/** Adds a static field as a property of the companion object. */
+internal fun KotlinWriteContext.buildStaticField(objectDef: ObjectDef, field: FieldDef, companion: CompanionMembers) =
+    companion.addProperty(field, buildProperty(field, stripStatic(field.modifiers), field.javadoc, objectDef))
 
 internal fun KotlinWriteContext.buildProperty(
     name: String,

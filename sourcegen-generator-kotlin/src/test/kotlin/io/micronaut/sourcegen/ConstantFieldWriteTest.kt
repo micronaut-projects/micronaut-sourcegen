@@ -32,7 +32,9 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
@@ -40,6 +42,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.nio.file.Path
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
 
@@ -154,22 +157,67 @@ class ConstantFieldWriteTest {
      */
     @ParameterizedTest
     @CsvSource("PUBLIC, 1", "PRIVATE, text")
-    fun declaredMethodOfAnotherTypeIsCalledByJava(visibility: Modifier, expected: String) {
+    fun declaredMethodOfAnotherTypeIsCalledByJava(visibility: Modifier, expected: String, @TempDir directory: Path) {
         val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
             .addField(constantField(TypeDef.STRING, ExpressionDef.constant("text")))
             .addMethod(MethodDef.builder("getVALUE").addModifiers(visibility, Modifier.STATIC).returns(TypeDef.Primitive.INT)
                 .build { _, _ -> ExpressionDef.constant(1).returning() })
             .build()
         compileAndLoad(render(definition)).use { loader ->
-            val consumer = compileJava(loader, "test.Consumer", """
+            compileJava(directory, loader, "Consumer", """
                 package test;
                 public class Consumer {
                     public static String read() {
                         return String.valueOf(Constants.Companion.getVALUE());
                     }
                 }
-            """.trimIndent())
-            assertEquals(expected, consumer.getMethod("read").invoke(null))
+            """.trimIndent()).use { java ->
+                assertEquals(expected, java.loadClass("test.Consumer").getMethod("read").invoke(null))
+            }
+        }
+    }
+
+    /** Java source calls the getter of another property, which the one of the constant would be ambiguous with. */
+    @Test
+    fun getterOfAnotherPropertyIsCalledByJava(@TempDir directory: Path) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(FieldDef.builder("value", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .initializer(ExpressionDef.constant("text")).build())
+            .addField(FieldDef.builder("Value", TypeDef.Primitive.INT).addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .initializer(ExpressionDef.constant(1)).build())
+            .build()
+        compileAndLoad(render(definition)).use { loader ->
+            compileJava(directory, loader, "Consumer", """
+                package test;
+                public class Consumer {
+                    public static int read() {
+                        return Constants.Companion.getValue();
+                    }
+                }
+            """.trimIndent()).use { java ->
+                assertEquals(1, java.loadClass("test.Consumer").getMethod("read").invoke(null))
+            }
+            // Compiled code finds the one of the constant
+            assertEquals(setOf(String::class.java to true, Int::class.java to false), loader.loadClass("test.Constants\$Companion")
+                .declaredMethods.filter { it.name == "getValue" }.map { it.returnType to it.isSynthetic }.toSet())
+        }
+    }
+
+    /** The JVM knows a method of a type variable by the bound of the variable. */
+    @ParameterizedTest
+    @MethodSource("boundedGetters")
+    fun declaredMethodOfAVariableIsWrittenInPlaceOfTheGetter(type: TypeDef, bound: TypeDef, value: ExpressionDef, expected: Any) {
+        val variable = TypeDef.TypeVariable("T", listOf(bound))
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(constantField(type, value))
+            .addMethod(MethodDef.builder("getVALUE").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addTypeVariable(variable).returns(variable)
+                .build { _, _ -> value.cast(variable).returning() })
+            .build()
+        compileAndLoad(render(definition)).use { loader ->
+            val companion = loader.loadClass("test.Constants\$Companion")
+            assertEquals(1, companion.declaredMethods.count { it.name == "getVALUE" })
+            assertEquals(expected, loader.loadClass("test.Constants").getField("VALUE").get(null))
         }
     }
 
@@ -221,10 +269,9 @@ class ConstantFieldWriteTest {
         return ClassDef.builder("test.Outer").addModifiers(Modifier.PUBLIC).addInnerType(constants).addInnerType(reader).build()
     }
 
-    /** Compiles a Java class against the loaded classes and loads it with them. */
-    private fun compileJava(classes: URLClassLoader, name: String, source: String): Class<*> {
-        val directory = Files.createTempDirectory("sourcegen-kotlin-java")
-        val file = directory.resolve("${name.substringAfterLast('.')}.java")
+    /** Compiles a Java class to a directory, against the loaded classes. The loader finds it and them. */
+    private fun compileJava(directory: Path, classes: URLClassLoader, simpleName: String, source: String): URLClassLoader {
+        val file = directory.resolve("$simpleName.java")
         Files.writeString(file, source)
         val errors = ByteArrayOutputStream()
         val classPath = classes.urLs.joinToString(File.pathSeparator) { File(it.toURI()).path } +
@@ -232,7 +279,7 @@ class ConstantFieldWriteTest {
         val result = ToolProvider.getSystemJavaCompiler()
             .run(null, null, errors, "-proc:none", "-d", directory.toString(), "-cp", classPath, file.toString())
         assertEquals(0, result, errors.toString())
-        return URLClassLoader(arrayOf(directory.toUri().toURL()), classes).loadClass(name)
+        return URLClassLoader(arrayOf(directory.toUri().toURL()), classes)
     }
 
     /** The getter is no function by the name of the constant, which a reference to the constant would be ambiguous with. */
@@ -410,6 +457,12 @@ class ConstantFieldWriteTest {
         )
 
         @JvmStatic
+        fun boundedGetters(): List<Arguments> = listOf(
+            Arguments.of(TypeDef.STRING, TypeDef.STRING, ExpressionDef.constant("text"), "text"),
+            Arguments.of(TypeDef.Primitive.INT, TypeDef.of(Int::class.javaObjectType), ExpressionDef.constant(5), 5)
+        )
+
+        @JvmStatic
         fun formerProperties(): List<FormerProperty> {
             val annotated = TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build())
             val text = constantField(TypeDef.STRING, ExpressionDef.constant("text"))
@@ -454,6 +507,18 @@ class ConstantFieldWriteTest {
                     constants(text).addMethod(staticGetter(TypeDef.Primitive.INT)
                         .addAnnotation(ClassTypeDef.of(JvmSynthetic::class.java))
                         .build { _, _ -> ExpressionDef.constant(1).returning() }).build(), "text"),
+                // A wrapper that can be null is another type of the JVM than its primitive
+                FormerProperty("a constant of a class with a static method that returns its wrapper", "VALUE", "getVALUE",
+                    constants(int("VALUE")).addMethod(staticGetter(TypeDef.of(Int::class.javaObjectType))
+                        .build { _, _ -> ExpressionDef.constant(1 as Any).returning() }).build(), 5),
+                FormerProperty("a constant of a class with a method the JVM knows by the name that returns its wrapper", "VALUE", "getVALUE",
+                    constants(int("VALUE")).addMethod(MethodDef.builder("read").addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                        .returns(TypeDef.of(Int::class.javaObjectType))
+                        .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java)).addMember("name", "getVALUE").build())
+                        .build { _, _ -> ExpressionDef.constant(1 as Any).returning() }).build(), 5),
+                FormerProperty("a constant that shares the name of its getter with a field of its wrapper", "value", "getValue",
+                    constants(int("value")).addField(FieldDef.builder("Value", TypeDef.of(Int::class.javaObjectType))
+                        .addModifiers(Modifier.PUBLIC, Modifier.STATIC).build()).build(), 5),
                 FormerProperty("a constant that shares the name of its getter with a private field", "value", "getValue",
                     constants(int("value")).addField(FieldDef.builder("Value", TypeDef.Primitive.INT)
                         .addModifiers(Modifier.PRIVATE, Modifier.STATIC).initializer(ExpressionDef.constant(6)).build()).build(), 5),
