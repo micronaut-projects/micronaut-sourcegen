@@ -47,7 +47,8 @@ final class DiffFamilies {
      * @param families The families, comma separated, or {@code all}
      * @param seed The seed of the random programs
      * @param randomCount The number of random programs
-     * @return The number of models generated before the statement family
+     * @return The number of models generated before the ones that are not sampled: the statement family and the
+     * converted constants
      */
     static int generate(DiffModels m, String families, long seed, int randomCount) {
         Set<String> f = Set.of(families.split(","));
@@ -84,6 +85,8 @@ final class DiffFamilies {
             DiffStatements.generate(m);
             DiffKotlinParity.generate(m);
             DiffJavaReview.generate(m);
+        }
+        if (all || f.contains("constant")) {
             DiffConstants.generate(m);
         }
         return expressions;

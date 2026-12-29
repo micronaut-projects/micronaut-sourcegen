@@ -244,6 +244,8 @@ public abstract class ExpressionTck extends AbstractByteCodeWriterTck {
     private static Stream<Arguments> constantsOfAnotherClass() {
         return Stream.of(
             Arguments.of(Named.of("int of 'a'", TypeDef.Primitive.INT.constant('a')), 97),
+            Arguments.of(Named.of("annotated int of 'a'", new ExpressionDef.Constant(
+                new TypeDef.AnnotatedTypeDef(TypeDef.Primitive.INT, List.of()), 'a')), 97),
             Arguments.of(Named.of("Integer of 'a'", new ExpressionDef.Constant(TypeDef.of(Integer.class), 'a')), 97),
             Arguments.of(Named.of("double of 'a'", TypeDef.Primitive.DOUBLE.constant('a')), 97.0),
             Arguments.of(Named.of("char of 97", TypeDef.Primitive.CHAR.constant(97)), 'a'),

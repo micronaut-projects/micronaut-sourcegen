@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen.bytecode.jdk;
 
+import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.TypeDef;
 
@@ -36,6 +37,7 @@ final class DiffConstants {
 
     static void generate(DiffModels m) {
         numbers(m);
+        annotated(m);
         switchKeys(m);
         texts(m);
     }
@@ -54,6 +56,19 @@ final class DiffConstants {
                 m.add(id + " hashCode", INT, List.of(), (self, p) -> c.invokeHashCode().returning());
             }
         }
+    }
+
+    static void annotated(DiffModels m) {
+        var annotation = AnnotationDef.builder(Deprecated.class).build();
+        for (Ty t : List.of(INT, LONG, CHAR, BYTE, DOUBLE, INTEGER, LONG_W)) {
+            ExpressionDef.Constant c = new ExpressionDef.Constant((TypeDef) t.def().annotated(annotation), 'a');
+            m.add("constant annotated " + t, t, List.of(), (self, p) -> c.returning());
+            m.add("constant annotated " + t + " as Object", OBJECT, List.of(), (self, p) -> c.cast(TypeDef.OBJECT).returning());
+            m.add("constant annotated " + t + " concat", STRING, List.of(), (self, p) -> constant("r=").stringConcat(c).returning());
+        }
+        TypeDef component = (TypeDef) TypeDef.Primitive.BYTE.annotated(annotation);
+        m.add("constant array of annotated byte", OBJECT, List.of(), (self, p) ->
+            new ExpressionDef.Constant(component.array(), new byte[]{1, -2}).returning());
     }
 
     static void switchKeys(DiffModels m) {

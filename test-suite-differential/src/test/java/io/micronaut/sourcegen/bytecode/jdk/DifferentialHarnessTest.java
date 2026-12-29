@@ -63,8 +63,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  *     <li>{@code diff.seed}: the seed of the random family and of the sample (default {@value DEFAULT_SEED})</li>
  *     <li>{@code diff.random}: the number of random models (default {@value DEFAULT_RANDOM})</li>
  *     <li>{@code diff.count}: the number of models sampled from the expression families and the random
- *     programs, {@code 0} for all of them (default {@value DEFAULT_COUNT}); the statement family always
- *     runs whole</li>
+ *     programs, {@code 0} for all of them (default {@value DEFAULT_COUNT}); the statement family and the
+ *     constants of {@link DiffConstants} always run whole</li>
  * </ul>
  * <p>Every run writes the disagreements, with the sources and the outcomes of each backend, to
  * {@code build/differential-report.txt}; its first section lists them in the format of the
@@ -91,7 +91,7 @@ class DifferentialHarnessTest {
 
         DiffModels models = new DiffModels();
         int expressions = DiffFamilies.generate(models, families, seed, randomCount);
-        // The statement family is small and each of its models is distinct, so it is not sampled
+        // The statement family and the converted constants are small and each model is distinct, so they are not sampled
         List<Model> sample = new ArrayList<>(sample(models.models.subList(0, expressions), count, seed, models.rejected));
         sample.addAll(models.models.subList(expressions, models.models.size()));
         Map<Backend, Map<String, Result>> results = DiffBackends.runAll(sample);

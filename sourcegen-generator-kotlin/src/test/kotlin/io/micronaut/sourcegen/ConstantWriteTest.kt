@@ -20,6 +20,8 @@ import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.model.AnnotationDef
+import io.micronaut.sourcegen.model.AnnotationObjectDef
+import io.micronaut.sourcegen.model.AnnotationObjectDef.AnnotationMemberDef
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.ExpressionDef
@@ -54,14 +56,16 @@ class ConstantWriteTest {
 
     /**
      * A string constant keeps its characters wherever it is written: returned, in an array, as the initializer of a
-     * field and as the value of an annotation. A source file has no encoding for an unpaired surrogate, so compiling it
-     * proves that the literal escapes one.
+     * field and in an annotation, as a value, in an array and in a nested annotation. A source file has no encoding for
+     * an unpaired surrogate, so compiling it proves that the literal escapes one.
      */
     @ParameterizedTest(name = "{0}")
     @MethodSource("strings")
     fun stringConstantKeepsItsCharacters(value: String) {
         val constant = ExpressionDef.constant(value)
-        val annotation = AnnotationDef.builder(ClassTypeDef.of("test.Text")).addMember("value", value).build()
+        val text = AnnotationDef.builder(ClassTypeDef.of("test.Text")).addMember("value", value).build()
+        val annotation = AnnotationDef.builder(ClassTypeDef.of("test.Texts")).addMember("value", value)
+            .addMember("array", listOf(value, "other")).addMember("nested", text).build()
         val definition = ClassDef.builder("test.StringConstant").addModifiers(Modifier.PUBLIC).addAnnotation(annotation)
             .addField(FieldDef.builder("FIELD", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
                 .initializer(constant).build())
@@ -70,16 +74,47 @@ class ConstantWriteTest {
             .addMethod(MethodDef.builder("inAnArray").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING.array())
                 .build { _, _ -> ExpressionDef.constant(arrayOf(value)).returning() })
             .build()
-        compileAndLoad(render(definition), "package test\n\nannotation class Text(val value: String)").use { loader ->
+        val annotations = """
+            package test
+            annotation class Text(val value: String)
+            annotation class Texts(val value: String, val array: Array<String>, val nested: Text)
+            """
+        compileAndLoad(render(definition), annotations).use { loader ->
             val cls = loader.loadClass(definition.name)
             val instance = newInstance(loader, definition)
             assertEquals(value, cls.getMethod("returned").invoke(instance))
             assertArrayEquals(arrayOf(value), cls.getMethod("inAnArray").invoke(instance) as Array<*>)
             assertEquals(value, cls.getField("FIELD").get(null))
-            val text = cls.annotations.first { it.annotationClass.java.name == "test.Text" }
-            assertEquals(value, text.annotationClass.java.getMethod("value").invoke(text))
+            val texts = cls.annotations.first { it.annotationClass.java.name == "test.Texts" }
+            assertEquals(value, memberOf(texts, "value"))
+            assertArrayEquals(arrayOf(value, "other"), memberOf(texts, "array") as Array<*>)
+            assertEquals(value, memberOf(memberOf(texts, "nested") as Annotation, "value"))
         }
     }
+
+    /** The default of an annotation member is a constant too: a string, an array of strings and a nested annotation. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("strings")
+    fun stringDefaultOfAnAnnotationMemberKeepsItsCharacters(value: String) {
+        val text = ClassTypeDef.of("test.Text")
+        val definition = AnnotationObjectDef.builder("test.Defaults").addModifiers(Modifier.PUBLIC)
+            .addMember(AnnotationMemberDef.builder("value", TypeDef.STRING).withDefault(ExpressionDef.constant(value)).build())
+            .addMember(AnnotationMemberDef.builder("array", TypeDef.STRING.array())
+                .withDefault(ExpressionDef.constant(arrayOf(value, "other"))).build())
+            .addMember(AnnotationMemberDef.builder("nested", text)
+                .withDefault(AnnotationDef.builder(text).addMember("value", value).build()).build())
+            .build()
+        val annotated = "package test\n\nannotation class Text(val value: String)\n\n@Defaults\nclass Annotated"
+        compileAndLoad(render(definition), annotated).use { loader ->
+            val defaults = loader.loadClass("test.Annotated").annotations.first { it.annotationClass.java.name == definition.name }
+            assertEquals(value, memberOf(defaults, "value"))
+            assertArrayEquals(arrayOf(value, "other"), memberOf(defaults, "array") as Array<*>)
+            assertEquals(value, memberOf(memberOf(defaults, "nested") as Annotation, "value"))
+        }
+    }
+
+    private fun memberOf(annotation: Annotation, name: String): Any? =
+        annotation.annotationClass.java.getMethod(name).invoke(annotation)
 
     /** A constant expression returned from the method `run` of the class `test.<className>`. */
     data class ConstantCase(
@@ -126,11 +161,20 @@ class ConstantWriteTest {
                 "LongOfDouble", TypeDef.Primitive.LONG, TypeDef.Primitive.LONG.constant(1.5), 1L),
             ConstantCase("a double constant of a float is the value of the float, not the double of its digits",
                 "DoubleOfFloat", TypeDef.Primitive.DOUBLE, TypeDef.Primitive.DOUBLE.constant(0.1f), 0.1f.toDouble()),
+            ConstantCase("a constant of an annotated int is a literal of the int",
+                "AnnotatedInt", TypeDef.Primitive.INT, ExpressionDef.Constant(annotated(TypeDef.Primitive.INT), 'a'), 97),
+            ConstantCase("a constant of an annotated Long is a literal of the Long",
+                "AnnotatedLong", TypeDef.OBJECT, ExpressionDef.Constant(annotated(TypeDef.Primitive.LONG_WRAPPER), 'a'), 97L),
+            ConstantCase("a constant of an annotated String is quoted",
+                "AnnotatedString", TypeDef.STRING, ExpressionDef.Constant(annotated(TypeDef.STRING), "abc"), "abc"),
             ConstantCase("a middle dot is no space, which KotlinPoet writes it as",
                 "MiddleDotChar", TypeDef.Primitive.CHAR, ExpressionDef.constant('\u00b7'), '\u00b7'),
             ConstantCase("a white diamond is a character, not the place to wrap a line KotlinPoet takes it for",
                 "WhiteDiamondChar", TypeDef.Primitive.CHAR, ExpressionDef.constant('\u2662'), '\u2662')
         )
+
+        private fun annotated(type: TypeDef): TypeDef =
+            type.annotated(AnnotationDef.builder(Deprecated::class.java).build()) as TypeDef
 
         @JvmStatic
         fun strings() = listOf(
@@ -141,7 +185,9 @@ class ConstantWriteTest {
             arguments(named("an unpaired surrogate and characters KotlinPoet replaces", "a b\u00b7c\u2662d\ud800")),
             arguments(named("an unpaired surrogate on several lines", "a\n\ud800\n")),
             arguments(named("a carriage return on several lines", "a\r\nb\rc\n")),
-            arguments(named("a line break at the end", "a\nb\n"))
+            arguments(named("a line break at the end", "a\nb\n")),
+            arguments(named("several lines", "a\nb \$x \"q\"")),
+            arguments(named("characters KotlinPoet replaces", "a b\u00b7c\u2662d"))
         )
     }
 }
