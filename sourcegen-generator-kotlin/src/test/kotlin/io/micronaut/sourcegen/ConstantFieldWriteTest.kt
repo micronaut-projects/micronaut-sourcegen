@@ -135,6 +135,31 @@ class ConstantFieldWriteTest {
         }
     }
 
+    /** The getter returns the value the constant has. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("constantFields")
+    fun getterReturnsTheValueOfTheConstant(constant: ConstantField) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(constantField(constant.type, constant.initializer)).build()
+        assertEquals(constant.expected, getterResult(definition))
+    }
+
+    /** Kotlin rejects a use of a constant with most of these annotations, in the class that declares it too. */
+    @ParameterizedTest(name = "{index}")
+    @MethodSource("restrictions")
+    fun constantOfRestrictedUseKeepsTheGetter(restriction: AnnotationDef) {
+        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+            .addField(FieldDef.builder("VALUE", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+                .addAnnotation(restriction).initializer(ExpressionDef.constant("text")).build())
+            .build()
+        assertEquals("text", getterResult(definition))
+    }
+
+    private fun getterResult(definition: ObjectDef): Any? = compileAndLoad(render(definition)).use { loader ->
+        val companion = loader.loadClass("test.Constants").getField("Companion").get(null)
+        companion.javaClass.getMethod("getVALUE").invoke(companion)
+    }
+
     /** A private property and a `@JvmField` had no getter. */
     @Test
     fun constantThatHadNoGetterHasNoneAdded() {
@@ -455,6 +480,11 @@ class ConstantFieldWriteTest {
             ConstantField("a Character", TypeDef.Primitive.CHAR, ExpressionDef.constant('x' as Any), 'x'),
             ConstantField("a Boolean", TypeDef.Primitive.BOOLEAN, ExpressionDef.constant(true as Any), true)
         )
+
+        @JvmStatic
+        fun restrictions(): List<AnnotationDef> = DeprecationLevel.entries.map {
+            AnnotationDef.builder(ClassTypeDef.of(Deprecated::class.java)).addMember("message", "retired").addMember("level", it).build()
+        } + AnnotationDef.builder(ClassTypeDef.of("kotlin.ExperimentalStdlibApi")).build()
 
         @JvmStatic
         fun boundedGetters(): List<Arguments> = listOf(

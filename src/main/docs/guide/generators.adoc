@@ -55,3 +55,23 @@ tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-Amicronaut.sourcegen.bytecode.jdk.classpath=${classpath.asPath}")
 }
 ----
+
+== Constant fields
+
+A `static final` field of a primitive type or `String` whose initializer is a constant is a compile-time constant in every
+generated language: a constant variable in Java, a field with a `ConstantValue` attribute in bytecode, and a `const val` in
+Kotlin. Other code can use it as the value of an annotation member and as a `case` label:
+
+[source,java]
+----
+FieldDef.builder("NAME", TypeDef.STRING)
+    .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+    .initializer(ExpressionDef.constant("name"))
+    .build();
+----
+
+NOTE: Compilers copy the value of such a field into the code that uses it. When the value changes in a later version of the
+generated class, that code has to be recompiled to pick it up.
+
+A field with a computed initializer may be an ordinary field, as may one that the static initializer assigns again. Do not
+rely on either in an annotation or a `case` label.

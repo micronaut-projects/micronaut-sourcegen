@@ -85,11 +85,21 @@ internal class KotlinConstantGetters {
             .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", name).build())
             .addModifiers(constant.modifiers - KModifier.CONST)
             .returns(constant.type)
-            .addStatement("return %N", constant)
+            .addStatement("return %L", valueOf(constant))
         if (synthetic) {
             getter.addAnnotation(JvmSynthetic::class)
         }
         return getter.build()
+    }
+
+    /**
+     * The value of a constant, and not the constant: Kotlin rejects any use of one that is `@Deprecated` with the level
+     * ERROR or HIDDEN, or that asks for an opt-in. In a function KotlinPoet writes a string of several lines as a raw one,
+     * where Kotlin reads a carriage return as a line break: the constant has it.
+     */
+    private fun valueOf(constant: PropertySpec): CodeBlock {
+        val value = constant.initializer!!
+        return if ('\r' in value.toString()) CodeBlock.of("%N", constant) else value
     }
 
     private fun PropertySpec.isConstant(): Boolean = KModifier.CONST in modifiers
