@@ -108,21 +108,26 @@ class ConstantFieldWriteTest {
     fun constantKeepsTheGetterItHadAsAProperty(former: FormerProperty) {
         val source = render(former.definition)
         assertTrue(source.contains("const val "), source)
+        assertClientReads(former.expected, former.name, former.getter, source)
+    }
+
+    /** Runs a client compiled against a property of the constants with the source they are written as now. */
+    private fun assertClientReads(expected: Any, name: String, getter: String, source: String) {
         val property = """
             package test
             class Constants {
                 companion object {
-                    val `${former.name}`: ${former.expected::class.simpleName} = TODO()
+                    val `$name`: ${expected::class.simpleName} = TODO()
                 }
             }
         """.trimIndent()
         val client = """
             package test
             class Client {
-                fun read(): Any = Constants.`${former.name}`
+                fun read(): Any = Constants.`$name`
             }
         """.trimIndent()
-        assertClientOfThePropertyReads(former.expected, "test.Constants", former.getter, source, property, client)
+        assertClientOfThePropertyReads(expected, "test.Constants", getter, source, property, client)
     }
 
     /** Runs a client compiled against the property with the constant of the same class. */
@@ -404,12 +409,28 @@ class ConstantFieldWriteTest {
         }
     }
 
-    /** The `@JvmName` of a method may be a constant: a generated one, or one whose value is not known without a compiler. */
+    /** The `@JvmName` of a method may be a constant, of a generated or a compiled class: other getters are not left out. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("nameConstants")
     fun methodNamedByAConstantIsWrittenInPlaceOfTheGetter(name: VariableDef.StaticField) {
-        assertEquals("method", getterResult(constantsWithMethodNamed(name)))
+        val definition = constantsWithMethodNamed(name)
+        assertEquals("method", getterResult(definition))
+        assertClientReads("getVALUE", "NAME", "getNAME", render(definition))
     }
+
+    /** A constant of a class that is not on the path of the generator may hold the name of any getter. */
+    @Test
+    fun methodOfAnUnknownNameIsWrittenInPlaceOfTheGetter() {
+        val definition = constantsWithMethodNamed(ClassTypeDef.of("test.Names").getStaticField("NAME", TypeDef.STRING))
+        assertEquals("method", compileAndLoad(render(definition), names("getVALUE")).use(::getterResult))
+    }
+
+    private fun names(name: String) = """
+        package test
+        object Names {
+            const val NAME = "$name"
+        }
+    """.trimIndent()
 
     /** The compiler looks up the constant of a class that is not generated: the getter is left out for its name only. */
     @ParameterizedTest
@@ -417,19 +438,14 @@ class ConstantFieldWriteTest {
     fun compilerLooksUpTheNameOfAMethod(name: String, expected: String) {
         val names = "test.Names"
         val definition = constantsWithMethodNamed(ClassTypeDef.of(names).getStaticField("NAME", TypeDef.STRING))
-        val field = stub(FieldElement::class.java) { if (it == "getConstantValue") name else null }
+        val field = stub(FieldElement::class.java) { if (it == "getConstantValue") name else true.takeIf { _ -> it == "isStatic" || it == "isFinal" } }
         val owner = stub(ClassElement::class.java) { if (it == "getEnclosedElements") listOf(field) else null }
         val context = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(VisitorContext::class.java)) { _, method, arguments ->
             if (method.name == "getClassElement") Optional.of(owner).filter { arguments[0] == names } else error(method)
         } as VisitorContext
         val source = StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
 
-        assertEquals(expected, compileAndLoad(source, """
-            package test
-            object Names {
-                const val NAME = "$name"
-            }
-        """.trimIndent()).use(::getterResult))
+        assertEquals(expected, compileAndLoad(source, names(name)).use(::getterResult))
     }
 
     private fun <T> stub(type: Class<T>, value: (String) -> Any?): T = type.cast(
