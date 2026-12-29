@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import com.squareup.kotlinpoet.*
+import io.micronaut.inject.ast.ElementQuery
 import io.micronaut.sourcegen.model.AnnotationObjectDef
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.EnumDef
@@ -31,24 +32,30 @@ import kotlin.reflect.KClass
  *
  * @param objectDef The definition declaring the method
  * @param method    The method
- * @return The name, or `null` where it is a constant of a class that is not generated
+ * @return The name, or `null` where it is a constant whose value is not known: of a class that is neither generated nor
+ * one the compiler looks up
  */
 internal fun KotlinWriteContext.jvmNameOf(objectDef: ObjectDef, method: MethodDef): String? {
     val annotation = method.annotations.find { it.type.name == JvmName::class.java.name } ?: return method.name
     return when (val name = annotation.values["name"]) {
         is String -> name
         is Constant -> name.value as? String
-        is VariableDef.StaticField -> {
-            val fields = when (val owner = generationScope.definitionOf(name.ownerType, objectDef)) {
-                is ClassDef -> owner.fields
-                is EnumDef -> owner.fields
-                is AnnotationObjectDef -> owner.fields
-                else -> emptyList()
-            }
-            (fields.find { it.name == name.name }?.initializer?.orElse(null) as? Constant)?.value as? String
-        }
+        is VariableDef.StaticField -> constantOf(name, objectDef) as? String
         else -> null
     }
+}
+
+/** The value of a constant that a definition names, or `null` where it is not known. */
+private fun KotlinWriteContext.constantOf(field: VariableDef.StaticField, objectDef: ObjectDef): Any? {
+    val fields = when (val owner = generationScope.definitionOf(field.ownerType, objectDef)) {
+        null -> return generationScope.typeLookup().classElement(field.ownerType.name)
+            ?.getEnclosedElements(ElementQuery.ALL_FIELDS.named(field.name))?.firstOrNull()?.constantValue
+        is ClassDef -> owner.fields
+        is EnumDef -> owner.fields
+        is AnnotationObjectDef -> owner.fields
+        else -> emptyList()
+    }
+    return (fields.find { it.name == field.name }?.initializer?.orElse(null) as? Constant)?.value
 }
 
 /**

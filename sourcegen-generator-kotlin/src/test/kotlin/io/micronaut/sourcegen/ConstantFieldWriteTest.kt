@@ -15,6 +15,9 @@
  */
 package io.micronaut.sourcegen
 
+import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.FieldElement
+import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.model.AnnotationDef
@@ -41,9 +44,12 @@ import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.StringWriter
+import java.lang.reflect.Proxy
 import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Optional
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
 
@@ -184,9 +190,11 @@ class ConstantFieldWriteTest {
         }
     }
 
-    private fun getterResult(definition: ObjectDef): Any? = compileAndLoad(render(definition)).use { loader ->
+    private fun getterResult(definition: ObjectDef): Any? = compileAndLoad(render(definition)).use(::getterResult)
+
+    private fun getterResult(loader: ClassLoader): Any? {
         val companion = loader.loadClass("test.Constants").getField("Companion").get(null)
-        companion.javaClass.getMethod("getVALUE").invoke(companion)
+        return companion.javaClass.getMethod("getVALUE").invoke(companion)
     }
 
     /** A private property and a `@JvmField` had no getter. */
@@ -396,11 +404,39 @@ class ConstantFieldWriteTest {
         }
     }
 
-    /** The `@JvmName` of a method may be a constant: a generated one, or one that only the compiler knows the value of. */
+    /** The `@JvmName` of a method may be a constant: a generated one, or one whose value is not known without a compiler. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("nameConstants")
     fun methodNamedByAConstantIsWrittenInPlaceOfTheGetter(name: VariableDef.StaticField) {
-        val definition = ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+        assertEquals("method", getterResult(constantsWithMethodNamed(name)))
+    }
+
+    /** The compiler looks up the constant of a class that is not generated: the getter is left out for its name only. */
+    @ParameterizedTest
+    @CsvSource("getVALUE, method", "other, text")
+    fun compilerLooksUpTheNameOfAMethod(name: String, expected: String) {
+        val names = "test.Names"
+        val definition = constantsWithMethodNamed(ClassTypeDef.of(names).getStaticField("NAME", TypeDef.STRING))
+        val field = stub(FieldElement::class.java) { if (it == "getConstantValue") name else null }
+        val owner = stub(ClassElement::class.java) { if (it == "getEnclosedElements") listOf(field) else null }
+        val context = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(VisitorContext::class.java)) { _, method, arguments ->
+            if (method.name == "getClassElement") Optional.of(owner).filter { arguments[0] == names } else error(method)
+        } as VisitorContext
+        val source = StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
+
+        assertEquals(expected, compileAndLoad(source, """
+            package test
+            object Names {
+                const val NAME = "$name"
+            }
+        """.trimIndent()).use(::getterResult))
+    }
+
+    private fun <T> stub(type: Class<T>, value: (String) -> Any?): T = type.cast(
+        Proxy.newProxyInstance(javaClass.classLoader, arrayOf(type)) { _, method, _ -> value(method.name) ?: error(method) })
+
+    private fun constantsWithMethodNamed(name: VariableDef.StaticField): ClassDef =
+        ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
             .addField(constantField(TypeDef.STRING, ExpressionDef.constant("text")))
             .addField(FieldDef.builder("NAME", TypeDef.STRING).addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
                 .initializer(ExpressionDef.constant("getVALUE")).build())
@@ -408,8 +444,6 @@ class ConstantFieldWriteTest {
                 .addAnnotation(AnnotationDef.builder(ClassTypeDef.of(JvmName::class.java)).addMember("name", name).build())
                 .build { _, _ -> ExpressionDef.constant("method").returning() })
             .build()
-        assertEquals("method", getterResult(definition))
-    }
 
     /** Kotlin has no constant of a nullable type or of a wrapper, and none of a value that is computed. */
     @ParameterizedTest(name = "{0}")
