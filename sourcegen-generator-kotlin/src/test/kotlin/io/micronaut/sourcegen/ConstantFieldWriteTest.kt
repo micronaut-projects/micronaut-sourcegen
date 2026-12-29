@@ -458,18 +458,41 @@ class ConstantFieldWriteTest {
     fun compilerLooksUpTheNameOfAMethod(type: String, name: String, expected: String) {
         val names = "test.$type"
         val definition = constantsWithMethodNamed(ClassTypeDef.of(names).getStaticField("NAME", TypeDef.STRING))
-        val field = stub(FieldElement::class.java) { if (it == "getConstantValue") name else true.takeIf { _ -> it == "isStatic" || it == "isFinal" } }
-        val owner = stub(ClassElement::class.java) { if (it == "getEnclosedElements") listOf(field) else null }
-        val context = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(VisitorContext::class.java)) { _, method, arguments ->
-            if (method.name == "getClassElement") Optional.of(owner).filter { arguments[0] == names } else error(method)
-        } as VisitorContext
-        val source = StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
-
-        assertEquals(expected, compileAndLoad(source, names(type, name)).use(::getterResult))
+        assertEquals(expected, compileAndLoad(render(definition, names, name), names(type, name)).use(::getterResult))
     }
 
-    private fun <T> stub(type: Class<T>, value: (String) -> Any?): T = type.cast(
-        Proxy.newProxyInstance(javaClass.classLoader, arrayOf(type)) { _, method, _ -> value(method.name) ?: error(method) })
+    /**
+     * The elements of Kotlin do not tell the value of a constant, which is then the one on the path of the generator: to
+     * take the name for an unknown one would leave out the getters of other constants, which compiled code calls.
+     */
+    @Test
+    fun nameTheCompilerDoesNotTellIsReadFromTheClass() {
+        val names = "test.PackageNames"
+        val definition = constantsWithMethodNamed(ClassTypeDef.of(names).getStaticField("NAME", TypeDef.STRING))
+        val source = render(definition, names, null)
+
+        assertEquals("method", compileAndLoad(source).use(::getterResult))
+        assertClientReads("getVALUE", "NAME", "getNAME", source)
+    }
+
+    /** Renders a definition where the compiler of Kotlin has a constant `NAME` in a class, whose value it may not tell. */
+    private fun render(definition: ObjectDef, names: String, value: String?): String {
+        val field = stub(FieldElement::class.java, mapOf("getConstantValue" to value, "isStatic" to true, "isFinal" to true))
+        val owner = stub(ClassElement::class.java, mapOf("getEnclosedElements" to listOf(field)))
+        val context = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(VisitorContext::class.java)) { _, method, arguments ->
+            when (method.name) {
+                "getClassElement" -> Optional.of(owner).filter { arguments[0] == names }
+                "getLanguage" -> VisitorContext.Language.KOTLIN
+                else -> error(method)
+            }
+        } as VisitorContext
+        return StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
+    }
+
+    private fun <T> stub(type: Class<T>, values: Map<String, Any?>): T = type.cast(
+        Proxy.newProxyInstance(javaClass.classLoader, arrayOf(type)) { _, method, _ ->
+            if (method.name in values) values[method.name] else error(method)
+        })
 
     private fun constantsWithMethodNamed(name: VariableDef.StaticField): ClassDef =
         ClassDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)

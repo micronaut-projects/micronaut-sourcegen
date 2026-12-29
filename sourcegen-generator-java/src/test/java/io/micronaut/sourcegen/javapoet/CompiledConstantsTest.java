@@ -50,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
@@ -141,26 +142,33 @@ class CompiledConstantsTest {
         assertEquals("parent", valueOf(loader.loadClass(Parent.class.getName()), "NAME"));
     }
 
-    /** The generators may run in a process that outlives the class loaders of the builds. */
+    /**
+     * The generators may run in a process that outlives the class loaders of the builds. A class that was not read tells
+     * whether the JVM unloads any.
+     */
     @Test
     void aClassThatWasReadCanBeUnloaded(@TempDir Path directory) throws Exception {
         Path names = Files.writeString(directory.resolve("Names.java"), "public class Names { static final String NAME = \"name\"; }");
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-d", directory.toString(), names.toString()));
 
-        WeakReference<Class<?>> read = readOfAnotherLoader(directory);
-        for (int i = 0; i < 100 && read.get() != null; i++) {
+        WeakReference<Class<?>> read = classOfAnotherLoader(directory, true);
+        WeakReference<Class<?>> notRead = classOfAnotherLoader(directory, false);
+        for (int i = 0; i < 100 && (read.get() != null || notRead.get() != null); i++) {
             System.gc();
             Thread.sleep(20);
         }
 
+        assumeTrue(notRead.get() == null, "The JVM unloads no class");
         assertNull(read.get());
     }
 
-    private static WeakReference<Class<?>> readOfAnotherLoader(Path directory) throws Exception {
+    private static WeakReference<Class<?>> classOfAnotherLoader(Path directory, boolean read) throws Exception {
         try (URLClassLoader loader = new URLClassLoader(new URL[] {directory.toUri().toURL()})) {
             Class<?> names = loader.loadClass("Names");
-            assertEquals("name", valueOf(names, "NAME"));
-            assertNull(valueOf(names, "missing"));
+            if (read) {
+                assertEquals("name", valueOf(names, "NAME"));
+                assertNull(valueOf(names, "missing"));
+            }
             return new WeakReference<>(names);
         }
     }
