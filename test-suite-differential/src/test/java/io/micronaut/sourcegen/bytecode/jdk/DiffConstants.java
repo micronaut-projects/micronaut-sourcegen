@@ -40,6 +40,7 @@ final class DiffConstants {
         annotated(m);
         switchKeys(m);
         texts(m);
+        recipeMarkers(m);
     }
 
     static void numbers(DiffModels m) {
@@ -92,6 +93,18 @@ final class DiffConstants {
         }
         for (char c : new char[]{'\ud800', '\u00b7', '\u2662'}) {
             m.add("constant char of " + c, CHAR, List.of(), (self, p) -> constant(c).returning());
+        }
+    }
+
+    /** Concatenates the characters the bytecode writers have to keep out of the recipe of the concatenation. */
+    static void recipeMarkers(DiffModels m) {
+        for (int marker : new int[]{1, 2}) {
+            ExpressionDef.Constant c = new ExpressionDef.Constant(TypeDef.Primitive.CHAR, marker);
+            String text = "a" + (char) marker + "b";
+            m.add("concat parameter and char " + marker, STRING, List.of(STRING), (self, p) -> p.get(0).stringConcat(c).returning());
+            m.add("concat char " + marker + " and parameter", STRING, List.of(INT), (self, p) -> constant("").stringConcat(c).stringConcat(p.get(0)).returning());
+            m.add("concat parameters around a String of char " + marker, STRING, List.of(STRING, INT), (self, p) ->
+                p.get(0).stringConcat(constant(text)).stringConcat(p.get(1)).stringConcat(c).returning());
         }
     }
 }
