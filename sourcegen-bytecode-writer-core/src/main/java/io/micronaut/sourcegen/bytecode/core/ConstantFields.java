@@ -62,8 +62,9 @@ public final class ConstantFields {
             classDef.getFields().stream()
                 .filter(field -> field.getModifiers().contains(Modifier.STATIC))
                 .forEach(field -> field.getInitializer().ifPresent(this::collectAssigned));
-            if (classDef.getStaticInitializer() != null) {
-                collectAssigned(classDef.getStaticInitializer());
+            StatementDef staticInitializer = classDef.getStaticInitializer();
+            if (staticInitializer != null) {
+                collectAssigned(staticInitializer);
             }
         } else if (objectDef instanceof AnnotationObjectDef annotationDef) {
             annotationDef.getFields().forEach(field -> field.getInitializer().ifPresent(this::collectAssigned));
@@ -97,19 +98,26 @@ public final class ConstantFields {
             || assignedAgain.contains(NamedField.of(field, objectDef))) {
             return null;
         }
+        return switch (TypeHierarchy.unwrap(field.getType())) {
+            case TypeDef.Primitive primitive -> primitiveValueOf(constant, primitive);
+            case ClassTypeDef type when type.getName().equals(String.class.getName())
+                && constant.value() instanceof String string -> string;
+            default -> null;
+        };
+    }
+
+    private static @Nullable ConstantDesc primitiveValueOf(ExpressionDef.Constant constant, TypeDef.Primitive primitive) {
         Object value = constant.value();
-        TypeDef type = TypeHierarchy.unwrap(field.getType());
-        if (type instanceof TypeDef.Primitive primitive) {
-            if (value instanceof Boolean bool) {
-                return primitive.equals(TypeDef.Primitive.BOOLEAN) ? Integer.valueOf(bool ? 1 : 0) : null;
+        if (value instanceof Boolean) {
+            if (!primitive.equals(TypeDef.Primitive.BOOLEAN)) {
+                return null;
             }
-            // The type of the constant wins over the class of its value: a byte that holds 300 is 44
-            return TypeHierarchy.unwrap(constant.type()) instanceof TypeDef.Primitive declared
-                ? converted(converted(value, declared), primitive)
-                : converted(value, primitive);
+            return Boolean.TRUE.equals(value) ? 1 : 0;
         }
-        return value instanceof String string && type instanceof ClassTypeDef classType
-            && classType.getName().equals(String.class.getName()) ? string : null;
+        // The type of the constant wins over the class of its value: a byte that holds 300 is 44
+        return TypeHierarchy.unwrap(constant.type()) instanceof TypeDef.Primitive declared
+            ? converted(converted(value, declared), primitive)
+            : converted(value, primitive);
     }
 
     /**
@@ -127,12 +135,10 @@ public final class ConstantFields {
      * of a lambda is a method of its own, which cannot assign a final field.
      */
     private void collectAssigned(ExpressionDef expression) {
-        if (expression instanceof ExpressionDef.SwitchYieldCase block) {
-            collectAssigned(block.statement());
-        } else if (expression instanceof VariableDef.Field instanceField) {
-            collectAssigned(instanceField.instance());
-        } else {
-            expression.nestedExpressionsStream().forEach(this::collectAssigned);
+        switch (expression) {
+            case ExpressionDef.SwitchYieldCase block -> collectAssigned(block.statement());
+            case VariableDef.Field instanceField -> collectAssigned(instanceField.instance());
+            default -> expression.nestedExpressionsStream().forEach(this::collectAssigned);
         }
     }
 
@@ -237,12 +243,12 @@ public final class ConstantFields {
      * @return The converted value as the class file holds it, or {@code null} where the value or the type is not numeric
      */
     private static @Nullable ConstantDesc converted(@Nullable Object value, TypeDef.Primitive target) {
-        Number number;
-        if (value instanceof Character character) {
-            number = (int) character;
-        } else if (value instanceof Number aNumber) {
-            number = aNumber;
-        } else {
+        Number number = switch (value) {
+            case Character character -> (int) character;
+            case Number aNumber -> aNumber;
+            case null, default -> null;
+        };
+        if (number == null) {
             return null;
         }
         return switch (target.name()) {
