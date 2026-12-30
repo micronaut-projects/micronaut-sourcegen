@@ -803,6 +803,10 @@ against the resolved types - and with the variables it declares renamed in the b
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/sourcegen/generator/OverrideResolver.ReferenceAdaptation.html#param-argumentConversions"><code>argumentConversions</code></a> record component.</div>
 </dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#arguments()" class="member-name-link">arguments()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#param-arguments"><code>arguments</code></a> record component.</div>
+</dd>
 <dt><a href="io/micronaut/sourcegen/generator/OverrideResolver.ReferenceAdaptation.html#argumentTypes()" class="member-name-link">argumentTypes()</a> - Method in record class io.micronaut.sourcegen.generator.<a href="io/micronaut/sourcegen/generator/OverrideResolver.ReferenceAdaptation.html" title="class in io.micronaut.sourcegen.generator">OverrideResolver.ReferenceAdaptation</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/sourcegen/generator/OverrideResolver.ReferenceAdaptation.html#param-argumentTypes"><code>argumentTypes</code></a> record component.</div>
@@ -2061,6 +2065,14 @@ is written after it, and whether a source compiler accepts what follows.</div>
 </dd>
 <dt><a href="io/micronaut/sourcegen/javapoet/TypeName.html#concatAnnotations(java.util.List)" class="member-name-link">concatAnnotations(List)</a> - Method in class io.micronaut.sourcegen.javapoet.<a href="io/micronaut/sourcegen/javapoet/TypeName.html" title="class in io.micronaut.sourcegen.javapoet">TypeName</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" class="type-name-link" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a> - Record Class in <a href="io/micronaut/sourcegen/bytecode/core/package-summary.html">io.micronaut.sourcegen.bytecode.core</a></dt>
+<dd>
+<div class="block">The recipe both bytecode writers pass to <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/StringConcatFactory.html#makeConcatWithConstants(java.lang.invoke.MethodHandles.Lookup,java.lang.String,java.lang.invoke.MethodType,java.lang.String,java.lang.Object...)" title="class or interface in java.lang.invoke" class="external-link"><code>StringConcatFactory.makeConcatWithConstants(MethodHandles.Lookup, String, MethodType, String, Object...)</code></a>.</div>
+</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#%3Cinit%3E(java.lang.String,java.util.List,java.util.List)" class="member-name-link">ConcatRecipe(String, List, List)</a> - Constructor for record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
+<dd>
+<div class="block">Creates an instance of a <code>ConcatRecipe</code> record class.</div>
+</dd>
 <dt><a href="io/micronaut/sourcegen/model/JavaIdioms.html#concatStrings(io.micronaut.sourcegen.model.ExpressionDef...)" class="member-name-link">concatStrings(ExpressionDef...)</a> - Static method in class io.micronaut.sourcegen.model.<a href="io/micronaut/sourcegen/model/JavaIdioms.html" title="class in io.micronaut.sourcegen.model">JavaIdioms</a></dt>
 <dd>
 <div class="block">Concat strings using <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/StringBuilder.html" title="class or interface in java.lang" class="external-link"><code>StringBuilder</code></a>.</div>
@@ -2124,6 +2136,14 @@ is written after it, and whether a source compiler accepts what follows.</div>
 <dt><a href="io/micronaut/sourcegen/model/ExpressionDef.Constant.html#%3Cinit%3E(io.micronaut.sourcegen.model.TypeDef,java.lang.Object)" class="member-name-link">Constant(TypeDef, Object)</a> - Constructor for record class io.micronaut.sourcegen.model.<a href="io/micronaut/sourcegen/model/ExpressionDef.Constant.html" title="class in io.micronaut.sourcegen.model">ExpressionDef.Constant</a></dt>
 <dd>
 <div class="block">Creates an instance of a <code>Constant</code> record class.</div>
+</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/tck/ExpressionTck.html#constantIsConvertedToItsType(io.micronaut.sourcegen.model.ExpressionDef.Constant,java.lang.Object)" class="member-name-link">constantIsConvertedToItsType(ExpressionDef.Constant, Object)</a> - Method in class io.micronaut.sourcegen.bytecode.tck.<a href="io/micronaut/sourcegen/bytecode/tck/ExpressionTck.html" title="class in io.micronaut.sourcegen.bytecode.tck">ExpressionTck</a></dt>
+<dd>&nbsp;</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/tck/ExpressionTck.html#constantOfRecipeMarkersIsConcatenatedAsItIs(java.lang.String)" class="member-name-link">constantOfRecipeMarkersIsConcatenatedAsItIs(String)</a> - Method in class io.micronaut.sourcegen.bytecode.tck.<a href="io/micronaut/sourcegen/bytecode/tck/ExpressionTck.html" title="class in io.micronaut.sourcegen.bytecode.tck">ExpressionTck</a></dt>
+<dd>&nbsp;</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#constants()" class="member-name-link">constants()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#param-constants"><code>constants</code></a> record component.</div>
 </dd>
 <dt><a href="io/micronaut/sourcegen/bytecode/tck/OverloadSelectionTck.CompiledOverloads.html#constrained(java.lang.Object)" class="member-name-link">constrained(Object)</a> - Static method in class io.micronaut.sourcegen.bytecode.tck.<a href="io/micronaut/sourcegen/bytecode/tck/OverloadSelectionTck.CompiledOverloads.html" title="class in io.micronaut.sourcegen.bytecode.tck">OverloadSelectionTck.CompiledOverloads</a></dt>
 <dd>&nbsp;</dd>
@@ -2719,6 +2739,10 @@ inner class - a member class that is not static - and of its enclosing class in 
 <div class="block">Indicates whether some other object is "equal to" this one.</div>
 </dd>
 <dt><a href="io/micronaut/sourcegen/bytecode/core/BridgeResolver.VisibilityBridge.html#equals(java.lang.Object)" class="member-name-link">equals(Object)</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/BridgeResolver.VisibilityBridge.html" title="class in io.micronaut.sourcegen.bytecode.core">BridgeResolver.VisibilityBridge</a></dt>
+<dd>
+<div class="block">Indicates whether some other object is "equal to" this one.</div>
+</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#equals(java.lang.Object)" class="member-name-link">equals(Object)</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
 <dd>
 <div class="block">Indicates whether some other object is "equal to" this one.</div>
 </dd>
@@ -4371,6 +4395,10 @@ the class of the same name.</div>
 <div class="block">Returns a hash code value for this object.</div>
 </dd>
 <dt><a href="io/micronaut/sourcegen/bytecode/core/BridgeResolver.VisibilityBridge.html#hashCode()" class="member-name-link">hashCode()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/BridgeResolver.VisibilityBridge.html" title="class in io.micronaut.sourcegen.bytecode.core">BridgeResolver.VisibilityBridge</a></dt>
+<dd>
+<div class="block">Returns a hash code value for this object.</div>
+</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#hashCode()" class="member-name-link">hashCode()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
 <dd>
 <div class="block">Returns a hash code value for this object.</div>
 </dd>
@@ -7071,6 +7099,8 @@ finds it, in the enclosing scope of the class being written.</div>
 <dd>
 <div class="block">Create a writer from an expression.</div>
 </dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#of(io.micronaut.sourcegen.model.ExpressionDef.StringConcatenation)" class="member-name-link">of(ExpressionDef.StringConcatenation)</a> - Static method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
+<dd>&nbsp;</dd>
 <dt><a href="io/micronaut/sourcegen/model/ClassTypeDef.html#of(io.micronaut.sourcegen.model.ObjectDef)" class="member-name-link">of(ObjectDef)</a> - Static method in interface io.micronaut.sourcegen.model.<a href="io/micronaut/sourcegen/model/ClassTypeDef.html" title="interface in io.micronaut.sourcegen.model">ClassTypeDef</a></dt>
 <dd>
 <div class="block">Create a new type definition.</div>
@@ -8025,6 +8055,10 @@ the class scope in which a callee's type variables and inherited members are res
 <dt><a href="io/micronaut/sourcegen/bytecode/tck/ReceiverTck.StringReceiver.html" class="type-name-link" title="class in io.micronaut.sourcegen.bytecode.tck">ReceiverTck.StringReceiver</a> - Class in <a href="io/micronaut/sourcegen/bytecode/tck/package-summary.html">io.micronaut.sourcegen.bytecode.tck</a></dt>
 <dd>
 <div class="block">A specialized receiver.</div>
+</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#recipe()" class="member-name-link">recipe()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#param-recipe"><code>recipe</code></a> record component.</div>
 </dd>
 <dt><a href="io/micronaut/sourcegen/javapoet/TypeSpec.Kind.html#RECORD" class="member-name-link">RECORD</a> - Enum constant in enum class io.micronaut.sourcegen.javapoet.<a href="io/micronaut/sourcegen/javapoet/TypeSpec.Kind.html" title="enum class in io.micronaut.sourcegen.javapoet">TypeSpec.Kind</a></dt>
 <dd>&nbsp;</dd>
@@ -9167,6 +9201,8 @@ superclass of a class and <code>Object</code> otherwise.</div>
 <dd>
 <div class="block">Whether a switch on a selector of a type is a switch on the <code>int</code> it widens or unboxes to.</div>
 </dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/tck/ExpressionTck.html#switchKeyIsConvertedToItsType()" class="member-name-link">switchKeyIsConvertedToItsType()</a> - Method in class io.micronaut.sourcegen.bytecode.tck.<a href="io/micronaut/sourcegen/bytecode/tck/ExpressionTck.html" title="class in io.micronaut.sourcegen.bytecode.tck">ExpressionTck</a></dt>
+<dd>&nbsp;</dd>
 <dt><a href="io/micronaut/sourcegen/bytecode/core/SwitchKeys.html" class="type-name-link" title="class in io.micronaut.sourcegen.bytecode.core">SwitchKeys</a> - Class in <a href="io/micronaut/sourcegen/bytecode/core/package-summary.html">io.micronaut.sourcegen.bytecode.core</a></dt>
 <dd>
 <div class="block">The switches both bytecode writers write as a switch on an <code>int</code>, as javac writes them: a selector of type
@@ -9335,6 +9371,10 @@ unboxed first, which throws <a href="https://docs.oracle.com/en/java/javase/25/d
 <div class="block">Returns a string representation of this record class.</div>
 </dd>
 <dt><a href="io/micronaut/sourcegen/bytecode/core/BridgeResolver.VisibilityBridge.html#toString()" class="member-name-link">toString()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/BridgeResolver.VisibilityBridge.html" title="class in io.micronaut.sourcegen.bytecode.core">BridgeResolver.VisibilityBridge</a></dt>
+<dd>
+<div class="block">Returns a string representation of this record class.</div>
+</dd>
+<dt><a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html#toString()" class="member-name-link">toString()</a> - Method in record class io.micronaut.sourcegen.bytecode.core.<a href="io/micronaut/sourcegen/bytecode/core/ConcatRecipe.html" title="class in io.micronaut.sourcegen.bytecode.core">ConcatRecipe</a></dt>
 <dd>
 <div class="block">Returns a string representation of this record class.</div>
 </dd>

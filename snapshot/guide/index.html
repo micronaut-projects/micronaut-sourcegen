@@ -463,6 +463,29 @@ To see more examples take a look at some of the existing implementations like <a
 </table>
 </div>
 <div class="sect1">
+<h2 id="_constants">Constants</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A constant of the model has the value of its type, whatever the class of the value it is created with. A number or a
+character is converted when the constant is created, as a Java cast converts it, so that every generator writes the same
+value. <code>TypeDef.Primitive.INT.constant('a')</code> is the <code>Integer</code> <code>97</code> and <code>TypeDef.Primitive.BYTE.constant(300)</code> is the <code>Byte</code>
+<code>44</code>. Code that reads an <code>ExpressionDef.Constant</code> back from a model should expect the converted value: the <code>value()</code> of the
+first one is <code>97</code>, not the <code>Character</code> <code>'a'</code>. See <a href="../api/io/micronaut/sourcegen/model/ExpressionDef.html">ExpressionDef</a>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_annotated_array_elements_in_kotlin">Annotated array elements in Kotlin</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The Kotlin generator writes an array of a primitive as the Kotlin type for it: a <code>byte[]</code> is a <code>ByteArray</code>. Such a type has no
+element type an annotation could be written on, so the annotations of a primitive element are left out: an array of
+<code>@A byte</code> is a <code>ByteArray</code> without the <code>@A</code>. The elements of every other array keep their annotations: an array of
+<code>@A String</code> is an <code>Array&lt;@A String&gt;</code>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_jdk_bytecode_backend">JDK bytecode backend</h2>
 <div class="sectionbody">
 <div class="paragraph">

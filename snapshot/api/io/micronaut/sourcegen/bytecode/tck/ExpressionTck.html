@@ -74,6 +74,9 @@ loadScripts(document, 'script');</script>
 <li><a href="#referentialEqualityOfPrimitivesComparesThePromotedValues(java.lang.String,io.micronaut.sourcegen.model.TypeDef.Primitive,io.micronaut.sourcegen.model.TypeDef.Primitive,java.util.List,java.util.List)" tabindex="0">referentialEqualityOfPrimitivesComparesThePromotedValues(String, TypeDef.Primitive, TypeDef.Primitive, List, List)</a></li>
 <li><a href="#structuralEqualityOfAnObjectAndACharCastsTheObjectToCharacter()" tabindex="0">structuralEqualityOfAnObjectAndACharCastsTheObjectToCharacter()</a></li>
 <li><a href="#negationOfABoxedOperandUnboxesIt(io.micronaut.sourcegen.model.TypeDef.Primitive,java.lang.Object,java.lang.Object)" tabindex="0">negationOfABoxedOperandUnboxesIt(TypeDef.Primitive, Object, Object)</a></li>
+<li><a href="#constantIsConvertedToItsType(io.micronaut.sourcegen.model.ExpressionDef.Constant,java.lang.Object)" tabindex="0">constantIsConvertedToItsType(ExpressionDef.Constant, Object)</a></li>
+<li><a href="#constantOfRecipeMarkersIsConcatenatedAsItIs(java.lang.String)" tabindex="0">constantOfRecipeMarkersIsConcatenatedAsItIs(String)</a></li>
+<li><a href="#switchKeyIsConvertedToItsType()" tabindex="0">switchKeyIsConvertedToItsType()</a></li>
 </ol>
 </li>
 </ol>
@@ -137,6 +140,13 @@ equality, and array creation and access, compared with what javac writes for the
 <div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#characterUnboxesBeforeWideningToInt()" class="member-name-link">characterUnboxesBeforeWideningToInt</a>()</code></div>
 <div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
 <div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#constantIsConvertedToItsType(io.micronaut.sourcegen.model.ExpressionDef.Constant,java.lang.Object)" class="member-name-link">constantIsConvertedToItsType</a><wbr>(<a href="../../model/ExpressionDef.Constant.html" title="class in io.micronaut.sourcegen.model">ExpressionDef.Constant</a>&nbsp;constant,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a>&nbsp;expected)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#constantOfRecipeMarkersIsConcatenatedAsItIs(java.lang.String)" class="member-name-link">constantOfRecipeMarkersIsConcatenatedAsItIs</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;text)</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
 <div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#elementOfATwoDimensionalArrayIsAnArray()" class="member-name-link">elementOfATwoDimensionalArrayIsAnArray</a>()</code></div>
 <div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
 <div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
@@ -170,6 +180,9 @@ equality, and array creation and access, compared with what javac writes for the
 <div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
 <div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#structuralEqualityOfAnObjectAndACharCastsTheObjectToCharacter()" class="member-name-link">structuralEqualityOfAnObjectAndACharCastsTheObjectToCharacter</a>()</code></div>
 <div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#switchKeyIsConvertedToItsType()" class="member-name-link">switchKeyIsConvertedToItsType</a>()</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
 </div>
 </div>
 </div>
@@ -363,6 +376,51 @@ equality, and array creation and access, compared with what javac writes for the
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a>&nbsp;value,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a>&nbsp;negated)</span>
                                       throws <span class="exceptions"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></span></div>
+<dl class="notes">
+<dt>Throws:</dt>
+<dd><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></code></dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="constantIsConvertedToItsType(io.micronaut.sourcegen.model.ExpressionDef.Constant,java.lang.Object)">
+<h3>constantIsConvertedToItsType</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="annotations">@ParameterizedTest(name="{0}")
+@MethodSource("constantsOfAnotherClass")
+</span><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">constantIsConvertedToItsType</span><wbr><span class="parameters">(<a href="../../model/ExpressionDef.Constant.html" title="class in io.micronaut.sourcegen.model">ExpressionDef.Constant</a>&nbsp;constant,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a>&nbsp;expected)</span>
+                                  throws <span class="exceptions"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></span></div>
+<dl class="notes">
+<dt>Throws:</dt>
+<dd><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></code></dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="constantOfRecipeMarkersIsConcatenatedAsItIs(java.lang.String)">
+<h3>constantOfRecipeMarkersIsConcatenatedAsItIs</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="annotations">@ParameterizedTest(name="{0}")
+@MethodSource("textsOfRecipeMarkers")
+</span><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">constantOfRecipeMarkersIsConcatenatedAsItIs</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;text)</span>
+                                                 throws <span class="exceptions"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></span></div>
+<dl class="notes">
+<dt>Throws:</dt>
+<dd><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></code></dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="switchKeyIsConvertedToItsType()">
+<h3>switchKeyIsConvertedToItsType</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="annotations">@Test
+</span><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">switchKeyIsConvertedToItsType</span>()
+                                   throws <span class="exceptions"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></span></div>
 <dl class="notes">
 <dt>Throws:</dt>
 <dd><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Exception.html" title="class or interface in java.lang" class="external-link">Exception</a></code></dd>

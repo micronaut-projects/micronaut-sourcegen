@@ -89,7 +89,7 @@ loadScripts(document, 'script');</script>
 <dl class="notes">
 <dt>Record Components:</dt>
 <dd><code><span id="param-type">type</span></code> - The type</dd>
-<dd><code><span id="param-value">value</span></code> - The value</dd>
+<dd><code><span id="param-value">value</span></code> - The value, converted to the type where both are numeric</dd>
 </dl>
 <dl class="notes">
 <dt>All Implemented Interfaces:</dt>
@@ -104,7 +104,9 @@ loadScripts(document, 'script');</script>
 <div class="type-signature"><span class="modifiers">public static record </span><span class="element-name type-name-label">ExpressionDef.Constant</span>(<a href="TypeDef.html" title="interface in io.micronaut.sourcegen.model">TypeDef</a>&nbsp;type, @Nullable <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a>&nbsp;value)
 <span class="extends-implements">extends <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Record.html" title="class or interface in java.lang" class="external-link">Record</a>
 implements <a href="ExpressionDef.html" title="interface in io.micronaut.sourcegen.model">ExpressionDef</a></span></div>
-<div class="block">The constant expression.</div>
+<div class="block">The constant expression. The type wins over the class of the value: a number or a character of a numeric primitive,
+or of the box of one, is converted to it as the JVM converts it. The value of an <code>int</code> constant of <code>'a'</code>
+is 97, that of a <code>byte</code> constant of 300 is 44.</div>
 <dl class="notes">
 <dt>Since:</dt>
 <dd>1.0</dd>
