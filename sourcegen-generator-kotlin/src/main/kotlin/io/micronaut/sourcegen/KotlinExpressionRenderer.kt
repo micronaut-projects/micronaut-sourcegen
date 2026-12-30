@@ -401,7 +401,9 @@ private fun KotlinWriteContext.renderCast(
     // A number is unboxed as any other, a char only from a Character, whatever the constant typed as a supertype holds
     val numeric = exp is Constant && exp.value is Number && TypeHierarchy.unwrap(castType) != TypeDef.Primitive.CHAR
     val conversion = primitiveConversion(castType, if (numeric) literalTypeOf(exp) else exp.type())
-    if (conversion != null) {
+    // Kotlin calls no conversion on a conditional or a switch that can be null: it is cast to a Number below
+    val nullResult = exp !is Constant && !exp.type().isPrimitive && anyResult(exp, ::isNullLiteral)
+    if (conversion != null && !nullResult) {
         // Kotlin has no primitive casts, a numeric conversion is a member function
         return appendConversion(rendered, exp, conversion)
     }
