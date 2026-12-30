@@ -111,6 +111,10 @@ final class DiffConstants {
         if (value instanceof Number || value instanceof String) {
             m.add(id + " hashCode", INT, List.of(), (self, p) -> c.invokeHashCode().returning());
             m.add(id + " as its class", OBJECT, List.of(), (self, p) -> c.cast(TypeDef.of(value.getClass())).returning());
+            // The parameter is compared as the box it is cast to: with the value, which can be a NaN, and with others
+            Ty argument = new Ty("Object", TypeDef.OBJECT, Object.class, List.of(value, 0.0, "s"));
+            m.add(id + " equals cast parameter", BOOLEAN, List.of(argument), (self, p) ->
+                p.get(0).cast(TypeDef.of(value.getClass())).equalsStructurally(c).returning());
         }
     }
 

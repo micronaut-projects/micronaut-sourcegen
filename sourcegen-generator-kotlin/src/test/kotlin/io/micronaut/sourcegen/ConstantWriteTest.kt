@@ -112,6 +112,29 @@ class ConstantWriteTest {
         assertEquals(listOf(false, true), listOf(equal(primitive, Double.NaN, Double.NaN), equal(primitive, 0.0, -0.0)))
     }
 
+    /** Kotlin knows a value as a `Double` by a cast or a check of it too, and still has to compare it as a box. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("comparisonsWithNaN")
+    fun valueKnownAsADoubleIsComparedAsABox(comparison: Comparison) {
+        val results = listOf(Double.NaN, 1.5, null).map { argument ->
+            runMethod("test.${comparison.className}", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT.makeNullable()), argument) { _, parameters ->
+                comparison.of(parameters[0], ExpressionDef.Constant(TypeDef.OBJECT, Double.NaN)).returning()
+            }
+        }
+        assertEquals(listOf(true, false, false), results)
+    }
+
+    /** The cast of the value that is compared is still checked. */
+    @Test
+    fun castOfAComparedValueIsChecked() {
+        assertEquals(ClassCastException::class.java, outcomeOf {
+            runMethod("test.ComparedString", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT), "a") { _, parameters ->
+                parameters[0].cast(TypeDef.of(Double::class.javaObjectType))
+                    .equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, Double.NaN)).returning()
+            }
+        })
+    }
+
     /** Only a `Character` is unboxed to a `char`, and only a number to an `int`: another constant fails the cast. */
     @Test
     fun constantOfASupertypeIsUnboxedAsItsType() {
@@ -196,6 +219,11 @@ class ConstantWriteTest {
         override fun toString() = description
     }
 
+    /** A comparison of a parameter typed as an `Object` with a `NaN` typed as one. */
+    class Comparison(val className: String, val of: (ExpressionDef, ExpressionDef) -> ExpressionDef) {
+        override fun toString() = className
+    }
+
     /** A constant returned from the method `run` of the class `test.<className>AsASupertype`. */
     data class SupertypeCase(val className: String, val type: TypeDef, val value: Any) {
         override fun toString() = className
@@ -261,6 +289,26 @@ class ConstantWriteTest {
             ConstantCase("a white diamond is a character, not the place to wrap a line KotlinPoet takes it for",
                 "WhiteDiamondChar", TypeDef.Primitive.CHAR, ExpressionDef.constant('\u2662'), '\u2662')
         )
+
+        @JvmStatic
+        fun comparisonsWithNaN(): List<Comparison> {
+            val box = ClassTypeDef.of(Double::class.javaObjectType)
+            return listOf(
+                Comparison("CastWithConstant") { value, nan -> value.cast(box).equalsStructurally(nan) },
+                Comparison("ConstantWithCast") { value, nan -> nan.equalsStructurally(value.cast(box)) },
+                Comparison("NotDifferentFromConstant") { value, nan ->
+                    value.cast(box).notEqualsStructurally(nan).isFalse },
+                Comparison("CheckedWithConstant") { value, nan ->
+                    value.instanceOf(box).and(value.equalsStructurally(nan).isTrue) },
+                Comparison("SwitchWithConstant") { value, nan ->
+                    // Both results are doubles, which tells Kotlin the type of a switch typed as an Object
+                    value.equalsStructurally(ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+                        mapOf(ExpressionDef.constant(1) to ExpressionDef.Constant(box, Double.NaN)), ExpressionDef.Constant(box, 1.0)))
+                        .and(ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+                            mapOf(ExpressionDef.constant(1) to ExpressionDef.Constant(box, Double.NaN)), ExpressionDef.Constant(box, 1.0))
+                            .equalsStructurally(nan).isTrue) }
+            )
+        }
 
         /** Constants of a type that is a supertype of the class of their value, which tells the literal. */
         @JvmStatic
