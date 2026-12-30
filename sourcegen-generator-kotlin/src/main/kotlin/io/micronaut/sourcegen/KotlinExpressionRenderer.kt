@@ -45,6 +45,7 @@ internal fun KotlinWriteContext.renderAssigned(
     acceptsNull: Boolean = false
 ): CodeBlock {
     val converted = KotlinConversions.coerce(value, target)
+        .let { if (narrowsSupertypeConstant(target, it)) it.cast(target) else it }
     if (converted is Constant && converted.value is Number && isByteOrShort(converted.type) && isByteOrShort(target)) {
         return CodeBlock.of("%L", converted.value)
     }
@@ -132,7 +133,7 @@ internal fun KotlinWriteContext.renderExpressionCode(
     is Or -> renderOr(objectDef, methodDef, scope, expressionDef)
     is IfElse -> renderIfElse(objectDef, methodDef, scope, expressionDef, acceptsNull, takesNullable)
     is Switch -> renderSwitchExpression(objectDef, methodDef, scope, expressionDef, takesNullable)
-    is SwitchYieldCase -> renderSwitchYieldCase(objectDef, methodDef, scope, expressionDef)
+    is SwitchYieldCase -> renderSwitchYieldCase(objectDef, methodDef, scope, expressionDef, false)
     is IsNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, true)
     is IsNotNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, false)
     is IsTrue -> renderIsTrue(objectDef, methodDef, scope, expressionDef)
@@ -615,8 +616,9 @@ private fun KotlinWriteContext.renderSwitchExpression(
 ): CodeBlock {
     val renderResult = { result: ExpressionDef ->
         val converted = KotlinConversions.coerce(result, expressionDef.type)
-        typedResult(objectDef, methodDef, converted,
-            renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = takesNullable), expressionDef.type, takesNullable)
+        val rendered = if (converted is SwitchYieldCase) renderSwitchYieldCase(objectDef, methodDef, scope, converted, true)
+            else renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = takesNullable)
+        typedResult(objectDef, methodDef, converted, rendered, expressionDef.type, takesNullable)
     }
     val builder: CodeBlock.Builder = CodeBlock.builder()
     builder.add("when (")
@@ -643,12 +645,17 @@ private fun KotlinWriteContext.renderSwitchExpression(
     return builder.build()
 }
 
-/** A case of a switch expression that yields from statements: a block, or a lambda whose returns are its value. */
+/**
+ * A case of a switch expression that yields from statements: a block, or a lambda whose returns are its value.
+ *
+ * @param asCase Whether it is written as the case itself. A block is no value elsewhere, as where the case is converted
+ */
 private fun KotlinWriteContext.renderSwitchYieldCase(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     scope: KotlinRenderScope,
-    expressionDef: SwitchYieldCase
+    expressionDef: SwitchYieldCase,
+    asCase: Boolean
 ): CodeBlock {
     val builder: CodeBlock.Builder = CodeBlock.builder()
     val statement = expressionDef.statement
@@ -659,7 +666,7 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     val caseScope = scope.nested(null)
     caseScope.returnType = expressionDef.type
     if (last is Return && rest.none { containsOwnReturn(it) }) {
-        builder.add("{\n")
+        builder.add(if (asCase) "{\n" else "run {\n")
         builder.indent()
         for (statementDef in rest) {
             builder.add(renderStatementCodeBlock(objectDef, methodDef, caseScope, statementDef))

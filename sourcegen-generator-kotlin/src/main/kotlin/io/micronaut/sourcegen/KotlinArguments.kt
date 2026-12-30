@@ -197,7 +197,8 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
         && (valueType is TypeDef.TypeVariable || valueType is ClassTypeDef
         || valueType is TypeDef.Array || valueType is TypeDef.Primitive)
         || !vararg && valueType is TypeDef.Array && parameterType is TypeDef.Array
-        && valueType != parameterType)
+        && valueType != parameterType
+        || !vararg && narrowsSupertypeConstant(parameterType, value))
 
     /** The value passed: cast to the parameter where it needs to be. */
     val passed: ExpressionDef by lazy {
@@ -206,9 +207,9 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
             value
         } else {
             // A compiled method takes `null` where the bytecode passes it on: a cast to a type that is not
-            // nullable would throw
+            // nullable would throw, but of constants, which are no null
             val parameterType = parameterType!!
-            value.cast(if (call.generated || parameterType.isPrimitive || KotlinJavaMappings.isKotlinBuiltIn(call.owner)
+            value.cast(if (call.generated || parameterType.isPrimitive || resultsInValues(value) || KotlinJavaMappings.isKotlinBuiltIn(call.owner)
                 || isKotlinClass(call.owner) && !declaresNullableParameter(call.owner, call.methodName, call.values.size, index)) parameterType
                 else parameterType.makeNullable())
         }
@@ -237,7 +238,8 @@ private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> =
  * already has, which is dropped.
  */
 private fun KotlinWriteContext.narrowedParameterArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || vararg || value is Constant || sourceType == value.type() || parameterType == sourceType) {
+    if (parameterType == null || vararg || value is Constant || isSupertypeConstant(value)
+        || sourceType == value.type() || parameterType == sourceType) {
         return null
     }
     CodeBlock.builder()

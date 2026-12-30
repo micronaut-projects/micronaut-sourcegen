@@ -164,6 +164,30 @@ class ConstantWriteTest {
         }
     }
 
+    /** A conditional of constants typed as a supertype is cast to the narrower class it is written to. */
+    @Test
+    fun conditionalOfASupertypeIsWrittenToANarrowerClass() {
+        val integer = TypeDef.of(Int::class.javaObjectType)
+        val value = conditional(TypeDef.of(Number::class.java), 5, 7)
+        val field = FieldDef.builder("field", integer).addModifiers(Modifier.PRIVATE).build()
+        val same = MethodDef.builder("same").addModifiers(Modifier.PUBLIC).addParameter("p0", integer).returns(integer)
+            .build { _, parameters -> parameters[0].returning() }
+        val written = { className: String, body: (VariableDef.This) -> StatementDef ->
+            outcomeOf {
+                invokeRun(ClassDef.builder("test.$className").addModifiers(Modifier.PUBLIC).addField(field).addMethod(same)
+                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                        .build { self, _ -> body(self) }).build())
+            }
+        }
+        assertEquals(5, written("NarrowerLocal") { VariableDef.Local("local", integer).let { local ->
+            StatementDef.multi(local.defineAndAssign(value), local.assign(value), local.returning()) } })
+        assertEquals(5, written("NarrowerField") { self ->
+            StatementDef.multi(self.field(field).put(value), self.field(field).returning()) })
+        assertEquals(5, written("NarrowerParameter") { self -> self.invoke(same, value).returning() })
+        assertEquals(0, written("NarrowerCompiledParameter") {
+            ExpressionDef.Constant(integer, 5).invoke("compareTo", listOf(integer), TypeDef.Primitive.INT, listOf(value)).returning() })
+    }
+
     /** An argument is not cast to a nullable type, which a Java method that declares its parameter not null does not take. */
     @Test
     fun castOfAnArgumentIsNotNullable() {
@@ -506,6 +530,20 @@ class ConstantWriteTest {
                 "ClassOfNestedInts", TypeDef.OBJECT,
                 ExpressionDef.trueValue().isTrue.doIfElse(conditional(TypeDef.OBJECT, 5, 6), ExpressionDef.Constant(TypeDef.OBJECT, 6L))
                     .invokeGetClass(), Int::class.javaObjectType),
+            ConstantCase("a number a case yields is converted to the int of the switch",
+                "YieldedNumber", TypeDef.Primitive.INT,
+                ExpressionDef.constant(1).asExpressionSwitch(TypeDef.Primitive.INT,
+                    mapOf(ExpressionDef.constant(1) to ExpressionDef.SwitchYieldCase(TypeDef.of(Number::class.java),
+                        ExpressionDef.Constant(TypeDef.of(Number::class.java), 5L).returning())), ExpressionDef.constant(6)), 5),
+            ConstantCase("a conditional of ints typed as Numbers is an element of an array of Integers",
+                "ConditionalElement", TypeDef.OBJECT,
+                TypeDef.of(Int::class.javaObjectType).array().instantiate(conditional(TypeDef.of(Number::class.java), 5, 7)).arrayElement(0), 5),
+            ConstantCase("a conditional of booleans typed as Comparables is unboxed to the boolean it is returned as",
+                "ConditionalBoolean", TypeDef.Primitive.BOOLEAN, conditional(TypeDef.of(Comparable::class.java), true, false), true),
+            ConstantCase("an int typed as a Number and cast to it is converted to the long it is passed as",
+                "CastToItsTypeAsLong", TypeDef.STRING,
+                ClassTypeDef.of(Long::class.javaObjectType).invokeStatic("toHexString", listOf(TypeDef.Primitive.LONG), TypeDef.STRING,
+                    ExpressionDef.Constant(TypeDef.of(Number::class.java), 5).cast(TypeDef.of(Number::class.java))), "5"),
             ConstantCase("a conditional of a string typed as an Object and a null is passed as an Object",
                 "NullableOverload", TypeDef.STRING,
                 pick(ExpressionDef.trueValue().isTrue.doIfElse(ExpressionDef.Constant(TypeDef.OBJECT, "abc"), ExpressionDef.nullValue())), "Object"),
