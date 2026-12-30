@@ -71,9 +71,6 @@ internal class KotlinConstantGetters {
     /** The properties the JVM knows a getter of, or knew one of before they were constants. */
     private val properties = ArrayList<PropertySpec>()
 
-    /** The values of the fields that are initialized with a constant, by the name of the property. */
-    private val values = HashMap<String, Any?>()
-
     /** The functions without parameters, by the name the JVM knows them by: `null` where that is not known. */
     private val functions = HashMap<String?, MutableList<FunSpec>>()
 
@@ -86,7 +83,6 @@ internal class KotlinConstantGetters {
         if (KModifier.PRIVATE !in property.modifiers && field.annotations.none { it.type.name == JvmField::class.java.name }
             && !property.annotations.has(JvmField::class)) {
             properties.add(property)
-            values[property.name] = (field.initializer.orElse(null) as? Constant)?.value
         }
     }
 
@@ -129,31 +125,14 @@ internal class KotlinConstantGetters {
             .addAnnotation(AnnotationSpec.builder(JvmName::class).addMember("%S", jvmName).build())
             .addModifiers(constant.modifiers - KModifier.CONST)
             .returns(constant.type)
-            .addStatement("return %L", valueOf(constant))
+            // Its value, and not the constant: Kotlin rejects any use of one that is `@Deprecated` with the level ERROR or HIDDEN,
+            // or that asks for an opt-in
+            .addStatement("return %L", constant.initializer!!)
         if (synthetic) {
             getter.addAnnotation(JvmSynthetic::class)
         }
         return getter.build()
     }
-
-    /**
-     * The value of a constant, and not the constant: Kotlin rejects any use of one that is `@Deprecated` with the level
-     * ERROR or HIDDEN, or that asks for an opt-in. In a function KotlinPoet writes a string of several lines as a raw one,
-     * where Kotlin reads a carriage return as a line break: one with both is written on one line, with escapes.
-     */
-    private fun valueOf(constant: PropertySpec): CodeBlock {
-        val value = values[constant.name]
-        return if (value is String && '\n' in value && '\r' in value) CodeBlock.of("%L", escaped(value)) else constant.initializer!!
-    }
-
-    private fun escaped(value: String): String = value.map {
-        when (it) {
-            '"', '$' -> "\\$it"
-            // KotlinPoet writes these two as a space and as a place to wrap the line
-            '\u00b7', '\u2662' -> String.format("\\u%04x", it.code)
-            else -> characterLiteralWithoutSingleQuotes(it)
-        }
-    }.joinToString("", "\"", "\"")
 
     private fun PropertySpec.isConstant(): Boolean = KModifier.CONST in modifiers
 

@@ -601,6 +601,8 @@ class ConstantFieldWriteTest {
             ConstantField("a String that ends with line breaks", TypeDef.STRING, ExpressionDef.constant("text\n\n"), "text\n\n"),
             ConstantField("a long String, which is wrapped after the equals sign", TypeDef.STRING,
                 ExpressionDef.constant("some words ".repeat(20) + "\nend"), "some words ".repeat(20) + "\nend"),
+            ConstantField("a long String that is written with escapes", TypeDef.STRING,
+                ExpressionDef.constant("some words ".repeat(20) + "\r\nend"), "some words ".repeat(20) + "\r\nend"),
             ConstantField("an annotated String",
                 TypeDef.STRING.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull::class.java)).build()),
                 ExpressionDef.constant("text"), "text"),
