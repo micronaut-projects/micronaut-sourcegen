@@ -66,9 +66,9 @@ final class DiffConstants {
     static void supertypes(DiffModels m) {
         List<Object> values = List.of("abc", "a\r\nb $x\n", 'c', '\'', true, 5, Integer.MIN_VALUE, 5L, -5L, Long.MIN_VALUE,
             1.5f, Float.NaN, 2.0, -0.0, Double.NEGATIVE_INFINITY, (byte) -5, (short) 5,
-            String.class, int.class, int[][].class, Map.Entry.class, TypeDef.of(String.class),
+            String.class, Integer.class, int.class, void.class, int[][].class, Map.Entry.class, TypeDef.of(Integer.class), TypeDef.VOID,
             Thread.State.NEW, new byte[]{1, -2}, new long[][]{{1L}, {-2L}}, new String[][]{{"a"}, {"$b", "c"}},
-            new Object[]{"a", 'c', 1L, (byte) 3, String.class, Thread.State.NEW, new int[]{4}}, new String[]{"a", "b"});
+            new Object[]{"a", 'c', 1L, (byte) 3, String.class, Thread.State.NEW, new int[]{4}, null}, new String[]{"a", null});
         Ty variable = new Ty("T", TypeDef.variable("T"), Object.class, List.of());
         for (Ty t : List.of(OBJECT, NUMBER, CHAR_SEQ, COMPARABLE, OBJECT_ARRAY, variable)) {
             for (Object value : values) {
@@ -93,12 +93,8 @@ final class DiffConstants {
         for (Object other : List.of("abc", 5, 5L, Float.NaN, 0.0)) {
             ExpressionDef.Constant o = new ExpressionDef.Constant(TypeDef.OBJECT, other);
             String with = other.getClass().getSimpleName();
-            boolean floating = other instanceof Float || other instanceof Double;
-            if (!floating || value.getClass() != other.getClass()) {
-                // Kotlin compares two literals of a floating point type as numbers
-                m.add(id + " equals " + with, BOOLEAN, List.of(), (self, p) -> c.equalsStructurally(o).returning());
-            }
-            if (!floating) {
+            m.add(id + " equals " + with, BOOLEAN, List.of(), (self, p) -> c.equalsStructurally(o).returning());
+            if (!(other instanceof Float || other instanceof Double)) {
                 m.add(id + " same as " + with, BOOLEAN, List.of(), (self, p) -> c.equalsReferentially(o).returning());
             }
         }

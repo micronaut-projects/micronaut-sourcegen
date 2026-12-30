@@ -114,7 +114,12 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
     if (literal != null) {
         // A class literal names the class, without type arguments
         val literalType = TypeHierarchy.unwrap(literal).let { (it as? ClassTypeDef.Parameterized)?.rawType ?: it }
-        return CodeBlock.of("%T::class.java",
+        if (literalType == TypeDef.VOID) {
+            // Kotlin has no literal for void: the class of its Unit is another
+            return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
+        }
+        // The class of an Int is the one of the primitive, unless asked for the one of the box
+        return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
             if (literalType is ClassTypeDef && literalType !is ClassTypeDef.Parameterized && TypeHierarchy.enclosingOf(literalType) == null) asClassName(literalType)
             else asType(literal, null))
     }
@@ -139,7 +144,8 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
 
 /**
  * An array of constants. It is one of the class of the value, as the bytecode creates it, cast to the type it is declared
- * as where that is another: arrays are invariant in Kotlin, a `String[]` typed as an `Object[]` is no `Array<Any>`.
+ * as where that is another: arrays are invariant in Kotlin, a `String[]` typed as an `Object[]` is no `Array<Any>`, nor is
+ * the `Array<String?>` of one that holds a `null` an `Array<String>`.
  */
 private fun KotlinWriteContext.renderArrayConstant(
     type: TypeDef.Array,
@@ -165,14 +171,13 @@ private fun KotlinWriteContext.renderArrayConstant(
             builder.add(", ")
         }
     }
-    val result = CodeBlock.builder()
     if (componentType is TypeDef.Primitive) {
-        result.add("%L(", arrayOfFunction(componentType))
-    } else {
-        result.add("arrayOf<%T>(", asType(componentType, null))
+        return CodeBlock.of("%L(%L)", arrayOfFunction(componentType), builder.build())
     }
-    val array = result.add(builder.build()).add(")").build()
-    return if (ofSubtype) CodeBlock.of(CAST_FORMAT, array, asType(type, null)) else array
+    val holdsNull = (0 until length).any { Array.get(value, it) == null }
+    val elementType = asType(if (holdsNull) componentType.makeNullable() else componentType, null)
+    val array = CodeBlock.of("arrayOf<%T>(%L)", elementType, builder.build())
+    return if (ofSubtype || holdsNull) CodeBlock.of(CAST_FORMAT, array, asType(type, null)) else array
 }
 
 private fun renderPrimitiveConstant(name: String, value: Any): CodeBlock {

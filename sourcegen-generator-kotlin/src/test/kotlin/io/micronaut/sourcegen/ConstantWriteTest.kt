@@ -97,6 +97,21 @@ class ConstantWriteTest {
         assertEquals(2L, result)
     }
 
+    /** Two boxes are compared as `Objects.equals` does, and two primitives as numbers. */
+    @Test
+    fun floatingPointNumbersAreEqualAsTheirType() {
+        val box = TypeDef.of(Double::class.javaObjectType)
+        val equal = { type: TypeDef, first: Double?, second: Double? ->
+            runMethod("test.Equal", TypeDef.Primitive.BOOLEAN, listOf(type, type), first, second) { _, parameters ->
+                parameters[0].equalsStructurally(parameters[1]).returning()
+            }
+        }
+        assertEquals(listOf(true, false, true, false),
+            listOf(equal(box, Double.NaN, Double.NaN), equal(box, 0.0, -0.0), equal(box, 1.5, 1.5), equal(box, 1.5, 2.5)))
+        val primitive = TypeDef.Primitive.DOUBLE
+        assertEquals(listOf(false, true), listOf(equal(primitive, Double.NaN, Double.NaN), equal(primitive, 0.0, -0.0)))
+    }
+
     /** Only a `Character` is unboxed to a `char`, and only a number to an `int`: another constant fails the cast. */
     @Test
     fun constantOfASupertypeIsUnboxedAsItsType() {
@@ -276,6 +291,9 @@ class ConstantWriteTest {
             SupertypeCase("Class", TypeDef.OBJECT, List::class.java),
             SupertypeCase("ClassAsClass", TypeDef.CLASS, String::class.java),
             SupertypeCase("ClassOfAPrimitive", TypeDef.OBJECT, Int::class.javaPrimitiveType!!),
+            SupertypeCase("ClassOfABox", TypeDef.OBJECT, Int::class.javaObjectType),
+            SupertypeCase("ClassOfVoid", TypeDef.OBJECT, Void.TYPE),
+            SupertypeCase("ClassOfVoidAsClass", TypeDef.CLASS, Void.TYPE),
             SupertypeCase("ClassOfAnArray", TypeDef.OBJECT, Array<IntArray>::class.java),
             SupertypeCase("ClassOfANestedClass", TypeDef.OBJECT, Map.Entry::class.java),
             SupertypeCase("Enum", TypeDef.OBJECT, Thread.State.NEW),
@@ -288,7 +306,11 @@ class ConstantWriteTest {
             SupertypeCase("ArrayOfObjects", TypeDef.OBJECT, arrayOf("a", 'c', 1L, 2f, 3.toByte(), String::class.java, Thread.State.NEW)),
             SupertypeCase("ArrayAsObjects", TypeDef.OBJECT.array(), arrayOf<Any>("a", 'c', 1L)),
             SupertypeCase("StringArrayAsObjects", TypeDef.OBJECT.array(), arrayOf("a")),
-            SupertypeCase("ArrayOfPrimitiveArraysAsObjects", TypeDef.OBJECT.array(), arrayOf(longArrayOf(1)))
+            SupertypeCase("ArrayOfPrimitiveArraysAsObjects", TypeDef.OBJECT.array(), arrayOf(longArrayOf(1))),
+            SupertypeCase("ArrayOfNull", TypeDef.OBJECT, arrayOf<String?>(null)),
+            SupertypeCase("StringArrayWithNullAsObjects", TypeDef.OBJECT.array(), arrayOf("a", null)),
+            SupertypeCase("ArrayWithNullRow", TypeDef.OBJECT, arrayOf(null, intArrayOf(1))),
+            SupertypeCase("ArrayOfItsOwnTypeWithNull", TypeDef.STRING.array(2), arrayOf(null, arrayOf("a", null)))
         )
 
         @JvmStatic
@@ -312,6 +334,13 @@ class ConstantWriteTest {
             ConstantCase("an int and a long typed as Objects are no equal values, which Kotlin does not compare",
                 "UnrelatedEquality", TypeDef.Primitive.BOOLEAN,
                 ExpressionDef.Constant(TypeDef.OBJECT, 5).equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, 5L)), false),
+            ConstantCase("two NaN typed as Objects are equal boxes, not unequal numbers",
+                "NaNEquality", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.Constant(TypeDef.OBJECT, Float.NaN).equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, Float.NaN)), true),
+            ConstantCase("the zeros typed as Numbers are different boxes, not equal numbers",
+                "ZeroInequality", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.Constant(TypeDef.of(Number::class.java), -0.0)
+                    .notEqualsStructurally(ExpressionDef.Constant(TypeDef.of(Number::class.java), 0.0)), true),
             ConstantCase("an int and a string typed as Objects are not the same, which Kotlin does not compare",
                 "UnrelatedIdentity", TypeDef.Primitive.BOOLEAN,
                 ExpressionDef.Constant(TypeDef.OBJECT, 5).equalsReferentially(ExpressionDef.Constant(TypeDef.OBJECT, "a")), false),

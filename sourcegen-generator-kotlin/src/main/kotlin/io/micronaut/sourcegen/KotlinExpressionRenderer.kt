@@ -1198,9 +1198,12 @@ private fun KotlinWriteContext.renderStructuralEquality(
             .build()
     }
     val (left, right) = comparedAsPrimitives(instance, other)
+    val leftType = referencedType(left)
+    val rightType = referencedType(right)
     if (!isNullLiteral(left) && !isNullLiteral(right) && !left.type().isPrimitive && !right.type().isPrimitive
-        && unrelatedTypes(referencedType(left), referencedType(right))) {
-        // `Objects.equals` of references of unrelated types, which Kotlin's `==` does not take: compared as `Any?`
+        && (unrelatedTypes(leftType, rightType) || isFloatingPointBox(leftType) && isFloatingPointBox(rightType))) {
+        // `Objects.equals` of references of unrelated types, which Kotlin's `==` does not take, or of two boxes it
+        // compares as numbers, where a NaN equals no other: compared as `Any?`
         return CodeBlock.builder()
             .add(renderIdentityOperand(objectDef, methodDef, scope, left, true))
             .add(if (negated) " != " else " == ")
