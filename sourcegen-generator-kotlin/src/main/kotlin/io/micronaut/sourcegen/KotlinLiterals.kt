@@ -79,11 +79,15 @@ internal fun resultsInSupertypeConstant(value: ExpressionDef): Boolean = anyResu
  */
 internal fun narrowsSupertypeConstant(target: TypeDef, value: ExpressionDef): Boolean {
     val targetType = TypeHierarchy.unwrap(target)
-    if (targetType !is ClassTypeDef && targetType !is TypeDef.Array || !resultsInSupertypeConstant(value)) {
+    if (targetType is TypeDef.Primitive || !resultsInSupertypeConstant(value)) {
         return false
     }
     val constant = unwrapCasts(value) as? Constant
     val valueType = TypeHierarchy.unwrap(if (constant == null) value.type() else literalTypeOf(constant))
+    if (constant == null && (targetType is TypeDef.TypeVariable || valueType is TypeDef.TypeVariable)) {
+        // A type variable takes no other type, and a value of one can be null in Kotlin, whatever its bound
+        return targetType != valueType
+    }
     // Kotlin's arrays are invariant, where a `String[][]` is an `Object[]`
     return targetType is TypeDef.Array && valueType != targetType || requiresImplicitReturnCast(target, valueType)
 }

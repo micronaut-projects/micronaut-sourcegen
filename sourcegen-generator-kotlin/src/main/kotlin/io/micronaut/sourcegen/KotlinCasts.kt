@@ -115,6 +115,12 @@ internal fun javaClassOf(type: TypeDef): Class<*>? = when (val unwrapped = TypeH
     else -> loadedClass(unwrapped)
 }
 
+/** The type a value has beneath its annotations: the first bound of a type variable, which the JVM knows it as. */
+internal fun boundOf(type: TypeDef): TypeDef {
+    val unwrapped = TypeHierarchy.unwrap(type)
+    return if (unwrapped is TypeDef.TypeVariable) unwrapped.bounds.firstOrNull()?.let { boundOf(it) } ?: TypeDef.OBJECT else unwrapped
+}
+
 internal fun primitiveClassOf(type: TypeDef.Primitive): Class<*>? =
     (loadedClass(type.wrapperType())?.getField("TYPE")?.get(null) as? Class<*>)
 

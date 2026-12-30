@@ -200,6 +200,33 @@ class ConstantWriteTest {
             ExpressionDef.Constant(integer, 5).invoke("compareTo", listOf(integer), TypeDef.Primitive.INT, listOf(value)).returning() })
     }
 
+    /** A constant typed as a type variable the source declares is written as one, and unboxed and cast from it. */
+    @Test
+    fun constantOfADeclaredTypeVariable() {
+        val variable = TypeDef.variable("T")
+        val five = ExpressionDef.Constant(variable, 5)
+        val conditional = conditional(variable, 5, 7)
+        val written = { className: String, type: TypeDef, body: (VariableDef.This) -> StatementDef ->
+            outcomeOf {
+                invokeRun(ClassDef.builder("test.$className").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                    .addField(FieldDef.builder("field", variable).addModifiers(Modifier.PRIVATE).build())
+                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type).build { self, _ -> body(self) }).build())
+            }
+        }
+        assertEquals(5, written("ReturnedVariable", variable) { five.returning() })
+        assertEquals(5, written("ConditionalVariable", variable) { conditional.returning() })
+        assertEquals(5, written("UnboxedVariable", TypeDef.Primitive.INT) { conditional.returning() })
+        assertEquals(5, written("VariableAsAnObject", TypeDef.OBJECT) { conditional.returning() })
+        assertEquals(Int::class.javaObjectType, written("ClassOfAVariable", TypeDef.OBJECT) { conditional.invokeGetClass().returning() })
+        assertEquals(5, written("AssignedVariable", variable) { self ->
+            self.field("field", variable).let { field -> StatementDef.multi(field.put(five), field.returning()) } })
+        assertEquals(5, written("ObjectAsAVariable", TypeDef.OBJECT) { VariableDef.Local("local", variable).let { local ->
+            StatementDef.multi(local.defineAndAssign(conditional(TypeDef.OBJECT, 5, 7)), local.cast(TypeDef.OBJECT).returning()) } })
+        assertEquals(5, written("YieldedVariable", variable) {
+            ExpressionDef.constant(1).asExpressionSwitch(variable, mapOf(ExpressionDef.constant(1) to ExpressionDef.SwitchYieldCase(variable,
+                StatementDef.multi(ExpressionDef.trueValue().isTrue.doIf(five.returning()), ExpressionDef.Constant(variable, 6).returning()))), five).returning() })
+    }
+
     /** A character a switch selects is unboxed as one and converted, and a null it selects fails. */
     @Test
     fun switchOfABoxAndANullIsUnboxed() {
@@ -579,6 +606,8 @@ class ConstantWriteTest {
                 "NumberOrNull", TypeDef.Primitive.INT,
                 ExpressionDef.constant(1).asExpressionSwitch(TypeDef.of(Number::class.java),
                     mapOf(ExpressionDef.constant(1) to ExpressionDef.Constant(TypeDef.of(Number::class.java), 5)), ExpressionDef.nullValue()), 5),
+            ConstantCase("the class of a long typed as an Object and cast to it is that of the box",
+                "ClassOfACast", TypeDef.OBJECT, ExpressionDef.Constant(TypeDef.OBJECT, 5L).cast(TypeDef.OBJECT).invokeGetClass(), Long::class.javaObjectType),
             ConstantCase("a conditional of booleans typed as Comparables is unboxed to the boolean it is returned as",
                 "ConditionalBoolean", TypeDef.Primitive.BOOLEAN, conditional(TypeDef.of(Comparable::class.java), true, false), true),
             ConstantCase("an int typed as a Number and cast to it is converted to the long it is passed as",

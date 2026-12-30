@@ -46,6 +46,7 @@ internal fun KotlinWriteContext.renderAssigned(
 ): CodeBlock {
     val converted = KotlinConversions.coerce(value, target)
         .let { if (narrowsSupertypeConstant(target, it)) it.cast(target) else it }
+    renderVariableConstant(objectDef, methodDef, scope, converted, target)?.let { return it }
     if (converted is Constant && converted.value is Number && isByteOrShort(converted.type) && isByteOrShort(target)) {
         return CodeBlock.of("%L", converted.value)
     }
@@ -56,6 +57,24 @@ internal fun KotlinWriteContext.renderAssigned(
         }
     }
     return renderExpressionCode(objectDef, methodDef, scope, converted, target, acceptsNull)
+}
+
+/**
+ * A constant typed as a type variable and written to one, which does not take its literal: `5 as T`. A variable that is
+ * not declared is written as its bound, which does.
+ */
+internal fun KotlinWriteContext.renderVariableConstant(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    value: ExpressionDef,
+    target: TypeDef
+): CodeBlock? {
+    if (TypeHierarchy.unwrap(target) !is TypeDef.TypeVariable || !isSupertypeConstant(value)) {
+        return null
+    }
+    val variable = asType(target, objectDef, methodDef) as? TypeVariableName ?: return null
+    return CodeBlock.of("%L as %T", renderExpressionCode(objectDef, methodDef, scope, value), variable)
 }
 
 private fun KotlinWriteContext.renderNewInstance(
@@ -943,9 +962,11 @@ private fun KotlinWriteContext.renderInvokeGetClassMethod(
         instanceExp = addParentheses(instanceExp)
     }
     val instance = expressionDef.instance
-    val type = TypeHierarchy.unwrap(if (instance is Constant) literalTypeOf(instance) else instance.type())
-    if (type is TypeDef.Primitive || KotlinConversions.unboxed(type) != null) {
-        // The class of Kotlin's Int is the primitive's, the model's value is the box
+    val constant = unwrapCasts(instance) as? Constant
+    // A cast to the type the constant has is not written
+    val type = TypeHierarchy.unwrap(if (constant != null && (instance is Constant || isSupertypeConstant(instance))) literalTypeOf(constant) else instance.type())
+    if (type is TypeDef.Primitive || KotlinConversions.unboxed(type) != null || type is TypeDef.TypeVariable && resultsInSupertypeConstant(instance)) {
+        // The class of Kotlin's Int is the primitive's, the model's value is the box. A type variable can be null
         return CodeBlock.of("(%L as %T).javaClass", instanceExp, ANY)
     }
     return instanceExp.toBuilder().add(".javaClass").build()

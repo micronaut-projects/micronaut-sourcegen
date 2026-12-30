@@ -123,7 +123,7 @@ internal object KotlinConversions {
             return if (value.value is Number && target != CHAR) convertedConstant(value, target) ?: value else value
         }
         val box = javaClassOf(target)
-        return if (box != null && javaClassOf(valueType)?.isAssignableFrom(box) == true) value.cast(target) else value
+        return if (box != null && javaClassOf(boundOf(valueType))?.isAssignableFrom(box) == true) value.cast(target) else value
     }
 
     /**

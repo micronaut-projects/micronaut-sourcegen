@@ -198,7 +198,7 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
         || valueType is TypeDef.Array || valueType is TypeDef.Primitive)
         || !vararg && valueType is TypeDef.Array && parameterType is TypeDef.Array
         && valueType != parameterType
-        || !vararg && narrowsSupertypeConstant(parameterType, value))
+        || !vararg && parameterKind !is TypeDef.TypeVariable && narrowsSupertypeConstant(parameterType, value))
 
     /** The value passed: cast to the parameter where it needs to be. */
     val passed: ExpressionDef by lazy {
@@ -389,6 +389,9 @@ private fun KotlinWriteContext.convertedPrimitiveArgument(argument: Argument, co
 /** A primitive is converted to the parameter, which Kotlin does not widen it to. */
 private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock = with(argument) {
     val converted = if (parameterType != null && !vararg) KotlinConversions.coerce(passed, parameterType) else passed
+    if (fixedVariable && !vararg) {
+        renderVariableConstant(objectDef, methodDef, scope, converted, parameterType!!)?.let { return it }
+    }
     if (converted is Constant && converted.value is Number && isByteOrShort(converted.type) && parameterType != null
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
