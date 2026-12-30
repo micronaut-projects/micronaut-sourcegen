@@ -124,15 +124,36 @@ class ConstantWriteTest {
         assertEquals(listOf(true, false, false), results)
     }
 
-    /** The cast of the value that is compared is still checked. */
+    /** The cast of the value that is compared is still checked, also of one whose class is not known. */
     @Test
     fun castOfAComparedValueIsChecked() {
-        assertEquals(ClassCastException::class.java, outcomeOf {
-            runMethod("test.ComparedString", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT), "a") { _, parameters ->
-                parameters[0].cast(TypeDef.of(Double::class.javaObjectType))
-                    .equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, Double.NaN)).returning()
+        val box = TypeDef.of(Double::class.javaObjectType)
+        for (type in listOf(TypeDef.OBJECT, TypeDef.variable("T"))) {
+            for (nan in listOf(ExpressionDef.Constant(TypeDef.OBJECT, Double.NaN), ExpressionDef.Constant(box, Double.NaN))) {
+                assertEquals(ClassCastException::class.java, outcomeOf {
+                    runMethod("test.ComparedString", TypeDef.Primitive.BOOLEAN, listOf(type), "a") { _, parameters ->
+                        parameters[0].cast(box).equalsStructurally(nan).returning()
+                    }
+                }, "$type and $nan")
             }
-        })
+        }
+    }
+
+    /** The literal of a constant typed as an `Object` is not of the type Kotlin knows the other value as. */
+    @Test
+    fun constantOfASupertypeIsComparedAsItsOwnClass() {
+        val five = ExpressionDef.Constant(TypeDef.OBJECT, 5)
+        val long = ClassTypeDef.of(Long::class.javaObjectType)
+        val equal = { className: String, argument: Any, comparison: (ExpressionDef) -> ExpressionDef ->
+            runMethod("test.$className", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT), argument) { _, parameters ->
+                comparison(parameters[0]).returning()
+            }
+        }
+        // Kotlin makes a Long of a 5 compared with one
+        assertEquals(false, equal("CheckedLong", 5L) { it.instanceOf(long).and(it.equalsStructurally(five).isTrue) })
+        // And compares no String with an Int
+        assertEquals(false, equal("CastString", "a") { it.cast(TypeDef.STRING).equalsStructurally(five) })
+        assertEquals(true, equal("SameInteger", 5) { it.equalsStructurally(five) })
     }
 
     /** Only a `Character` is unboxed to a `char`, and only a number to an `int`: another constant fails the cast. */

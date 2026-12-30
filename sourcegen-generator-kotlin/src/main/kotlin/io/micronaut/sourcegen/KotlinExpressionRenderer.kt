@@ -1198,25 +1198,33 @@ private fun KotlinWriteContext.renderStructuralEquality(
             .build()
     }
     val (left, right) = comparedAsPrimitives(instance, other)
-    // Kotlin compares two values it knows as floating point boxes as numbers, where a NaN equals no other. It knows them
-    // by their type, by their cast, or by a check or a cast of the same variable before: one of them is enough to tell
-    val floatingPoint = listOf(left, right).any {
-        isFloatingPointBox(referencedType(it)) || isFloatingPointBox(sourceTypeOf(it, methodDef, objectDef))
-    }
-    if (!isNullLiteral(left) && !isNullLiteral(right) && !left.type().isPrimitive && !right.type().isPrimitive
-        && (floatingPoint || unrelatedTypes(referencedType(left), referencedType(right)))) {
-        // `Objects.equals` of such a box, or of references of unrelated types, which Kotlin's `==` does not take:
-        // compared as `Any?`
+    val references = !isNullLiteral(left) && !isNullLiteral(right) && !left.type().isPrimitive && !right.type().isPrimitive
+    val constant = if (references) listOf(right, left).firstOrNull { isSupertypeConstant(it) } else null
+    if (references && constant == null && unrelatedTypes(referencedType(left), referencedType(right))) {
+        // `Objects.equals` of references of unrelated types, which Kotlin's `==` does not take: compared as `Any?`
         return CodeBlock.builder()
             .add(renderIdentityOperand(objectDef, methodDef, scope, left, true))
             .add(if (negated) " != " else " == ")
             .add(renderIdentityOperand(objectDef, methodDef, scope, right, true))
             .build()
     }
+    // One operand written as an `Any?` is enough for Kotlin to call `equals`. A constant typed as a supertype needs it, as
+    // the other operand tells the type of its literal: the 5 of `p0 is Long && p0 == 5` is a Long. So does a box of a
+    // floating point number, which Kotlin compares as a number with another, where a NaN equals no other: it knows one by
+    // its type or its cast, and the other maybe by a check of the variable before
+    val asAny = constant ?: left.takeIf {
+        references && listOf(left, right).any {
+            isFloatingPointBox(referencedType(it)) || isFloatingPointBox(sourceTypeOf(it, methodDef, objectDef))
+        }
+    }
+    val renderOperand = { operand: ExpressionDef ->
+        if (operand === asAny) renderWrittenAsAny(objectDef, methodDef, scope, operand)
+        else renderExpressionWithParentheses(objectDef, methodDef, scope, operand, acceptsNull = true)
+    }
     return CodeBlock.builder()
-        .add(renderExpressionWithParentheses(objectDef, methodDef, scope, left, acceptsNull = true))
+        .add(renderOperand(left))
         .add(if (negated) " != " else " == ")
-        .add(renderExpressionWithParentheses(objectDef, methodDef, scope, right, acceptsNull = true))
+        .add(renderOperand(right))
         .build()
 }
 
@@ -1326,8 +1334,18 @@ private fun KotlinWriteContext.renderAsAny(
     } else {
         operand
     }
-    var rendered = renderExpressionCode(objectDef, methodDef, scope, boxed, acceptsNull = true)
-    if (requiresCastOperandParentheses(unwrapCasts(boxed)) || boxed is Cast) {
+    return renderWrittenAsAny(objectDef, methodDef, scope, boxed)
+}
+
+/** An operand as it is written, with its casts, as an `Any?`. */
+private fun KotlinWriteContext.renderWrittenAsAny(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    operand: ExpressionDef
+): CodeBlock {
+    var rendered = renderExpressionCode(objectDef, methodDef, scope, operand, acceptsNull = true)
+    if (requiresCastOperandParentheses(unwrapCasts(operand)) || operand is Cast) {
         rendered = addParentheses(rendered)
     }
     return CodeBlock.of(CAST_FORMAT, rendered, ANY.copy(nullable = true))
