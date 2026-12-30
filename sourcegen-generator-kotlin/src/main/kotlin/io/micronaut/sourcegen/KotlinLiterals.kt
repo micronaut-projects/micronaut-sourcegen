@@ -84,7 +84,8 @@ internal fun narrowsSupertypeConstant(target: TypeDef, value: ExpressionDef): Bo
     }
     val constant = unwrapCasts(value) as? Constant
     val valueType = TypeHierarchy.unwrap(if (constant == null) value.type() else literalTypeOf(constant))
-    return targetType is TypeDef.Array && valueType !is TypeDef.Array || requiresImplicitReturnCast(target, valueType)
+    // Kotlin's arrays are invariant, where a `String[][]` is an `Object[]`
+    return targetType is TypeDef.Array && valueType != targetType || requiresImplicitReturnCast(target, valueType)
 }
 
 /** Whether a value is a constant that is not null, or a conditional or a switch all of whose results are, also of a nested one. */

@@ -388,7 +388,7 @@ private fun KotlinWriteContext.renderCast(
     val boxConversion = boxedNumericConversion(expressionDef.type, exp)
     if (boxConversion != null) {
         // A number or a char converted to the box of another is unboxed, converted and boxed: `p0.toFloat()`
-        return appendConversion(renderExpressionCode(objectDef, methodDef, scope, exp, boxConversion.first), exp, boxConversion.second)
+        return appendConversion(objectDef, methodDef, renderExpressionCode(objectDef, methodDef, scope, exp, boxConversion.first), exp, boxConversion.second)
     }
     if (expressionDef.type == exp.type() || isRef) {
         return renderExpressionCode(objectDef, methodDef, scope, exp, acceptsNull = acceptsNull, takesNullable = takesNullable)
@@ -401,14 +401,9 @@ private fun KotlinWriteContext.renderCast(
     // A number is unboxed as any other, a char only from a Character, whatever the constant typed as a supertype holds
     val numeric = exp is Constant && exp.value is Number && TypeHierarchy.unwrap(castType) != TypeDef.Primitive.CHAR
     val conversion = primitiveConversion(castType, if (numeric) literalTypeOf(exp) else exp.type())
-    if (conversion != null && exp !is Constant && !exp.type().isPrimitive && anyResult(exp, ::isNullLiteral)) {
-        // Kotlin calls no conversion on a conditional or a switch that can be null, which the cast fails for
-        return CodeBlock.of("(%L as %T)%L", if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(rendered) else rendered,
-            asType(exp.type(), objectDef, methodDef).copy(nullable = false), conversion)
-    }
     if (conversion != null) {
         // Kotlin has no primitive casts, a numeric conversion is a member function
-        return appendConversion(rendered, exp, conversion)
+        return appendConversion(objectDef, methodDef, rendered, exp, conversion)
     }
     if (isNullLiteral(exp) && (TypeHierarchy.unwrap(castType) is ClassTypeDef || TypeHierarchy.unwrap(castType) is TypeDef.Array)) {
         // `null as String` always throws: the cast only names the type, as for an overload
@@ -433,8 +428,19 @@ private fun KotlinWriteContext.renderCast(
 }
 
 /** The numeric conversion of an operand, a member function: `p0.toFloat()`. */
-private fun appendConversion(rendered: CodeBlock, exp: ExpressionDef, conversion: String): CodeBlock {
+internal fun KotlinWriteContext.appendConversion(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    rendered: CodeBlock,
+    exp: ExpressionDef,
+    conversion: String
+): CodeBlock {
     var operand = rendered
+    if (exp !is Constant && !exp.type().isPrimitive && anyResult(exp, ::isNullLiteral)) {
+        // Kotlin calls no conversion on a conditional or a switch that can be null, which the cast fails for
+        return CodeBlock.of("(%L as %T)%L", if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(operand) else operand,
+            asType(exp.type(), objectDef, methodDef).copy(nullable = false), conversion)
+    }
     if (requiresConversionTargetParentheses(unwrapCasts(exp))) {
         operand = addParentheses(operand)
     }

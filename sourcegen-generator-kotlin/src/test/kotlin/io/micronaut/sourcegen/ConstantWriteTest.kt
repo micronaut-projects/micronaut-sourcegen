@@ -188,6 +188,9 @@ class ConstantWriteTest {
         val strings = TypeDef.STRING.array()
         assertEquals("a", written("NarrowerArray") { VariableDef.Local("local", strings).let { local ->
             StatementDef.multi(local.defineAndAssign(conditional(TypeDef.OBJECT, arrayOf("a"), arrayOf("b"))), local.arrayElement(0).returning()) } })
+        assertEquals(Array<Array<String>>::class.java, written("ArrayOfAnotherRank") {
+            VariableDef.Local("local", TypeDef.OBJECT.array()).let { local -> StatementDef.multi(
+                local.defineAndAssign(ExpressionDef.Constant(TypeDef.OBJECT, arrayOf(arrayOf("a")))), local.invokeGetClass().returning()) } })
         assertEquals(1, written("NarrowerLambda") {
             TypeDef.parameterized(Supplier::class.java, strings).getLambda()
                 .implement { _, _ -> conditional(TypeDef.of(Cloneable::class.java), arrayOf("a"), arrayOf("b", "c")).returning() }
@@ -211,6 +214,13 @@ class ConstantWriteTest {
                     .build(), selector)
             }
         }
+        assertEquals("65", outcomeOf {
+            invokeRun(ClassDef.builder("test.SelectedArgument").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).build { _, _ ->
+                    TypeDef.STRING.invokeStatic("valueOf", listOf(TypeDef.Primitive.INT), TypeDef.STRING, ExpressionDef.trueValue().isTrue
+                        .doIfElse(ExpressionDef.Constant(character, 'A'), ExpressionDef.Constant(character, null))).returning() })
+                .build())
+        })
         assertEquals(65, selected("SelectedCharacter", 1))
         assertEquals(NullPointerException::class.java, selected("SelectedNull", 2))
     }

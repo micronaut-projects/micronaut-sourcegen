@@ -383,11 +383,7 @@ private fun pinsOverload(argument: Argument, parameterType: TypeDef): Boolean = 
 
 /** The argument converted to the primitive of the overload: `value.toLong()`. */
 private fun KotlinWriteContext.convertedPrimitiveArgument(argument: Argument, conversion: String): CodeBlock = with(argument) {
-    var operand = renderExpressionCode(objectDef, methodDef, scope, value)
-    if (requiresConversionTargetParentheses(unwrapCasts(value))) {
-        operand = addParentheses(operand)
-    }
-    operand.toBuilder().add(conversion).build()
+    appendConversion(objectDef, methodDef, renderExpressionCode(objectDef, methodDef, scope, value), value, conversion)
 }
 
 /** A primitive is converted to the parameter, which Kotlin does not widen it to. */
