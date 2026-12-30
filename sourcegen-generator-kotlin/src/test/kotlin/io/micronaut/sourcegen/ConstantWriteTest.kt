@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen
 
+import io.micronaut.core.naming.NameUtils
 import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
 import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
 import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
@@ -156,7 +157,29 @@ class ConstantWriteTest {
             assertEquals(expected, comparisonOutcome("ConditionalWithConstant", TypeDef.OBJECT.array(), arrayOf<Any?>(element)) {
                 ExpressionDef.trueValue().isTrue.doIfElse(it.arrayElement(0).cast(box), ExpressionDef.Constant(box, 1.0))
                     .equalsStructurally(nan) })
+            assertEquals(expected, comparisonOutcome("SwitchWithNullResult", TypeDef.OBJECT.array(), arrayOf<Any?>(element)) {
+                ExpressionDef.constant(1).asExpressionSwitch(box,
+                    mapOf(ExpressionDef.constant(1) to it.arrayElement(0).cast(box)), ExpressionDef.Constant(box, 1.0))
+                    .equalsStructurally(nan) })
         }
+    }
+
+    /** An argument is not cast to a nullable type, which a Java method that declares its parameter not null does not take. */
+    @Test
+    fun castOfAnArgumentIsNotNullable() {
+        val capitalized = { value: ExpressionDef ->
+            ClassTypeDef.of(NameUtils::class.java).invokeStatic("capitalize", listOf(TypeDef.STRING), TypeDef.STRING, value)
+                .equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, "Abc"))
+        }
+        assertEquals(true, comparisonOutcome("ElementAsArgument", TypeDef.OBJECT.array(), arrayOf<Any?>("abc")) {
+            capitalized(it.arrayElement(0).cast(TypeDef.STRING)) })
+        assertEquals(true, comparisonOutcome("VariableAsArgument", TypeDef.variable("T"), "abc") {
+            capitalized(it.cast(TypeDef.STRING)) })
+        assertEquals(true, comparisonOutcome("ConditionalAsArgument", TypeDef.OBJECT.array(), arrayOf<Any?>("abc")) {
+            capitalized(ExpressionDef.trueValue().isTrue.doIfElse(it.arrayElement(0).cast(TypeDef.STRING), ExpressionDef.constant("b"))) })
+        assertEquals(true, comparisonOutcome("SwitchAsArgument", TypeDef.OBJECT.array(), arrayOf<Any?>("abc")) {
+            capitalized(ExpressionDef.constant(1).asExpressionSwitch(TypeDef.STRING,
+                mapOf(ExpressionDef.constant(1) to it.arrayElement(0).cast(TypeDef.STRING)), ExpressionDef.constant("b"))) })
     }
 
     /** What a comparison of the parameter of a method returns or throws. The method declares the type variable `T`. */

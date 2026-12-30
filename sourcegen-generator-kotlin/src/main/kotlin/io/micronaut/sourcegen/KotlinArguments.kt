@@ -397,7 +397,8 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
     } else {
         renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = !vararg && call.sameArityTypes != null
-                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index))
+                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index),
+            takesNullable = false)
     }
 }
 
