@@ -401,9 +401,12 @@ private fun KotlinWriteContext.renderCast(
     // A number is unboxed as any other, a char only from a Character, whatever the constant typed as a supertype holds
     val numeric = exp is Constant && exp.value is Number && TypeHierarchy.unwrap(castType) != TypeDef.Primitive.CHAR
     val conversion = primitiveConversion(castType, if (numeric) literalTypeOf(exp) else exp.type())
-    // Kotlin calls no conversion on a conditional or a switch that can be null: it is cast to a Number below
-    val nullResult = exp !is Constant && !exp.type().isPrimitive && anyResult(exp, ::isNullLiteral)
-    if (conversion != null && !nullResult) {
+    if (conversion != null && exp !is Constant && !exp.type().isPrimitive && anyResult(exp, ::isNullLiteral)) {
+        // Kotlin calls no conversion on a conditional or a switch that can be null, which the cast fails for
+        return CodeBlock.of("(%L as %T)%L", if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(rendered) else rendered,
+            asType(exp.type(), objectDef, methodDef).copy(nullable = false), conversion)
+    }
+    if (conversion != null) {
         // Kotlin has no primitive casts, a numeric conversion is a member function
         return appendConversion(rendered, exp, conversion)
     }
@@ -1102,7 +1105,8 @@ private fun KotlinWriteContext.addLambdaParameters(
 private fun lambdaResult(implementation: MethodDef, returnStatement: Return): ExpressionDef? {
     val returned = returnStatement.expression
     if (returned != null && implementation.returnType != TypeDef.VOID && returned.type() != TypeDef.VOID) {
-        return if (requiresImplicitReturnCast(implementation.returnType, returned.type())) {
+        return if (requiresImplicitReturnCast(implementation.returnType, returned.type())
+            || narrowsSupertypeConstant(implementation.returnType, returned)) {
             returned.cast(implementation.returnType)
         } else {
             KotlinConversions.coerce(returned, implementation.returnType)

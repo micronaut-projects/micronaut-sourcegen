@@ -69,20 +69,22 @@ internal fun isSupertypeConstant(value: ExpressionDef): Boolean = when (value) {
 internal fun resultsInSupertypeConstant(value: ExpressionDef): Boolean = anyResult(value, ::isSupertypeConstant)
 
 /**
- * Whether such a value is written to a class that does not take it: a conditional of a `5` typed as a `Number` to an
- * `Integer`. Kotlin types it as the model does, and it is cast to the class, as the JVM checks it. A constant alone is
- * typed by its literal.
+ * Whether such a value is written to a class or an array that does not take it: a conditional of a `5` typed as a
+ * `Number` to an `Integer`. Kotlin types it as the model does, and it is cast to the type written to, as the JVM checks
+ * it. A constant alone is typed by its literal.
  *
  * @param target The type written to
  * @param value  The value
  * @return Whether the value is cast to the type
  */
 internal fun narrowsSupertypeConstant(target: TypeDef, value: ExpressionDef): Boolean {
-    if (TypeHierarchy.unwrap(target) !is ClassTypeDef || !resultsInSupertypeConstant(value)) {
+    val targetType = TypeHierarchy.unwrap(target)
+    if (targetType !is ClassTypeDef && targetType !is TypeDef.Array || !resultsInSupertypeConstant(value)) {
         return false
     }
     val constant = unwrapCasts(value) as? Constant
-    return requiresImplicitReturnCast(target, if (constant == null) value.type() else literalTypeOf(constant))
+    val valueType = TypeHierarchy.unwrap(if (constant == null) value.type() else literalTypeOf(constant))
+    return targetType is TypeDef.Array && valueType !is TypeDef.Array || requiresImplicitReturnCast(target, valueType)
 }
 
 /** Whether a value is a constant that is not null, or a conditional or a switch all of whose results are, also of a nested one. */

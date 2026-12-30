@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments.arguments
 import org.junit.jupiter.params.provider.MethodSource
+import java.util.function.Supplier
 import java.util.stream.IntStream
 import javax.lang.model.element.Modifier
 
@@ -184,8 +185,34 @@ class ConstantWriteTest {
         assertEquals(5, written("NarrowerField") { self ->
             StatementDef.multi(self.field(field).put(value), self.field(field).returning()) })
         assertEquals(5, written("NarrowerParameter") { self -> self.invoke(same, value).returning() })
+        val strings = TypeDef.STRING.array()
+        assertEquals("a", written("NarrowerArray") { VariableDef.Local("local", strings).let { local ->
+            StatementDef.multi(local.defineAndAssign(conditional(TypeDef.OBJECT, arrayOf("a"), arrayOf("b"))), local.arrayElement(0).returning()) } })
+        assertEquals(1, written("NarrowerLambda") {
+            TypeDef.parameterized(Supplier::class.java, strings).getLambda()
+                .implement { _, _ -> conditional(TypeDef.of(Cloneable::class.java), arrayOf("a"), arrayOf("b", "c")).returning() }
+                .invoke("get", TypeDef.OBJECT).cast(strings).arrayElement(0).equalsStructurally(ExpressionDef.constant("a"))
+                .doIfElse(ExpressionDef.constant(1), ExpressionDef.constant(0)).returning() })
         assertEquals(0, written("NarrowerCompiledParameter") {
             ExpressionDef.Constant(integer, 5).invoke("compareTo", listOf(integer), TypeDef.Primitive.INT, listOf(value)).returning() })
+    }
+
+    /** A character a switch selects is unboxed as one and converted, and a null it selects fails. */
+    @Test
+    fun switchOfABoxAndANullIsUnboxed() {
+        val character = TypeDef.of(Char::class.javaObjectType)
+        val selected = { className: String, selector: Int ->
+            outcomeOf {
+                invokeRun(ClassDef.builder("test.$className").addModifiers(Modifier.PUBLIC)
+                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("p0", TypeDef.Primitive.INT)
+                        .returns(TypeDef.Primitive.INT).build { _, parameters ->
+                            parameters[0].asExpressionSwitch(character,
+                                mapOf(ExpressionDef.constant(1) to ExpressionDef.Constant(character, 'A')), ExpressionDef.nullValue()).returning() })
+                    .build(), selector)
+            }
+        }
+        assertEquals(65, selected("SelectedCharacter", 1))
+        assertEquals(NullPointerException::class.java, selected("SelectedNull", 2))
     }
 
     /** An argument is not cast to a nullable type, which a Java method that declares its parameter not null does not take. */
