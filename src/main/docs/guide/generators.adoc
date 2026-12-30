@@ -32,6 +32,9 @@ value. `TypeDef.Primitive.INT.constant('a')` is the `Integer` `97` and `TypeDef.
 `44`. Code that reads an `ExpressionDef.Constant` back from a model should expect the converted value: the `value()` of the
 first one is `97`, not the `Character` `'a'`. See api:sourcegen.model.ExpressionDef[].
 
+A type that is a supertype of the value, as `Object` or `Number`, converts nothing: every generator writes the value as one of
+its own class. A `Long` with the type `Object` stays a `Long`.
+
 == Annotated array elements in Kotlin
 
 The Kotlin generator writes an array of a primitive as the Kotlin type for it: a `byte[]` is a `ByteArray`. Such a type has no

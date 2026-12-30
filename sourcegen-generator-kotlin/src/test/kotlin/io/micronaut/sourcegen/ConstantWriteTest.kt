@@ -17,6 +17,7 @@ package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
 import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
+import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.model.AnnotationDef
@@ -27,19 +28,22 @@ import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.ExpressionDef
 import io.micronaut.sourcegen.model.FieldDef
 import io.micronaut.sourcegen.model.MethodDef
+import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Named.named
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments.arguments
 import org.junit.jupiter.params.provider.MethodSource
+import java.util.stream.IntStream
 import javax.lang.model.element.Modifier
 
 /**
  * Constants of the model written as Kotlin literals: bytes and shorts that box as their own type, `Long.MIN_VALUE`,
- * negative constants as receivers, values of another class than the type, and strings a source file cannot hold. Every
- * program is compiled and run.
+ * negative constants as receivers, values of another class than the type or of a subtype of it, and strings a source
+ * file cannot hold. Every program is compiled and run.
  */
 class ConstantWriteTest {
 
@@ -52,6 +56,56 @@ class ConstantWriteTest {
     fun constantIsReturnedAsTheBytecodeReturnsIt(constant: ConstantCase) {
         val result = runMethod("test.${constant.className}", constant.returns, listOf()) { _, _ -> constant.value.returning() }
         assertEquals(constant.expected, result)
+    }
+
+    /**
+     * A constant typed as a supertype of its value is the value, of its own class: a `Long` typed as an `Object` is no
+     * `Int`.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("supertypeConstants")
+    fun constantOfASupertypeIsTheValue(constant: SupertypeCase) {
+        val result = runMethod("test.${constant.className}AsASupertype", TypeDef.OBJECT, listOf()) { _, _ ->
+            ExpressionDef.Constant(constant.type, constant.value).returning()
+        }
+        assertEquals(constant.value.javaClass, result?.javaClass)
+        // Compares the elements of an array, and any other value as it is
+        assertArrayEquals(arrayOf(constant.value), arrayOf(result))
+    }
+
+    /**
+     * Kotlin types the literal of a constant as the class of its value, not as the supertype the model gives it: the
+     * constant is still passed to the overload of the model, and its class is the one of the box, not of its primitive.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("supertypeConstantCalls")
+    fun constantOfASupertypeIsUsedAsTheModelTypesIt(constant: ConstantCase) {
+        constantIsReturnedAsTheBytecodeReturnsIt(constant)
+    }
+
+    /**
+     * The other result of a conditional is no `String` because the literal is one: a method Kotlin does not declare is
+     * called on what both of them are.
+     */
+    @Test
+    fun literalOfAConditionalDoesNotTellTheTypeOfTheOtherResult() {
+        val text = TypeDef.of(CharSequence::class.java)
+        val result = runMethod("test.ConditionalText", TypeDef.OBJECT, listOf(TypeDef.Primitive.BOOLEAN, text), false, StringBuilder("ab")) { _, p ->
+            p[0].isTrue.doIfElse(ExpressionDef.Constant(text, "abc"), p[1])
+                .invoke("chars", TypeDef.of(IntStream::class.java)).invoke("count", TypeDef.Primitive.LONG).returning()
+        }
+        assertEquals(2L, result)
+    }
+
+    /** Only a `Character` is unboxed to a `char`, and only a number to an `int`: another constant fails the cast. */
+    @Test
+    fun constantOfASupertypeIsUnboxedAsItsType() {
+        val number = ExpressionDef.Constant(TypeDef.OBJECT, 65)
+        val character = ExpressionDef.Constant(TypeDef.OBJECT, 'c')
+        assertEquals(ClassCastException::class.java, outcomeOf {
+            runMethod("test.NumberAsChar", TypeDef.Primitive.CHAR, listOf()) { _, _ -> number.cast(TypeDef.Primitive.CHAR).returning() } })
+        assertEquals(ClassCastException::class.java, outcomeOf {
+            runMethod("test.CharAsInt", TypeDef.Primitive.INT, listOf()) { _, _ -> character.cast(TypeDef.Primitive.INT).returning() } })
     }
 
     /**
@@ -127,6 +181,26 @@ class ConstantWriteTest {
         override fun toString() = description
     }
 
+    /** A constant returned from the method `run` of the class `test.<className>AsASupertype`. */
+    data class SupertypeCase(val className: String, val type: TypeDef, val value: Any) {
+        override fun toString() = className
+    }
+
+    object Overloads {
+        @JvmStatic fun pick(value: Any?): String = "Object"
+        @JvmStatic fun pick(value: CharSequence): String = "CharSequence"
+        @JvmStatic fun pick(value: String): String = "String"
+        @JvmStatic fun pick(value: Long): String = "long"
+        @JvmStatic fun pick(value: Comparable<*>): String = "Comparable"
+    }
+
+    enum class WithBody {
+        /** Of an anonymous subclass of the enum. */
+        CONSTANT {
+            override fun toString() = "body"
+        }
+    }
+
     companion object {
         @JvmStatic
         fun returnedConstants() = listOf(
@@ -172,6 +246,165 @@ class ConstantWriteTest {
             ConstantCase("a white diamond is a character, not the place to wrap a line KotlinPoet takes it for",
                 "WhiteDiamondChar", TypeDef.Primitive.CHAR, ExpressionDef.constant('\u2662'), '\u2662')
         )
+
+        /** Constants of a type that is a supertype of the class of their value, which tells the literal. */
+        @JvmStatic
+        fun supertypeConstants() = listOf(
+            SupertypeCase("String", TypeDef.OBJECT, "abc"),
+            SupertypeCase("StringOfSeveralLines", TypeDef.OBJECT, "a\r\nb \$x\n"),
+            SupertypeCase("StringAsCharSequence", TypeDef.of(CharSequence::class.java), "abc"),
+            SupertypeCase("StringAsNullableObject", TypeDef.OBJECT.makeNullable(), "abc"),
+            SupertypeCase("StringAsAnnotatedObject", annotated(TypeDef.OBJECT), "abc"),
+            SupertypeCase("StringAsVariable", TypeDef.variable("T"), "abc"),
+            SupertypeCase("Character", TypeDef.OBJECT, 'c'),
+            SupertypeCase("QuoteAsComparable", TypeDef.of(Comparable::class.java), '\''),
+            SupertypeCase("Boolean", TypeDef.OBJECT, true),
+            SupertypeCase("Integer", TypeDef.OBJECT, 5),
+            SupertypeCase("SmallestInteger", TypeDef.of(Number::class.java), Int.MIN_VALUE),
+            SupertypeCase("Long", TypeDef.OBJECT, 5L),
+            SupertypeCase("LongAsNumber", TypeDef.of(Number::class.java), -5L),
+            SupertypeCase("SmallestLong", TypeDef.OBJECT, Long.MIN_VALUE),
+            SupertypeCase("LongAsComparableOfLong", TypeDef.parameterized(Comparable::class.java, Long::class.javaObjectType), 5L),
+            SupertypeCase("Float", TypeDef.OBJECT, 1.5f),
+            SupertypeCase("FloatAsNumber", TypeDef.of(Number::class.java), Float.NaN),
+            SupertypeCase("Double", TypeDef.OBJECT, 2.0),
+            SupertypeCase("InfiniteDouble", TypeDef.of(Number::class.java), Double.NEGATIVE_INFINITY),
+            SupertypeCase("Byte", TypeDef.OBJECT, (-5).toByte()),
+            SupertypeCase("ByteAsNumber", TypeDef.of(Number::class.java), 5.toByte()),
+            SupertypeCase("Short", TypeDef.OBJECT, 5.toShort()),
+            SupertypeCase("ShortAsNumber", TypeDef.of(Number::class.java), (-5).toShort()),
+            SupertypeCase("Class", TypeDef.OBJECT, List::class.java),
+            SupertypeCase("ClassAsClass", TypeDef.CLASS, String::class.java),
+            SupertypeCase("ClassOfAPrimitive", TypeDef.OBJECT, Int::class.javaPrimitiveType!!),
+            SupertypeCase("ClassOfAnArray", TypeDef.OBJECT, Array<IntArray>::class.java),
+            SupertypeCase("ClassOfANestedClass", TypeDef.OBJECT, Map.Entry::class.java),
+            SupertypeCase("Enum", TypeDef.OBJECT, Thread.State.NEW),
+            SupertypeCase("EnumConstantWithABody", TypeDef.of(Comparable::class.java), WithBody.CONSTANT),
+            SupertypeCase("PrimitiveArray", TypeDef.OBJECT, byteArrayOf(1, -2)),
+            SupertypeCase("Array", TypeDef.OBJECT, arrayOf("a", "\$b")),
+            SupertypeCase("ArrayOfPrimitiveArrays", TypeDef.OBJECT, arrayOf(longArrayOf(1), longArrayOf(-2, 3))),
+            SupertypeCase("ArrayOfArrays", TypeDef.OBJECT, arrayOf(arrayOf("a"), arrayOf("\$b", "c"))),
+            SupertypeCase("ArrayOfItsOwnType", TypeDef.STRING.array(3), arrayOf(arrayOf(arrayOf("a")), arrayOf())),
+            SupertypeCase("ArrayOfObjects", TypeDef.OBJECT, arrayOf("a", 'c', 1L, 2f, 3.toByte(), String::class.java, Thread.State.NEW)),
+            SupertypeCase("ArrayAsObjects", TypeDef.OBJECT.array(), arrayOf<Any>("a", 'c', 1L)),
+            SupertypeCase("StringArrayAsObjects", TypeDef.OBJECT.array(), arrayOf("a")),
+            SupertypeCase("ArrayOfPrimitiveArraysAsObjects", TypeDef.OBJECT.array(), arrayOf(longArrayOf(1)))
+        )
+
+        @JvmStatic
+        fun supertypeConstantCalls() = listOf(
+            ConstantCase("a string typed as an Object is passed as one",
+                "StringOverload", TypeDef.STRING, pick(ExpressionDef.Constant(TypeDef.OBJECT, "abc")), "Object"),
+            ConstantCase("a string typed as a CharSequence is passed as one",
+                "CharSequenceOverload", TypeDef.STRING,
+                pick(ExpressionDef.Constant(TypeDef.of(CharSequence::class.java), "abc")), "CharSequence"),
+            ConstantCase("a negative long typed as an Object is passed as one",
+                "LongOverload", TypeDef.STRING, pick(ExpressionDef.Constant(TypeDef.OBJECT, -5L)), "Object"),
+            ConstantCase("a conditional of constants typed as Objects is passed as one",
+                "ConditionalOverload", TypeDef.STRING,
+                pick(ExpressionDef.trueValue().isTrue.doIfElse(
+                    ExpressionDef.Constant(TypeDef.OBJECT, "a"), ExpressionDef.Constant(TypeDef.OBJECT, "b"))), "Object"),
+            ConstantCase("the class of a long typed as an Object is Long",
+                "ClassOfLong", TypeDef.OBJECT, ExpressionDef.Constant(TypeDef.OBJECT, 5L).invokeGetClass(), Long::class.javaObjectType),
+            ConstantCase("getClass called on an int typed as a Number is Integer",
+                "GetClassOfInt", TypeDef.OBJECT,
+                ExpressionDef.Constant(TypeDef.of(Number::class.java), 5).invoke("getClass", TypeDef.CLASS), Int::class.javaObjectType),
+            ConstantCase("an int and a long typed as Objects are no equal values, which Kotlin does not compare",
+                "UnrelatedEquality", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.Constant(TypeDef.OBJECT, 5).equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, 5L)), false),
+            ConstantCase("an int and a string typed as Objects are not the same, which Kotlin does not compare",
+                "UnrelatedIdentity", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.Constant(TypeDef.OBJECT, 5).equalsReferentially(ExpressionDef.Constant(TypeDef.OBJECT, "a")), false),
+            ConstantCase("a conditional of strings typed as Objects is no Long, which Kotlin does not compare",
+                "UnrelatedConditional", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.trueValue().isTrue.doIfElse(
+                    ExpressionDef.Constant(TypeDef.OBJECT, "a"), ExpressionDef.Constant(TypeDef.OBJECT, "b"))
+                    .equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, 5L)), false),
+            ConstantCase("a string typed as an Object is no Long, which Kotlin does not check",
+                "UnrelatedInstanceOf", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.Constant(TypeDef.OBJECT, "a").instanceOf(ClassTypeDef.of(Long::class.javaObjectType)), false),
+            ConstantCase("an int typed as an Object is converted to the long it is passed as",
+                "LongArgument", TypeDef.STRING, hex(ExpressionDef.Constant(TypeDef.OBJECT, 5)), "5"),
+            ConstantCase("a short typed as a Number is converted to the long it is passed as",
+                "LongArgumentOfNumber", TypeDef.STRING, hex(ExpressionDef.Constant(TypeDef.of(Number::class.java), 5.toShort())), "5"),
+            ConstantCase("a long typed as a Number is converted to the int it is returned as",
+                "IntOfNumber", TypeDef.Primitive.INT, ExpressionDef.Constant(TypeDef.of(Number::class.java), 5L), 5),
+            ConstantCase("a conditional of a long typed as a Comparable is converted to the int it is returned as",
+                "IntOfComparable", TypeDef.Primitive.INT, conditional(TypeDef.of(java.lang.Comparable::class.java), 5L, 6), 5),
+            ConstantCase("a conditional of numbers is converted to the long it is passed as",
+                "LongArgumentOfConditional", TypeDef.STRING, hex(conditional(TypeDef.of(Number::class.java), 5.toShort(), 2.5)), "5"),
+            ConstantCase("the first number of a conditional does not tell its type, which intValue() converts",
+                "IntValueOfConditional", TypeDef.Primitive.INT,
+                conditional(TypeDef.of(Number::class.java), 5, 2.5).invoke("intValue", TypeDef.Primitive.INT), 5),
+            ConstantCase("an int typed as an Object is no long because the other result of the conditional is one",
+                "ClassOfConditionalInt", TypeDef.OBJECT, conditional(TypeDef.OBJECT, 5, 6L).invokeGetClass(), Int::class.javaObjectType),
+            ConstantCase("a conditional of a long typed as an Object and a null is no Integer, which Kotlin does not compare",
+                "ConditionalNullEquality", TypeDef.Primitive.BOOLEAN,
+                ExpressionDef.trueValue().isTrue.doIfElse(ExpressionDef.Constant(TypeDef.OBJECT, 6L), ExpressionDef.nullValue())
+                    .equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, 5)), false),
+            ConstantCase("a conditional of doubles typed as Numbers is narrowed to the byte it is returned as",
+                "ByteOfDoubles", TypeDef.Primitive.BYTE, conditional(TypeDef.of(Number::class.java), 1.5, 2.5), 1.toByte()),
+            ConstantCase("a float typed as a Number is narrowed to the short it is cast to",
+                "ShortOfFloat", TypeDef.Primitive.SHORT,
+                ExpressionDef.Constant(TypeDef.of(Number::class.java), 2.5f).cast(TypeDef.Primitive.SHORT), 2.toShort()),
+            ConstantCase("a conditional nested in another does not tell the type of both, which intValue() converts",
+                "IntValueOfNested", TypeDef.Primitive.INT,
+                ExpressionDef.trueValue().isTrue.doIfElse(conditional(TypeDef.of(Number::class.java), 5, 6),
+                    ExpressionDef.Constant(TypeDef.of(Number::class.java), 2.5)).invoke("intValue", TypeDef.Primitive.INT), 5),
+            ConstantCase("a conditional of ints nested in another is no long because the other result is one",
+                "ClassOfNestedInts", TypeDef.OBJECT,
+                ExpressionDef.trueValue().isTrue.doIfElse(conditional(TypeDef.OBJECT, 5, 6), ExpressionDef.Constant(TypeDef.OBJECT, 6L))
+                    .invokeGetClass(), Int::class.javaObjectType),
+            ConstantCase("a conditional of a string typed as an Object and a null is passed as an Object",
+                "NullableOverload", TypeDef.STRING,
+                pick(ExpressionDef.trueValue().isTrue.doIfElse(ExpressionDef.Constant(TypeDef.OBJECT, "abc"), ExpressionDef.nullValue())), "Object"),
+            ConstantCase("a switch of longs typed as Objects that is a Long is passed as the Object the model has",
+                "NestedLongOverload", TypeDef.STRING,
+                pick(ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+                    mapOf(ExpressionDef.constant(1) to ExpressionDef.constant(1).asExpressionSwitch(TypeDef.of(Long::class.javaObjectType),
+                        mapOf(ExpressionDef.constant(1) to ExpressionDef.Constant(TypeDef.OBJECT, 5L)), ExpressionDef.Constant(TypeDef.OBJECT, 6L))),
+                    ExpressionDef.Constant(TypeDef.of(Long::class.javaObjectType), 7L))), "Object"),
+            ConstantCase("a null of a nested conditional of another type passes its cast",
+                "NestedNull", TypeDef.OBJECT,
+                ExpressionDef.trueValue().isTrue.doIfElse(
+                    ExpressionDef.trueValue().isTrue.doIfElse(ExpressionDef.Constant(TypeDef.of(Number::class.java), null),
+                        ExpressionDef.Constant(TypeDef.of(Number::class.java), 5L)),
+                    ExpressionDef.Constant(TypeDef.OBJECT, "a")).equalsStructurally(ExpressionDef.Constant(TypeDef.OBJECT, 5L)), false),
+            ConstantCase("an int a case yields is no long because the other result of the switch is one",
+                "ClassOfYieldedInt", TypeDef.OBJECT,
+                yieldingSwitch(ExpressionDef.Constant(TypeDef.OBJECT, 5).returning()).invokeGetClass(), Int::class.javaObjectType),
+            ConstantCase("an int one of the returns of a case yields is no long",
+                "ClassOfIntYieldedEarly", TypeDef.OBJECT,
+                yieldingSwitch(StatementDef.multi(
+                    ExpressionDef.trueValue().isTrue.doIf(ExpressionDef.Constant(TypeDef.OBJECT, 5).returning()),
+                    ExpressionDef.Constant(TypeDef.OBJECT, 7).returning())).invokeGetClass(), Int::class.javaObjectType),
+            ConstantCase("a conditional of longs typed as a Comparable of them is converted to the int it is returned as",
+                "ComparableToInt", TypeDef.Primitive.INT,
+                conditional(TypeDef.parameterized(Comparable::class.java, Long::class.javaObjectType), 5L, 6L), 5),
+            ConstantCase("a double typed as a Comparable is passed as one",
+                "ComparableOverload", TypeDef.STRING,
+                pick(ExpressionDef.Constant(TypeDef.of(Comparable::class.java), 2.5)), "Comparable"),
+            ConstantCase("an int typed as an Object is no long because the other result of the switch is one",
+                "ClassOfSwitchInt", TypeDef.OBJECT,
+                ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+                    mapOf(ExpressionDef.constant(1) to ExpressionDef.Constant(TypeDef.OBJECT, 5)), ExpressionDef.Constant(TypeDef.OBJECT, 6L))
+                    .invokeGetClass(), Int::class.javaObjectType)
+        )
+
+        private fun pick(value: ExpressionDef): ExpressionDef =
+            ClassTypeDef.of(Overloads::class.java).invokeStatic("pick", listOf(value.type()), TypeDef.STRING, value)
+
+        private fun conditional(type: TypeDef, value: Any, other: Any): ExpressionDef =
+            ExpressionDef.trueValue().isTrue.doIfElse(ExpressionDef.Constant(type, value), ExpressionDef.Constant(type, other))
+
+        /** A switch whose selected case yields from statements, and whose other result is a long. */
+        private fun yieldingSwitch(statement: StatementDef): ExpressionDef =
+            ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+                mapOf(ExpressionDef.constant(1) to ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, statement)),
+                ExpressionDef.Constant(TypeDef.OBJECT, 6L))
+
+        private fun hex(value: ExpressionDef): ExpressionDef =
+            ClassTypeDef.of(Long::class.javaObjectType).invokeStatic("toHexString", listOf(TypeDef.Primitive.LONG), TypeDef.STRING, value)
 
         private fun annotated(type: TypeDef): TypeDef =
             type.annotated(AnnotationDef.builder(Deprecated::class.java).build()) as TypeDef

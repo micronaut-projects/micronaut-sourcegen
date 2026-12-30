@@ -392,7 +392,9 @@ private fun KotlinWriteContext.renderCast(
         renderNullPassingCast(objectDef, methodDef, scope, exp, castType)?.let { return it }
     }
     val rendered = renderExpressionCode(objectDef, methodDef, scope, exp, castType)
-    val conversion = primitiveConversion(castType, exp.type())
+    // A number is unboxed as any other, a char only from a Character, whatever the constant typed as a supertype holds
+    val numeric = exp is Constant && exp.value is Number && TypeHierarchy.unwrap(castType) != TypeDef.Primitive.CHAR
+    val conversion = primitiveConversion(castType, if (numeric) literalTypeOf(exp) else exp.type())
     if (conversion != null) {
         // Kotlin has no primitive casts, a numeric conversion is a member function
         return appendConversion(rendered, exp, conversion)
@@ -541,8 +543,36 @@ private fun KotlinWriteContext.renderConditionalBranch(
         && (unrelatedTypes(targetType, branchType) || castCanFail(branch.cast(targetType)))) {
         return renderBranchCast(objectDef, methodDef, scope, branch, branchType, type)
     }
-    return renderExpressionCode(objectDef, methodDef, scope, KotlinConversions.coerce(branch, type), type, acceptsNull)
+    val converted = KotlinConversions.coerce(branch, type)
+    return typedResult(objectDef, methodDef, converted, renderExpressionCode(objectDef, methodDef, scope, converted, type, acceptsNull), type, acceptsNull)
 }
+
+/**
+ * The value written for a result of a conditional or a switch. Kotlin types the expression by its results, and the
+ * literal of a constant typed as a supertype of its value is of another type than the model has: it is cast to the one
+ * of the expression. `if (flag) 5 as Any else 6L as Any` is an `Any`, where Kotlin makes a `Long` of the 5 without the
+ * casts. So is a nested conditional of such constants that is of another type.
+ */
+internal fun KotlinWriteContext.typedResult(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    result: ExpressionDef,
+    rendered: CodeBlock,
+    type: TypeDef,
+    acceptsNull: Boolean = false
+): CodeBlock {
+    val castType = { asKotlinComparable(asType(type, objectDef, methodDef)) }
+    return when {
+        isSupertypeConstant(result) -> CodeBlock.of("%L as %T", rendered, castType())
+        result !is SwitchYieldCase && result.type() != type && resultsInSupertypeConstant(result) ->
+            CodeBlock.of("(%L) as %T", rendered, castType().let { if (acceptsNull || anyResult(result, ::isNullLiteral)) it.copy(nullable = true) else it })
+        else -> rendered
+    }
+}
+
+/** Whether a result of a conditional or a switch is of its type in Kotlin because of a cast [typedResult] writes. */
+internal fun isTypedResult(result: ExpressionDef, type: TypeDef): Boolean =
+    resultsInSupertypeConstant(result) && (result !is SwitchYieldCase || result.type() == type)
 
 /** Whether Java's numeric promotion converts a byte, a short or a char branch to the int of an `Integer` conditional. */
 private fun promotedToInt(branchType: TypeDef, targetType: TypeDef, otherBranch: ExpressionDef): Boolean =
@@ -571,6 +601,10 @@ private fun KotlinWriteContext.renderSwitchExpression(
     scope: KotlinRenderScope,
     expressionDef: Switch
 ): CodeBlock {
+    val renderResult = { result: ExpressionDef ->
+        val converted = KotlinConversions.coerce(result, expressionDef.type)
+        typedResult(objectDef, methodDef, converted, renderExpressionCode(objectDef, methodDef, scope, converted), expressionDef.type)
+    }
     val builder: CodeBlock.Builder = CodeBlock.builder()
     builder.add("when (")
     builder.add(renderExpressionCode(objectDef, methodDef, scope, expressionDef.expression))
@@ -580,7 +614,7 @@ private fun KotlinWriteContext.renderSwitchExpression(
         builder.add(renderExpressionCode(objectDef, methodDef, scope,
             KotlinConversions.coerceSwitchKey(key, expressionDef.expression.type())))
         builder.add(" -> ")
-        builder.add(renderExpressionCode(objectDef, methodDef, scope, KotlinConversions.coerce(value, expressionDef.type)))
+        builder.add(renderResult(value))
         if (value is SwitchYieldCase) {
             builder.add("\n")
         } else {
@@ -589,7 +623,7 @@ private fun KotlinWriteContext.renderSwitchExpression(
     }
     expressionDef.defaultCase?.let { defaultCase ->
         builder.add("else -> ")
-        builder.add(renderExpressionCode(objectDef, methodDef, scope, KotlinConversions.coerce(defaultCase, expressionDef.type)))
+        builder.add(renderResult(defaultCase))
     }
     builder.unindent()
     builder.add("}")
@@ -625,7 +659,14 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
         val label = caseScope.allocate("yield")
         caseScope.declare(label)
         caseScope.returnLabel = label
-        builder.add("run %L@{\n", label)
+        val returned = yieldedBy(expressionDef)
+        if (returned.any { isSupertypeConstant(it) }) {
+            // Typed as the model has it, and not by the literals it returns
+            val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
+            builder.add("run<%T> %L@{\n", if (returned.any { isNullLiteral(it) }) type.copy(nullable = true) else type, label)
+        } else {
+            builder.add("run %L@{\n", label)
+        }
         builder.indent()
         for ((index, statementDef) in flatten.withIndex()) {
             builder.add(renderStatementCodeBlock(objectDef, methodDef, caseScope, statementDef, index == flatten.size - 1))
@@ -870,7 +911,8 @@ private fun KotlinWriteContext.renderInvokeGetClassMethod(
     if (requiresMethodCallTargetParentheses(expressionDef.instance)) {
         instanceExp = addParentheses(instanceExp)
     }
-    val type = TypeHierarchy.unwrap(expressionDef.instance.type())
+    val instance = expressionDef.instance
+    val type = TypeHierarchy.unwrap(if (instance is Constant) literalTypeOf(instance) else instance.type())
     if (type is TypeDef.Primitive || KotlinConversions.unboxed(type) != null) {
         // The class of Kotlin's Int is the primitive's, the model's value is the box
         return CodeBlock.of("(%L as %T).javaClass", instanceExp, ANY)

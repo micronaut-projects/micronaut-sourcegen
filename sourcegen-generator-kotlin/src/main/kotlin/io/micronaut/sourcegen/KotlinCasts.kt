@@ -140,7 +140,7 @@ internal fun castCanFail(cast: Cast): Boolean {
 
 /** The type of the value written for an operand read as it is, whose casts are left out. */
 internal fun referencedType(operand: ExpressionDef): TypeDef =
-    if (operand is Cast) collapseNestedCasts(operand.expressionDef).type() else operand.type()
+    (if (operand is Cast) collapseNestedCasts(operand.expressionDef) else operand).let { if (it is Constant) literalTypeOf(it) else it.type() }
 
 internal fun unwrapCasts(expressionDef: ExpressionDef): ExpressionDef {
     var expression = expressionDef

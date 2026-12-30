@@ -237,7 +237,7 @@ private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> =
  * already has, which is dropped.
  */
 private fun KotlinWriteContext.narrowedParameterArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || vararg || sourceType == value.type() || parameterType == sourceType) {
+    if (parameterType == null || vararg || value is Constant || sourceType == value.type() || parameterType == sourceType) {
         return null
     }
     CodeBlock.builder()
@@ -355,7 +355,9 @@ private fun KotlinWriteContext.spreadArgument(argument: Argument): CodeBlock? = 
  */
 private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeBlock? = with(argument) {
     if (passed !== value || !call.overloaded || parameterType == null || vararg
-        || !pinsOverload(argument, parameterType)) {
+        || !pinsOverload(argument, parameterType)
+        // Converted to the primitive, which selects the overload
+        || parameterKind is TypeDef.Primitive && resultsInSupertypeConstant(value) && value !is Constant) {
         return null
     }
     val conversion = if (isNullLiteral(value)) null else primitiveConversion(parameterType, sourceType)
@@ -363,7 +365,9 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
         return convertedPrimitiveArgument(argument, conversion)
     }
     CodeBlock.of(CAST_FORMAT, if (isNullLiteral(value)) CodeBlock.of("null") else renderExpressionCode(objectDef, methodDef, scope, value),
-        asType(if (isNullLiteral(value)) parameterType.makeNullable() else parameterType, objectDef))
+        asType(if (isNullLiteral(value)) parameterType.makeNullable() else parameterType, objectDef)
+            // Kotlin declares the parameter of a compiled method as its own Comparable
+            .let { if (call.generated) it else asKotlinComparable(it) })
 }
 
 /** Whether the parameter pins the overload the argument selects. */
