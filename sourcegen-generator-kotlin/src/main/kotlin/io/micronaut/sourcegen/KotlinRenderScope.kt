@@ -25,10 +25,12 @@ import io.micronaut.sourcegen.model.TypeDef
  *
  * @param parent The enclosing scope
  * @param owner  The method the scope belongs to
+ * @param annotationDefault True if the scope is the default of an annotation member, which has to be a constant
  */
 internal class KotlinRenderScope private constructor(
     private val parent: KotlinRenderScope?,
-    private val owner: MethodDef?
+    private val owner: MethodDef?,
+    val annotationDefault: Boolean = false
 ) {
     private val renames = LinkedHashMap<String, String>()
     private val taken = LinkedHashSet<String>()
@@ -133,6 +135,12 @@ internal class KotlinRenderScope private constructor(
          * @return A root scope
          */
         fun root(owner: MethodDef?) = KotlinRenderScope(null, owner)
+
+        /**
+         * @param owner The method standing for the member of the annotation
+         * @return A root scope for the default of the member
+         */
+        fun annotationDefault(owner: MethodDef) = KotlinRenderScope(null, owner, true)
     }
 
     /**

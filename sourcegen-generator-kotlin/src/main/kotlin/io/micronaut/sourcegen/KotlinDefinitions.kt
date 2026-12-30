@@ -100,7 +100,7 @@ private fun KotlinWriteContext.renderAnnotationMemberDefault(
     }
     val defaultValue = member.defaultValue ?: return null
     val init = MethodDef.builder(member.name).returns(member.type).build()
-    return renderAssigned(def, init, KotlinRenderScope.root(init), defaultValue, member.type)
+    return renderAssigned(def, init, KotlinRenderScope.annotationDefault(init), defaultValue, member.type)
 }
 
 private fun KotlinWriteContext.getInterfaceBuilder(interfaceDef: InterfaceDef): TypeSpec.Builder {

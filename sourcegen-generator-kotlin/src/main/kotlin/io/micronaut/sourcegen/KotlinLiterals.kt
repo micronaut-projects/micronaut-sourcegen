@@ -37,7 +37,7 @@ internal fun KotlinWriteContext.renderConstantExpression(
     methodDef: MethodDef,
     scope: KotlinRenderScope
 ): CodeBlock {
-    val type = constant.type
+    val type = TypeHierarchy.unwrap(constant.type)
     val value = constant.value ?: return CodeBlock.of("null")
     if (type is ClassTypeDef && type.isEnum) {
         return renderExpressionCode(
@@ -55,13 +55,13 @@ internal fun KotlinWriteContext.renderConstantExpression(
             return renderArrayConstant(type, value, methodDef, scope)
         }
     } else if (type is ClassTypeDef) {
-        return renderClassConstant(type, value)
+        return renderClassConstant(type, value, scope)
     }
     throw IllegalStateException("Unrecognized expression: $constant")
 }
 
 /** A constant of a class type: a class literal, a box or a string. */
-private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: Any): CodeBlock {
+private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: Any, scope: KotlinRenderScope): CodeBlock {
     if (value is TypeDef) {
         // A class literal names the class, without type arguments
         val literalType = TypeHierarchy.unwrap(value).let { (it as? ClassTypeDef.Parameterized)?.rawType ?: it }
@@ -79,8 +79,8 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
             "java.lang.Long" -> renderPrimitiveConstant("long", value)
             "java.lang.Float" -> renderPrimitiveConstant("float", value)
             "java.lang.Double" -> renderPrimitiveConstant("double", value)
-            // Nested, as KotlinPoet trims the line breaks at the end of a String that is the last argument of an initializer
-            "java.lang.String" -> CodeBlock.of("%L", CodeBlock.of("%S", value))
+            "java.lang.String" -> if (scope.annotationDefault) asAnnotationStringLiteral(value.toString())
+                else asStringLiteral(value.toString())
             else -> CodeBlock.of("%L", value)
         }
     } else {
@@ -96,7 +96,7 @@ private fun KotlinWriteContext.renderArrayConstant(
 ): CodeBlock {
     val builder = CodeBlock.builder()
     val length = Array.getLength(value)
-    val componentType = type.componentType
+    val componentType = TypeHierarchy.unwrap(type.componentType)
     for (i in 0 until length) {
         val element = Array.get(value, i)
         builder.add(
@@ -182,7 +182,43 @@ internal fun characterLiteralWithoutSingleQuotes(c: Char): String {
         '\"' -> "\""
         '\'' -> "\\'"
         '\\' -> "\\\\"
+        // KotlinPoet writes these two as a space and as a place to wrap the line
+        '\u00b7', '\u2662' -> unicodeEscape(c)
         // A surrogate is escaped: unpaired, it has no encoding a source file can hold
-        else -> if (Character.isISOControl(c) || Character.isSurrogate(c)) String.format("\\u%04x", c.code) else c.toString()
+        else -> if (Character.isISOControl(c) || Character.isSurrogate(c)) unicodeEscape(c) else c.toString()
     }
 }
+
+private fun unicodeEscape(c: Char): String = String.format("\\u%04x", c.code)
+
+/**
+ * A string literal. KotlinPoet writes the characters of a string as they are, and a string of several lines as a raw
+ * one. A source file cannot hold an unpaired surrogate, and Kotlin reads the carriage return of a raw string as a line
+ * break: a string with either is written on one line, with escapes.
+ *
+ * @param value The string
+ * @return The literal
+ */
+internal fun asStringLiteral(value: String): CodeBlock {
+    if (Charsets.UTF_8.newEncoder().canEncode(value) && !('\n' in value && '\r' in value)) {
+        // Nested, as KotlinPoet trims the line breaks at the end of a String that is the last argument of an initializer
+        return CodeBlock.of("%L", CodeBlock.of("%S", value))
+    }
+    return CodeBlock.of("%L", escapedStringLiteral(value))
+}
+
+/**
+ * The string literal of the member of an annotation, or of its default. It is written on one line, as the call that trims the margin of a
+ * raw string is no constant. An array and a nested annotation are written as text that KotlinPoet reads again, so the
+ * characters it replaces there are escaped too.
+ *
+ * @param value The string
+ * @return The literal
+ */
+internal fun asAnnotationStringLiteral(value: String): CodeBlock =
+    if (value.any { it == '\n' || it == '\u00b7' || it == '\u2662' }) CodeBlock.of("%L", escapedStringLiteral(value))
+    else asStringLiteral(value)
+
+private fun escapedStringLiteral(value: String): String =
+    value.map { if (it == '"' || it == '$') "\\$it" else characterLiteralWithoutSingleQuotes(it) }
+        .joinToString("", "\"", "\"")
