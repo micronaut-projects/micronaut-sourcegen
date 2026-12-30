@@ -346,10 +346,11 @@ internal fun arrayElementType(type: TypeDef.Array): TypeDef =
  * @return The Kotlin type of an array of that component, or null if it is not a primitive
  */
 internal fun primitiveArrayType(componentType: TypeDef): String? {
-    if (componentType !is TypeDef.Primitive) {
+    val primitive = TypeHierarchy.unwrap(componentType)
+    if (primitive !is TypeDef.Primitive) {
         return null
     }
-    return when (componentType.name()) {
+    return when (primitive.name()) {
         "byte" -> "kotlin.ByteArray"
         "short" -> "kotlin.ShortArray"
         "char" -> "kotlin.CharArray"
@@ -358,7 +359,7 @@ internal fun primitiveArrayType(componentType: TypeDef): String? {
         "float" -> "kotlin.FloatArray"
         "double" -> "kotlin.DoubleArray"
         "boolean" -> "kotlin.BooleanArray"
-        else -> unrecognizedPrimitive(componentType.name())
+        else -> unrecognizedPrimitive(primitive.name())
     }
 }
 
@@ -367,10 +368,11 @@ internal fun primitiveArrayType(componentType: TypeDef): String? {
  * @return The factory function creating an array of that component
  */
 internal fun arrayOfFunction(componentType: TypeDef): String {
-    if (componentType !is TypeDef.Primitive) {
+    val primitive = TypeHierarchy.unwrap(componentType)
+    if (primitive !is TypeDef.Primitive) {
         return "arrayOf"
     }
-    return when (componentType.name()) {
+    return when (primitive.name()) {
         "byte" -> "byteArrayOf"
         "short" -> "shortArrayOf"
         "char" -> "charArrayOf"
@@ -379,7 +381,7 @@ internal fun arrayOfFunction(componentType: TypeDef): String {
         "float" -> "floatArrayOf"
         "double" -> "doubleArrayOf"
         "boolean" -> "booleanArrayOf"
-        else -> unrecognizedPrimitive(componentType.name())
+        else -> unrecognizedPrimitive(primitive.name())
     }
 }
 

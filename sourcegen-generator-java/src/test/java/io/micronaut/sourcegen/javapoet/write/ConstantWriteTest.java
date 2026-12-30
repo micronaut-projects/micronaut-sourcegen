@@ -108,7 +108,9 @@ public class ConstantWriteTest {
                 Float.POSITIVE_INFINITY),
             new ConstantCase("a float constant of a negative double beyond the float range is the negative infinity",
                 "FloatNegativeOverflowConstant", TypeDef.Primitive.FLOAT, new ExpressionDef.Constant(TypeDef.Primitive.FLOAT, -1e300),
-                Float.NEGATIVE_INFINITY)
+                Float.NEGATIVE_INFINITY),
+            new ConstantCase("an int constant that narrows to a negative number is parenthesized in a cast, not (Object) -1294967296",
+                "NarrowedNegativeCast", TypeDef.OBJECT, TypeDef.Primitive.INT.constant(3_000_000_000L).cast(TypeDef.OBJECT), -1294967296)
         );
     }
 

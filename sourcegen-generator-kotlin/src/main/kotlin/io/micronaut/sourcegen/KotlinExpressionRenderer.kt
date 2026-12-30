@@ -843,7 +843,7 @@ private fun KotlinWriteContext.renderNewArrayInitialized(
 ): CodeBlock {
     val componentType = arrayElementType(expressionDef.type)
     val builder: CodeBlock.Builder = CodeBlock.builder()
-    if (componentType is TypeDef.Primitive) {
+    if (TypeHierarchy.unwrap(componentType) is TypeDef.Primitive) {
         builder.add("%L(", arrayOfFunction(componentType))
     } else {
         builder.add("arrayOf<%T>(", asType(componentType, objectDef, methodDef))

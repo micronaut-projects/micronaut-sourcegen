@@ -93,7 +93,7 @@ private fun KotlinWriteContext.addAnnotationValue(
     }
 
     is String -> {
-        builder.addMember("$memberName = %S", value)
+        builder.addMember("$memberName = %L", asAnnotationStringLiteral(value))
     }
 
     is Float -> {
