@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
+import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
 import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
 import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
@@ -30,6 +31,7 @@ import io.micronaut.sourcegen.model.FieldDef
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
+import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Named.named
@@ -130,12 +132,40 @@ class ConstantWriteTest {
         val box = TypeDef.of(Double::class.javaObjectType)
         for (type in listOf(TypeDef.OBJECT, TypeDef.variable("T"))) {
             for (nan in listOf(ExpressionDef.Constant(TypeDef.OBJECT, Double.NaN), ExpressionDef.Constant(box, Double.NaN))) {
-                assertEquals(ClassCastException::class.java, outcomeOf {
-                    runMethod("test.ComparedString", TypeDef.Primitive.BOOLEAN, listOf(type), "a") { _, parameters ->
-                        parameters[0].cast(box).equalsStructurally(nan).returning()
-                    }
-                }, "$type and $nan")
+                assertEquals(ClassCastException::class.java,
+                    comparisonOutcome("ComparedString", type, "a") { it.cast(box).equalsStructurally(nan) }, "$type and $nan")
             }
+        }
+    }
+
+    /** The null an element of an array or the result of a method holds passes its cast, as it does in Java. */
+    @Test
+    fun nullPassesTheCastOfAComparedValue() {
+        val box = TypeDef.of(Double::class.javaObjectType)
+        val nan = ExpressionDef.Constant(TypeDef.OBJECT, Double.NaN)
+        val elements = mapOf(null to false, Double.NaN to true, 1.5 to false, "a" to ClassCastException::class.java)
+        for ((element, expected) in elements) {
+            assertEquals(expected, comparisonOutcome("ElementWithConstant", TypeDef.OBJECT.array(), arrayOf<Any?>(element)) {
+                it.arrayElement(0).cast(box).equalsStructurally(nan) })
+            assertEquals(expected, comparisonOutcome("ConstantWithElement", TypeDef.OBJECT.array(), arrayOf<Any?>(element)) {
+                nan.equalsStructurally(it.arrayElement(0).cast(box)) })
+            assertEquals(expected, comparisonOutcome("ResultWithConstant", TypeDef.of(Map::class.java), mapOf("a" to element)) {
+                it.invoke("get", TypeDef.OBJECT, ExpressionDef.constant("a")).cast(box).equalsStructurally(nan) })
+            assertEquals(expected, comparisonOutcome("VariableWithConstant", TypeDef.variable("T"), element) {
+                it.cast(box).equalsStructurally(nan) })
+            assertEquals(expected, comparisonOutcome("ConditionalWithConstant", TypeDef.OBJECT.array(), arrayOf<Any?>(element)) {
+                ExpressionDef.trueValue().isTrue.doIfElse(it.arrayElement(0).cast(box), ExpressionDef.Constant(box, 1.0))
+                    .equalsStructurally(nan) })
+        }
+    }
+
+    /** What a comparison of the parameter of a method returns or throws. The method declares the type variable `T`. */
+    private fun comparisonOutcome(className: String, type: TypeDef, argument: Any?, comparison: (VariableDef) -> ExpressionDef): Any? {
+        val method = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN)
+            .addTypeVariable(TypeDef.variable("T")).addParameter("p0", type)
+            .build { _, parameters -> comparison(parameters[0]).returning() }
+        return outcomeOf {
+            invokeRun(ClassDef.builder("test.$className").addModifiers(Modifier.PUBLIC).addMethod(method).build(), argument)
         }
     }
 

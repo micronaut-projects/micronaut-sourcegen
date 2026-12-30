@@ -431,8 +431,9 @@ private fun appendConversion(rendered: CodeBlock, exp: ExpressionDef, conversion
 }
 
 /**
- * A variable Kotlin holds null in, where the model types it not null, cast where null is taken: the null passes the
- * cast, as it does in Java.
+ * A value cast where null is taken: the null passes the cast, as it does in Java. A variable is one only where Kotlin
+ * holds null in it, as it does in one of a type parameter. An element of an array, the result of a method or a
+ * conditional can be null whatever its type.
  */
 private fun KotlinWriteContext.renderNullPassingCast(
     objectDef: ObjectDef?,
@@ -441,11 +442,12 @@ private fun KotlinWriteContext.renderNullPassingCast(
     exp: ExpressionDef,
     castType: TypeDef
 ): CodeBlock? {
-    if (castType.isPrimitive || unwrapCasts(exp) !is VariableDef || exp.type().isPrimitive) {
+    if (castType.isPrimitive || exp.type().isPrimitive || exp is Constant) {
         return null
     }
     val raw = renderExpressionCode(objectDef, methodDef, scope, exp, acceptsNull = true)
-    if (raw.toString() == renderExpressionCode(objectDef, methodDef, scope, exp, castType).toString()) {
+    if (exp is VariableDef && TypeHierarchy.unwrap(exp.type()) !is TypeDef.TypeVariable
+        && raw.toString() == renderExpressionCode(objectDef, methodDef, scope, exp, castType).toString()) {
         return null
     }
     val operand = if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(raw) else raw
