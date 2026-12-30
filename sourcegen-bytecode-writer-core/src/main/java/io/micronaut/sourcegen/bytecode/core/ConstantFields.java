@@ -126,10 +126,7 @@ public final class ConstantFields {
             }
             return Boolean.TRUE.equals(value) ? 1 : 0;
         }
-        // The type of the constant wins over the class of its value: a byte that holds 300 is 44
-        return TypeHierarchy.unwrap(constant.type()) instanceof TypeDef.Primitive declared
-            ? converted(converted(value, declared), primitive)
-            : converted(value, primitive);
+        return converted(value, primitive);
     }
 
     /**
