@@ -38,6 +38,7 @@ import java.net.URLClassLoader
 import java.nio.file.Files
 import java.util.Collections
 import java.util.Objects
+import java.util.concurrent.atomic.AtomicReference
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
 
@@ -249,6 +250,29 @@ class ArgumentOverloadTest {
             for (flag in listOf(true, false)) {
                 assertEquals("variable", cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag), "$flag")
             }
+        }
+    }
+
+    /** A variable that a reference fixes is not inferred as a nullable type. */
+    @Test
+    fun conditionalIsOfTheVariableAReferenceFixes() {
+        val variable = TypeDef.variable("T")
+        val objects = TypeDef.parameterized(AtomicReference::class.java, Any::class.java)
+        val definition = ClassDef.builder("test.FixedVariable").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+                .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), variable)).returns(STRING_TYPE)
+                .build { _, _ -> constant("variable").returning() })
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addParameter("value", STRING_TYPE.makeNullable())
+                .addParameter("other", objects).returns(STRING_TYPE).build { _, _ -> constant("String").returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .addParameter("other", objects).returns(STRING_TYPE)
+                .build { self, (flag, other) -> self.invoke("pick", listOf(TypeDef.OBJECT, objects), STRING_TYPE,
+                    listOf(either(flag, constant("text"), nullValue()), other)).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            assertEquals("variable", cls.getMethod("run", Boolean::class.java, AtomicReference::class.java)
+                .invoke(cls.getConstructor().newInstance(), true, AtomicReference<Any>("other")))
         }
     }
 

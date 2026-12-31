@@ -63,12 +63,14 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
 
 /**
  * Whether a parameter is a variable of the method that Kotlin infers as a nullable type of a value that can be null: one
- * without bounds. The result is none that names it, or it would be nullable where the caller takes no null.
+ * without bounds, which nothing but parameters of the variable itself names. An `AtomicReference<T>` fixes it, and a result that names it
+ * would be nullable where the caller takes no null.
  */
 private fun infersNullable(method: MethodDef, index: Int): Boolean {
     val name = (TypeHierarchy.unwrap(method.parameters[index].type) as? TypeDef.TypeVariable)?.name
     return method.typeVariables.any { it.name == name && it.bounds.isEmpty() }
-        && !TypeOperations.mentionsVariable(method.returnType) { it == name }
+        && (method.parameters.map { it.type }.filter { TypeHierarchy.unwrap(it) !is TypeDef.TypeVariable } + method.returnType)
+            .none { type -> TypeOperations.mentionsVariable(type) { it == name } }
 }
 
 /** The names of the types of a signature as a class file has them: a variable is its first bound. */
