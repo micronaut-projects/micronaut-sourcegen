@@ -231,7 +231,7 @@ class ArgumentOverloadTest {
         }
     }
 
-    /** A generated method that takes a variable is called, not its overload, and one that is declared nullable takes null. */
+    /** A generated method that takes a variable is called, not its overload, also with null. */
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     fun conditionalSelectsTheVariableOfAGeneratedMethod(nullable: Boolean) {
@@ -246,7 +246,7 @@ class ArgumentOverloadTest {
             .build()
         compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
-            for (flag in setOf(true, !nullable)) {
+            for (flag in listOf(true, false)) {
                 assertEquals("variable", cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag), "$flag")
             }
         }

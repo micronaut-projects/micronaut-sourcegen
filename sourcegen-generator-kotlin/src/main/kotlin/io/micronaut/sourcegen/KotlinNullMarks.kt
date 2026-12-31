@@ -53,12 +53,22 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
         parameterTypes[index].isPrimitive -> false
         parameterTypes[index].isNullable || declaredType?.isNullable == true -> true
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
-            ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) }
+            ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) || infersNullable(it, index) }
         declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
         KotlinJavaMappings.isKotlinMember(owner, methodName) || isKotlinClass(owner, generationScope.typeLookup()) ->
             if (declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())) true else null
         else -> annotationsAllowNull(owner, methodName, parameterTypes, index)
     }
+}
+
+/**
+ * Whether a parameter is a variable of the method that Kotlin infers as a nullable type of a value that can be null: one
+ * without bounds. The result is none that names it, or it would be nullable where the caller takes no null.
+ */
+private fun infersNullable(method: MethodDef, index: Int): Boolean {
+    val name = (TypeHierarchy.unwrap(method.parameters[index].type) as? TypeDef.TypeVariable)?.name
+    return method.typeVariables.any { it.name == name && it.bounds.isEmpty() }
+        && !TypeOperations.mentionsVariable(method.returnType) { it == name }
 }
 
 /** The names of the types of a signature as a class file has them: a variable is its first bound. */
