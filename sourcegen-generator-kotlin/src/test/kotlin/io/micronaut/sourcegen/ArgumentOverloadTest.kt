@@ -37,6 +37,7 @@ import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Collections
 import java.util.Objects
 import java.util.concurrent.atomic.AtomicReference
@@ -502,6 +503,52 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A method that takes no null is selected by the type of the whole conditional, where Kotlin knows of its null. */
+    @Test
+    fun nullOrAPlatformValueIsCastForAMethodThatTakesNoNull() {
+        val property = ClassTypeDef.of(System::class.java).invokeStatic("getProperty", listOf(STRING_TYPE), STRING_TYPE, constant("java.version"))
+        val definition = ClassDef.builder("test.NullOrPlatform").addModifiers(Modifier.PUBLIC)
+        for (type in listOf(TypeDef.OBJECT, STRING_TYPE.makeNullable())) {
+            definition.addMethod(MethodDef.builder("take").addModifiers(Modifier.PUBLIC).addParameter("value", type).returns(STRING_TYPE)
+                .build { _, _ -> constant(if (type.isNullable) "String" else "Any").returning() })
+        }
+        val conditionals = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "nullFirst" to { either(it, nullValue(), property) }, "nullLast" to { either(it.isFalse, property, nullValue()) })
+        for ((name, conditional) in conditionals) {
+            definition.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("isNull", TypeDef.Primitive.BOOLEAN).returns(STRING_TYPE)
+                .build { self, (isNull) -> self.invoke("take", listOf(TypeDef.OBJECT), STRING_TYPE, listOf(conditional(isNull))).returning() })
+        }
+        compile(definition.build()).use { loader ->
+            val cls = loader.loadClass("test.NullOrPlatform")
+            for (name in conditionals.keys) {
+                val run = { isNull: Boolean -> outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), isNull) } }
+                assertEquals("Any", run(false), name)
+                assertEquals(NullPointerException::class.java, run(true), name)
+            }
+        }
+    }
+
+    /** Kotlin knows the annotations of some libraries; what it makes of another one is up to its settings. */
+    @Test
+    fun annotationsOfAParameterTellWhetherItTakesNull() {
+        val retained = "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)"
+        val sources = mapOf(
+            "Constraint" to "$retained public @interface Constraint {}",
+            "NotNull" to "@Constraint $retained public @interface NotNull {}",
+            "NonNull" to "$retained public @interface NonNull {}",
+            "Nullable" to "$retained public @interface Nullable {}",
+            "Annotated" to """public interface Annotated {
+                void known(@org.jspecify.annotations.NonNull Object value);
+                void other(@NonNull Object value);
+                void validated(@NotNull Object value);
+                void nullable(@Nullable Object value);
+            }""")
+        withCompiledJava(sources) { _, loader ->
+            val methods = loader.loadClass("Annotated").methods.associate { it.name to annotationsAllowNull(it, 0) }
+            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "nullable" to true), methods)
+        }
+    }
+
     /** An integer beside a long is an `Integer` for a Kotlin function too, and its null is passed on. */
     @Test
     fun nullBesideALongIsPassedToAKotlinFunction() {
@@ -550,16 +597,21 @@ class ArgumentOverloadTest {
     /** The types of a generic signature need not be there, as they are not to call the method. */
     @Test
     fun missingTypeOfASignatureTellsNothing() {
-        val directory = Files.createTempDirectory("sourcegen-missing-type")
-        try {
-            val sources = mapOf("Missing" to "public class Missing {}",
-                "Owner" to "public class Owner { public static void take(java.util.List<Missing> value) {} }")
-                .map { (name, source) -> directory.resolve("$name.java").also { Files.writeString(it, source) }.toString() }
-            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", directory.toString(), *sources.toTypedArray()))
+        val sources = mapOf("Missing" to "public class Missing {}",
+            "Owner" to "public class Owner { public static void take(java.util.List<Missing> value) {} }")
+        withCompiledJava(sources) { directory, loader ->
             Files.delete(directory.resolve("Missing.class"))
-            URLClassLoader(arrayOf(directory.toUri().toURL()), null).use { loader ->
-                assertEquals(true, annotationsAllowNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
-            }
+            assertEquals(true, annotationsAllowNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
+        }
+    }
+
+    private fun withCompiledJava(sources: Map<String, String>, action: (Path, ClassLoader) -> Unit) {
+        val directory = Files.createTempDirectory("sourcegen-java")
+        try {
+            val files = sources.map { (name, source) -> directory.resolve("$name.java").also { Files.writeString(it, source) }.toString() }
+            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-classpath", System.getProperty("java.class.path"),
+                "-d", directory.toString(), *files.toTypedArray()))
+            URLClassLoader(arrayOf(directory.toUri().toURL()), javaClass.classLoader).use { action(directory, it) }
         } finally {
             directory.toFile().deleteRecursively()
         }

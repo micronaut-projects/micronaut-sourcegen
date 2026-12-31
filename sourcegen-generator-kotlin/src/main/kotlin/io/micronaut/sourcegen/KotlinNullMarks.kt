@@ -30,6 +30,14 @@ import java.lang.reflect.Executable
 
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull")
 private val NULLABLE = setOf("Nullable", "CheckForNull")
+
+/** The packages of the annotations Kotlin knows a type that is not nullable by, whatever its settings. */
+private val KOTLIN_NULLNESS_PACKAGES = setOf(
+    "org.jspecify.annotations", "org.jetbrains.annotations", "javax.annotation", "jakarta.annotation", "lombok",
+    "androidx.annotation", "android.annotation", "android.support.annotation", "com.android.annotations",
+    "edu.umd.cs.findbugs.annotations", "io.reactivex.annotations", "io.reactivex.rxjava3.annotations",
+    "org.checkerframework.checker.nullness.qual", "org.eclipse.jdt.annotation"
+)
 private val COMPILER_ANNOTATIONS = listOf("RuntimeInvisibleParameterAnnotations", "RuntimeInvisibleTypeAnnotations")
 private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
@@ -117,10 +125,14 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
 
 /** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
 internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
-    val annotations = executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index)
-    val annotated = annotations.mapNotNull(::allowsNull)
+    val annotations = (executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index))
+        .associateWith(::allowsNull)
+    val notNull = annotations.filterValues { it == false }.keys
     return when {
-        annotated.isNotEmpty() -> annotated.all { it }
+        notNull.any { it.annotationClass.java.packageName in KOTLIN_NULLNESS_PACKAGES } -> false
+        // The settings of the Kotlin compiler say whether it reads one of another library
+        notNull.isNotEmpty() -> null
+        annotations.containsValue(true) -> true
         isNullMarked(executable) -> false
         NAMES_NOT_NULL.get(executable.declaringClass) -> null
         else -> true
@@ -132,8 +144,8 @@ private fun allowsNull(annotation: Annotation): Boolean? {
     val type = annotation.annotationClass.java
     return when (type.simpleName) {
         in NULLABLE -> true
-        // `@Nonnull(when = When.MAYBE)` is of a value that can be null
-        in NOT_NULL -> type.declaredMethods.any { it.name == "when" && it.trySetAccessible() && it.invoke(annotation).toString() != "ALWAYS" }
+        // `@Nonnull(when = When.MAYBE)` is of a value that can be null, and the `@NotNull` of a validated one says nothing of its type
+        in NOT_NULL -> if (type.annotations.any { it.annotationClass.simpleName == "Constraint" }) null else type.declaredMethods.any { it.name == "when" && it.trySetAccessible() && it.invoke(annotation).toString() != "ALWAYS" }
         else -> null
     }
 }

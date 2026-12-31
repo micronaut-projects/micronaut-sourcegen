@@ -162,6 +162,34 @@ public final class DiffOverloads {
         }
     }
 
+    /** Overloads that take null, which only what validates them refuses. */
+    public static final class Validated {
+
+        private Validated() {
+        }
+
+        public static String nullable(@Validation.NotNull Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String nullable(Integer value) {
+            return "Integer";
+        }
+    }
+
+    /** The annotations of a library that validates values. */
+    private static final class Validation {
+
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface Constraint {
+        }
+
+        @Constraint
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface NotNull {
+        }
+    }
+
     /** When a value is not null, as in the annotations of JSR 305. */
     public enum When {
         ALWAYS, MAYBE

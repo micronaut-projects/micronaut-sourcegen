@@ -450,7 +450,7 @@ private fun KotlinWriteContext.selectedAs(
     val takesNull = if (type.isPrimitive || !canBeNull(argument)) false else takesNull(argument)
     val nullable = takesNull == true
     val operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
-    val bare = !nullable && !castSplits(value) && (takesNull == null || resultsInPlatformType(argument))
+    val bare = !nullable && !castSplits(value) && (takesNull == null || resultsInPlatformType(argument) && !canBeNullLiteral(value))
     (if (bare) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
 }
 
