@@ -296,7 +296,7 @@ internal object KotlinJavaMappings {
      * `kotlin.String.compareTo(String)`
      */
     fun isKotlinBuiltIn(owner: ClassTypeDef?): Boolean =
-        owner?.name == "java.lang.String" || owner?.name == "java.lang.Comparable"
+        owner?.name == JAVA_STRING || owner?.name == "java.lang.Comparable"
 
     /**
      * @param owner      The owner of a called method
@@ -304,7 +304,7 @@ internal object KotlinJavaMappings {
      * @return Whether Kotlin declares the method in the class it maps the owner onto: not `String.valueOf`, which is Java's
      */
     fun isKotlinMember(owner: ClassTypeDef?, methodName: String?): Boolean =
-        isKotlinBuiltIn(owner) && (owner?.name != "java.lang.String" || methodName in KOTLIN_STRING_MEMBERS)
+        isKotlinBuiltIn(owner) && (owner?.name != JAVA_STRING || methodName in KOTLIN_STRING_MEMBERS)
 
     /**
      * @param javaClass The name of a Java class
