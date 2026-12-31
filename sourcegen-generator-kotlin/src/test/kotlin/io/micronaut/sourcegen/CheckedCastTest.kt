@@ -15,21 +15,29 @@
  */
 package io.micronaut.sourcegen
 
+import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
 import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.KotlinCompileAssertions.writeBody
+import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.ExpressionDef
 import io.micronaut.sourcegen.model.ExpressionDef.constant
+import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
+import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.function.ThrowingSupplier
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import java.math.BigDecimal
+import java.time.Duration
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicInteger
+import javax.lang.model.element.Modifier
 
 /**
  * Casts the JVM checks are checked in Kotlin too, where the value is only checked for a type, stored in an array, or is
@@ -176,6 +184,10 @@ class CheckedCastTest {
             if (type.isNullable) {
                 assertEquals(null, run(null) { _, operand -> operand })
             }
+            // A type that is not compiled yet is none of a value's of another type
+            assertEquals(FAILED, outcomeOf { runMethod(generated.name, type, listOf(TypeDef.Primitive.BOOLEAN, TypeDef.of(CharSequence::class.java)), true, "a") { _, (flag, text) ->
+                composition.of(flag, text, generated).returning()
+            } })
             for ((array, expected) in mapOf(generated.array() to FAILED, STRING.array() to 1)) {
                 assertEquals(expected, outcomeOf { runMethod(generated.name, type, listOf(TypeDef.Primitive.BOOLEAN, type), true, arrayOf("a")) { _, (flag, operand) ->
                     composition.of(flag, operand, array).returning()
@@ -254,6 +266,185 @@ class CheckedCastTest {
             assertEquals(expected, runMethod("test.Narrowed", TypeDef.OBJECT, listOf(type), 257) { _, (number) ->
                 number.cast(ClassTypeDef.of(Byte::class.javaObjectType)).cast(long).returning()
             })
+        }
+    }
+
+    /** Both of two casts are checked: the Java generator leaves the first out, so that the differential suite cannot compare them. */
+    @Test
+    fun eachOfTwoCastsIsChecked() {
+        val types = listOf(Any::class, Number::class, Int::class, Long::class, String::class, CharSequence::class, List::class).map { it.javaObjectType }
+        for (first in types) {
+            for (second in types) {
+                for (value in listOf(5, 6L, "a", StringBuilder("a"), listOf("a"))) {
+                    // One box is converted to another
+                    val converted = if (first == Int::class.javaObjectType && second == Long::class.javaObjectType) (value as? Int)?.toLong() ?: value
+                        else if (first == Long::class.javaObjectType && second == Int::class.javaObjectType) (value as? Long)?.toInt() ?: value
+                        else value
+                    val passes = first.isInstance(value) && second.isInstance(converted)
+                    val name = "$value to ${first.simpleName} and to ${second.simpleName}"
+                    val cast = { operand: ExpressionDef -> operand.cast(ClassTypeDef.of(first)).cast(ClassTypeDef.of(second)) }
+                    assertEquals(if (passes) converted else FAILED, outcomeOf {
+                        runMethod("test.Casts", TypeDef.OBJECT, listOf(TypeDef.OBJECT), value) { _, (operand) -> cast(operand).returning() }
+                    }, name)
+                    assertEquals(if (passes) value is Number else FAILED, outcomeOf {
+                        runMethod("test.Casts", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT), value) { _, (operand) ->
+                            cast(operand).instanceOf(ClassTypeDef.of(Number::class.java)).returning()
+                        }
+                    }, "$name, checked for Number")
+                }
+            }
+        }
+    }
+
+    /** A null passes every cast where the result can be null, also one to a type that is not nullable. */
+    @Test
+    fun nullPassesTheCasts() {
+        val nullable = TypeDef.OBJECT.makeNullable()
+        val casts = listOf<(ExpressionDef) -> ExpressionDef>(
+            { it.cast(STRING) },
+            { it.cast(STRING).cast(TypeDef.OBJECT) },
+            { it.cast(STRING).cast(nullable) },
+            { it.cast(STRING.makeNullable()).cast(nullable) }
+        )
+        for (cast in casts) {
+            for ((value, expected) in mapOf(null to null, "a" to "a", 5 to FAILED)) {
+                assertEquals(expected, outcomeOf {
+                    runMethod("test.Nulls", nullable, listOf(nullable), value) { _, (operand) -> cast(operand).returning() }
+                })
+                assertEquals(expected, outcomeOf {
+                    runMethod("test.Nulls", nullable, listOf(nullable), value) { _, (operand) ->
+                        val local = VariableDef.Local("local", nullable)
+                        StatementDef.multi(StatementDef.DefineAndAssign(local, cast(operand)), local.returning())
+                    }
+                })
+            }
+        }
+    }
+
+    /** A cast to a type variable is checked for its bound, also where the variable is only named. */
+    @Test
+    fun castToATypeVariableIsChecked() {
+        val declared = TypeDef.TypeVariable("T", listOf(NUMBER))
+        val run = { returns: TypeDef, value: Any, body: (ExpressionDef) -> ExpressionDef -> outcomeOf {
+            val method = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(returns).addTypeVariable(declared)
+                .addParameter("p0", TypeDef.OBJECT).build { _, (operand) -> body(operand).returning() }
+            invokeRun(ClassDef.builder("test.Bound").addModifiers(Modifier.PUBLIC).addMethod(method).build(), value)
+        } }
+        for (variable in listOf(declared, TypeDef.TypeVariable("T"))) {
+            for ((value, passes) in mapOf(5 to true, "a" to false)) {
+                for (cast in listOf<(ExpressionDef) -> ExpressionDef>({ it.cast(variable) }, { it.cast(variable).cast(TypeDef.OBJECT) })) {
+                    assertEquals(if (passes) true else FAILED, run(TypeDef.Primitive.BOOLEAN, value) { cast(it).instanceOf(NUMBER) })
+                    assertEquals(if (passes) value else FAILED, run(TypeDef.OBJECT, value) { cast(it) })
+                }
+                for (composition in compositions()) {
+                    assertEquals(if (passes) value else FAILED, run(variable, value) { composition.of(ExpressionDef.trueValue(), it, variable) }, composition.toString())
+                }
+            }
+        }
+    }
+
+    /** A char is no Number, though it is converted to one. */
+    @Test
+    fun castOfACharToANumberIsChecked() {
+        val character = ClassTypeDef.of(Char::class.javaObjectType)
+        for (value in listOf('A', 5)) {
+            assertEquals(FAILED, outcomeOf { runMethod("test.Char", TypeDef.Primitive.INT, listOf(TypeDef.OBJECT), value) { _, (operand) ->
+                operand.cast(character).cast(NUMBER).cast(TypeDef.Primitive.INT).returning()
+            } })
+        }
+        assertEquals(FAILED, outcomeOf { runMethod("test.Char", TypeDef.Primitive.INT, listOf(character), 'A') { _, (operand) ->
+            operand.cast(TypeDef.OBJECT).cast(NUMBER).cast(TypeDef.Primitive.INT).returning()
+        } })
+    }
+
+    /** The box of a number is no null, so that its cast is written where none is taken. */
+    @ParameterizedTest
+    @MethodSource("compositions")
+    fun boxIsCastWhereNoNullIsTaken(composition: Composition) {
+        val five = ClassTypeDef.of(Int::class.javaObjectType).invokeStatic("valueOf", INTEGER, constant(5))
+        for (box in listOf<(ExpressionDef) -> ExpressionDef>({ five }, { it })) {
+            for (flag in listOf(true, false)) {
+                assertEquals(FAILED, outcomeOf { runMethod("test.NoNull", TypeDef.OBJECT, listOf(TypeDef.Primitive.BOOLEAN, INTEGER), flag, 5) { _, (condition, parameter) ->
+                    val local = VariableDef.Local("chosen", STRING)
+                    StatementDef.multi(StatementDef.DefineAndAssign(local, composition.of(condition, box(parameter), STRING)), local.returning())
+                } })
+                assertEquals(FAILED, outcomeOf { runMethod("test.NoNull", TypeDef.OBJECT, listOf(TypeDef.Primitive.BOOLEAN, INTEGER), flag, 5) { _, (condition, parameter) ->
+                    composition.of(condition, box(parameter), STRING).returning()
+                } })
+                assertEquals(FAILED, outcomeOf { runTaking(flag, 5) { condition, parameter -> composition.of(condition, box(parameter), STRING) } })
+            }
+        }
+    }
+
+    /** A case that yields early is typed as nullable where the null of a result passes its cast. */
+    @Test
+    fun nullableResultOfALambdaIsCast() {
+        val text = ClassTypeDef.of(CharSequence::class.java).makeNullable()
+        for ((value, expected) in mapOf("a" to "a", StringBuilder("a") to FAILED)) {
+            assertEquals(expected, outcomeOf { runMethod("test.Lambda", TypeDef.OBJECT, listOf(TypeDef.Primitive.BOOLEAN, text), true, value) { _, (flag, sequence) ->
+                val yielding = ExpressionDef.SwitchYieldCase(STRING, StatementDef.multi(
+                    flag.isTrue.doIf(sequence.returning()), ExpressionDef.Constant(TypeDef.OBJECT, "b").returning()))
+                val local = VariableDef.Local("chosen", STRING)
+                StatementDef.multi(StatementDef.DefineAndAssign(local, switched(flag, yielding, constant("c"), STRING)), local.returning())
+            } })
+        }
+    }
+
+    /** Runs a method that passes a value to one of the same class, which takes no null. */
+    private fun runTaking(flag: Boolean, box: Int, value: (ExpressionDef, ExpressionDef) -> ExpressionDef): Any? {
+        val take = MethodDef.builder("take").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("p0", TypeDef.OBJECT)
+            .build { _, (operand) -> operand.returning() }
+        val run = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+            .addParameter("p0", TypeDef.Primitive.BOOLEAN).addParameter("p1", INTEGER)
+            .build { self, (condition, parameter) -> self.invoke(take, value(condition, parameter)).returning() }
+        return invokeRun(ClassDef.builder("test.Taking").addModifiers(Modifier.PUBLIC).addMethod(take).addMethod(run).build(), flag, box)
+    }
+
+    /** The null of a box passes the cast of a result, where it is an element of varargs. */
+    @ParameterizedTest
+    @MethodSource("compositions")
+    fun nullOfABoxPassesTheCastOfAnElement(composition: Composition) {
+        for ((value, expected) in mapOf(null to listOf(null), 5 to FAILED)) {
+            assertEquals(expected, outcomeOf { runMethod("test.Elements", TypeDef.OBJECT, listOf(TypeDef.Primitive.BOOLEAN, INTEGER), true, value) { _, (flag, box) ->
+                ClassTypeDef.of(Arrays::class.java).invokeStatic("asList", listOf(TypeDef.OBJECT.array()), TypeDef.of(List::class.java), listOf(composition.of(flag, box, STRING))).returning()
+            } })
+        }
+    }
+
+    /** A long chain of casts is written in no time. */
+    @Test
+    fun chainOfCastsIsReadOnce() {
+        val chain = { operand: ExpressionDef -> (1..40).fold(operand.cast(STRING) as ExpressionDef) { cast, i -> cast.cast(if (i % 2 == 0) TypeDef.OBJECT else TypeDef.of(CharSequence::class.java)) } }
+        for ((value, expected) in mapOf("a" to "a", StringBuilder("a") to FAILED)) {
+            assertEquals(expected, assertTimeoutPreemptively(Duration.ofMinutes(1), ThrowingSupplier {
+                outcomeOf { runMethod("test.Chain", TypeDef.OBJECT, listOf(TypeDef.OBJECT), value) { _, (operand) -> chain(operand).returning() } }
+            }))
+        }
+    }
+
+    /** The first of two casts is checked, whatever the second is to. */
+    @Test
+    fun castBelowAnotherIsChecked() {
+        val run = { value: Any?, type: TypeDef, body: (ExpressionDef) -> ExpressionDef -> outcomeOf {
+            runMethod("test.Nested", type, listOf(TypeDef.OBJECT.makeNullable()), value) { _, (operand) -> body(operand).returning() }
+        } }
+        val number = ClassTypeDef.of(Number::class.java)
+        for ((value, expected) in mapOf("a" to false, 5 to FAILED)) {
+            assertEquals(expected, run(value, TypeDef.Primitive.BOOLEAN) { it.cast(STRING).cast(TypeDef.OBJECT).instanceOf(number) })
+        }
+        for ((value, expected) in mapOf("a" to true, 5 to FAILED, null to false)) {
+            assertEquals(expected, run(value, TypeDef.Primitive.BOOLEAN) { it.cast(STRING).cast(TypeDef.OBJECT).instanceOf(STRING) })
+        }
+        for (boxed in listOf(INTEGER, INTEGER.makeNullable())) {
+            for ((value, expected) in mapOf(5 to 5, 6L to FAILED, "a" to FAILED, null to NullPointerException::class.java)) {
+                assertEquals(expected, run(value, TypeDef.Primitive.INT) { it.cast(boxed).cast(TypeDef.Primitive.INT) })
+            }
+        }
+        for ((value, expected) in mapOf("a" to "a", StringBuilder("a") to FAILED, null to null)) {
+            assertEquals(expected, run(value, TypeDef.OBJECT.makeNullable()) { it.cast(STRING.makeNullable()).cast(ClassTypeDef.of(CharSequence::class.java).makeNullable()) })
+            assertEquals(expected?.let { if (it == "a") listOf("a") else it } ?: listOf(null), run(value, TypeDef.OBJECT) {
+                TypeDef.OBJECT.makeNullable().array().instantiate(it.cast(STRING.makeNullable()).cast(TypeDef.OBJECT.makeNullable()))
+            }.let { if (it is Array<*>) it.toList() else it })
         }
     }
 

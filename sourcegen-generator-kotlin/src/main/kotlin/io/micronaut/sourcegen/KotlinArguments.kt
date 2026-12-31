@@ -640,6 +640,9 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
         // An element keeps its type, which can be the one of a variable of the method
         return checkedElement(result, rendered, asType(result.type(), objectDef, methodDef))
     }
+    if (castsNullableResult(result) && takesNull(argument) == false) {
+        return CodeBlock.of("(%L)!!", rendered)
+    }
     if (valueType.isPrimitive || calleeOf(result, objectDef) == null) {
         return rendered
     }

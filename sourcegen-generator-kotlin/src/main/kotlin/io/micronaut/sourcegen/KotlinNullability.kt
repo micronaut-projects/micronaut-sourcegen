@@ -583,7 +583,7 @@ internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
 internal fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
     var operand = value
     while (operand is Cast) {
-        val cast = collapseNestedCasts(operand.expressionDef)
+        val cast = collapseNestedCasts(operand.expressionDef, operand.type)
         if (operand.type != cast.type()) {
             break
         }
