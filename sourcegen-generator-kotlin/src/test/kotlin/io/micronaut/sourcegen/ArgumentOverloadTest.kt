@@ -138,11 +138,14 @@ class ArgumentOverloadTest {
         val variable = TypeDef.variable("T", sequence, TypeDef.of(java.io.Serializable::class.java))
         val both = MethodDef.builder("both").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(variable)
             .addParameter("value", variable).returns(TypeDef.STRING).build()
-        assertEquals("text", runWithField(TypeDef.OBJECT, "text") { field ->
-            StatementDef.multi(
-                field.instanceOf(sequence).isFalse.doIf(constant("no text").returning()),
-                ClassTypeDef.of(Generics::class.java).invokeStatic(both, field).returning())
-        })
+        val arguments = listOf<(ExpressionDef) -> ExpressionDef>({ it }, { ExpressionDef.IfElse(it.instanceOf(STRING_TYPE), it, it, TypeDef.OBJECT) })
+        for (argument in arguments) {
+            assertEquals("text", runWithField(TypeDef.OBJECT, "text") { field ->
+                StatementDef.multi(
+                    field.instanceOf(sequence).isFalse.doIf(constant("no text").returning()),
+                    ClassTypeDef.of(Generics::class.java).invokeStatic(both, argument(field)).returning())
+            })
+        }
     }
 
     /** Runs the method of a class with a final field of the type, which holds the value. */

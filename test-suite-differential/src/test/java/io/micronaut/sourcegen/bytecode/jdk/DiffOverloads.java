@@ -15,6 +15,8 @@
  */
 package io.micronaut.sourcegen.bytecode.jdk;
 
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.NullUnmarked;
 
 import java.util.Arrays;
@@ -101,7 +103,31 @@ public final class DiffOverloads {
         return values.stream().map(DiffOverloads::classOf).toList().toString();
     }
 
+    public static String notNull(@NonNull Object value) {
+        return "Object " + classOf(value);
+    }
+
+    public static String notNull(Integer value) {
+        return "Integer";
+    }
+
     private static String classOf(Object value) {
         return value == null ? "null" : value.getClass().getSimpleName();
+    }
+
+    /** Overloads that take no null. */
+    @NullMarked
+    public static final class Marked {
+
+        private Marked() {
+        }
+
+        public static String notNull(Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String notNull(Integer value) {
+            return "Integer";
+        }
     }
 }

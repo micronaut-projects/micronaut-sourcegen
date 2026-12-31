@@ -89,6 +89,7 @@ final class DiffArguments {
             contexts(cls).forEach((context, body) -> checkedValues().forEach((name, argument) ->
                 overloads(m, name + ", " + context + " " + cls.getSimpleName(), INPUTS, body, argument)));
         }
+        notNull(m);
         numbersAndArrays(m);
         inferred(m);
     }
@@ -154,6 +155,20 @@ final class DiffArguments {
         added(m, name + " to a constructor", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.instantiate(object, argument.apply(v)).invoke("constructor", TypeDef.STRING));
         added(m, name + " as a second argument", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.instantiate(object, constant("a"))
             .invoke("second", List.of(TypeDef.Primitive.INT, TypeDef.OBJECT), TypeDef.STRING, List.of(constant(1), argument.apply(v))));
+    }
+
+    /** Values a source language can know as nullable, for a parameter annotated not to be null, itself or by its class. */
+    private static void notNull(DiffModels m) {
+        ClassTypeDef integer = ClassTypeDef.of(Integer.class);
+        Map<String, Expression> arguments = new LinkedHashMap<>();
+        arguments.put("Integer parameter", Values::integer);
+        arguments.put("Integer parameter it checks or itself", v -> new ExpressionDef.IfElse(v.integer.instanceOf(integer), v.integer, v.integer, INTEGER));
+        arguments.put("Integer or Long parameter", v -> either(v.flag, v.integer, v.aLong));
+        Context checked = (v, call) -> StatementDef.multi(
+            v.integer.instanceOf(integer).isFalse().doIf(constant("other").returning()), call.apply(v).returning());
+        arguments.forEach((name, argument) -> List.of(DiffOverloads.class, DiffOverloads.Marked.class).forEach(owner ->
+            added(m, name + " to a parameter that is not null of " + owner.getSimpleName(), TypeDef.OBJECT, INPUTS, checked, v ->
+                ClassTypeDef.of(owner).invokeStatic("notNull", List.of(TypeDef.OBJECT), TypeDef.STRING, argument.apply(v)))));
     }
 
     /** A checked number that is converted to a primitive, and a checked field of an array that is spread. */
