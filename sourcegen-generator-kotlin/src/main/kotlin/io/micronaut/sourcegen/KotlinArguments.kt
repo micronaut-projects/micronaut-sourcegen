@@ -321,6 +321,9 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
         && (smartCast != null || passed === value && smartCastKey(value)?.let { scope.isSmartCast(it) } == true)
 }
 
+private val COVARIANT_TYPES = setOf("java.lang.Iterable", "java.util.Iterator", "java.util.ListIterator", "java.util.Collection", "java.util.List",
+    "java.util.Set", "java.util.Map")
+
 /** The rules of an argument, in order: the first that writes it applies, and the last writes any. */
 private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> = listOf(
     KotlinWriteContext::narrowedParameterArgument,
@@ -614,24 +617,29 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
 }
 
 /**
- * The result of a generated method that is the variable it infers of a value that can be null, asserted where the parameter
- * takes none, or is one of a Kotlin function nothing is known of: it would not compile. A variable of the invoked method
- * takes null but for its bounds and the type another argument gives it.
+ * The result of a call that can be null, asserted where the parameter takes none. The one of a generated method that is the
+ * variable it infers is asserted too where a Kotlin function nothing is known of takes it: it would not compile. A variable
+ * of the invoked method takes null but for its bounds and the type another argument gives it.
  */
 private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
-    if (vararg || !valueType.isNullable || !returnsVariable(result, objectDef)) {
+    if (vararg || !valueType.isNullable || result !is InvokeInstanceMethod && result !is InvokeStaticMethod) {
         return rendered
     }
     val variable = call.inferredVariable(index)
-    val fixed = variable != null && call.fixedTypes(variable).any { !it.isNullable }
+    val fixed = variable != null && call.values.indices.any { other ->
+        fixedType(call.declaredTypes!![other], call.values[other].type(), variable)?.isNullable == false && !isCovariant(call.declaredTypes[other])
+    }
     val refused = when (takesNull(argument)) {
         true -> false
-        false -> variable == null || fixed || isBoundedVariable(variable, call)
-        null -> (variable == null || fixed)
+        false -> variable == null || returnsVariable(result, objectDef) && (fixed || isBoundedVariable(variable, call))
+        null -> (variable == null || fixed) && returnsVariable(result, objectDef)
             && (KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup()))
     }
     if (refused) CodeBlock.of("%L!!", rendered) else rendered
 }
+
+/** Whether Kotlin maps a type to one whose elements are covariant: a `List<String>` is a `List<String?>`. */
+private fun isCovariant(type: TypeDef): Boolean = (TypeHierarchy.unwrap(type) as? ClassTypeDef.Parameterized)?.rawType?.name in COVARIANT_TYPES
 
 /** Whether a value is the result of a generated method that returns a variable it declares. */
 private fun KotlinWriteContext.returnsVariable(value: ExpressionDef, objectDef: ObjectDef?): Boolean {

@@ -274,6 +274,10 @@ class ArgumentOverloadTest {
         definitionBuilder.addMethod(MethodDef.builder("fixed").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
             .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), variable)).returns(TypeDef.OBJECT)
             .build { _, _ -> constant("text").returning() })
+        val strings = TypeDef.parameterized(List::class.java, String::class.java)
+        definitionBuilder.addMethod(MethodDef.builder("covariant").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+            .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(List::class.java), variable)).returns(TypeDef.STRING)
+            .build { _, (value) -> ClassTypeDef.of(Objects::class.java).invokeStatic("toString", listOf(TypeDef.OBJECT), TypeDef.STRING, value).returning() })
         val consumers = mapOf<String, (VariableDef.This, ExpressionDef) -> ExpressionDef>(
             "generated" to { self, value -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(value)) },
             "compiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
@@ -283,6 +287,8 @@ class ArgumentOverloadTest {
             "unboundedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("unbounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
             "fixed" to { self, value -> self.invoke("fixed", listOf(TypeDef.OBJECT, objects), TypeDef.OBJECT,
                 listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("other", objects))) },
+            "covariantRun" to { self, value -> self.invoke("covariant", listOf(TypeDef.OBJECT, strings), TypeDef.STRING,
+                listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))) },
             "fixedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, objects), TypeDef.STRING, value,
                 ClassTypeDef.of(Generics::class.java).invokeStatic("other", objects)) },
             "equality" to { _, value -> STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING,
@@ -293,16 +299,19 @@ class ArgumentOverloadTest {
                 .build { self, (flag) -> consume(self, self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
                     listOf(either(flag, constant("text"), nullValue())))).returning() })
         }
+        definitionBuilder.addMethod(MethodDef.builder("maybe").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
+            .build { self, (flag) -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(
+                ClassTypeDef.of(Generics::class.java).invokeStatic("maybe", listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING.makeNullable(), flag))).returning() })
         val definition = definitionBuilder.build()
         compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
             fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
             assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
-            for ((name, result) in mapOf("generated" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
+            for ((name, result) in mapOf("generated" to "text", "maybe" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
                 "fixed" to "text", "fixedCompiled" to "variable")) {
                 assertEquals(listOf(result, NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
             }
-            for (name in listOf("nullable", "unboundedCompiled")) {
+            for (name in listOf("nullable", "unboundedCompiled", "covariantRun")) {
                 assertEquals(listOf("text", "null"), listOf(outcome(name, true), outcome(name, false)), name)
             }
             assertEquals(listOf("true", "false"), listOf(outcome("equality", true), outcome("equality", false)))
@@ -616,6 +625,7 @@ class ArgumentOverloadTest {
             @JvmStatic fun <T> listed(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
             @JvmStatic fun listed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: List<String>): String = "CharSequence"
             @JvmStatic fun consume(value: Any): Any = value
+            @JvmStatic fun maybe(flag: Boolean): String? = if (flag) "text" else null
             @JvmStatic fun <T> strict(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
             @JvmStatic fun strict(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<String>): String = "String"
             @JvmStatic fun <T : Any> bounded(value: T): Any = value
