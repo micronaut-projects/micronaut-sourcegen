@@ -619,9 +619,9 @@ internal fun KotlinWriteContext.typedResult(
         isSupertypeConstant(result) -> CodeBlock.of(AS_FORMAT, rendered, castType(false))
         result is SwitchYieldCase -> rendered
         typesLiterals && isIntegerLiteral(result) ->
-            CodeBlock.of(AS_FORMAT, castOperand(result, rendered), castType(anyResult(result, ::isNullLiteral)))
+            CodeBlock.of(AS_FORMAT, castOperand(result, rendered), castType(canBeNullLiteral(result)))
         result.type() != type && resultsInTypedLiteral(result, methodDef, objectDef, scope) ->
-            CodeBlock.of(AS_FORMAT, castOperand(result, rendered), castType(acceptsNull || anyResult(result, ::isNullLiteral)))
+            CodeBlock.of(AS_FORMAT, castOperand(result, rendered), castType(acceptsNull || canBeNullLiteral(result)))
         else -> rendered
     }
 }
@@ -756,7 +756,7 @@ private fun KotlinWriteContext.renderYieldingLambda(
         || retypesIntegerLiterals(literals, expressionDef.type, methodDef, objectDef, caseScope)) {
         // Typed as the model has it, and not by the literals it returns
         val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
-        val nullable = returned.any { isNullLiteral(it) } || literals.any { anyResult(it, ::isNullLiteral) }
+        val nullable = returned.any { isNullLiteral(it) } || literals.any { canBeNullLiteral(it) }
         builder.add("kotlin.run<%T> %L@{\n", if (nullable) type.copy(nullable = true) else type, label)
     } else {
         builder.add("kotlin.run %L@{\n", label)

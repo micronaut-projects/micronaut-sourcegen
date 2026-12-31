@@ -461,8 +461,12 @@ internal fun resultsOf(value: ExpressionDef): List<ExpressionDef> = when (value)
 
 /** Whether a value is a conditional or a switch that results in `null`, also in a nested one. */
 internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCasts(value).let { conditional ->
-    !conditional.type().isPrimitive && resultsOf(conditional).isNotEmpty() && anyResult(conditional, ::isNullLiteral)
+    !conditional.type().isPrimitive && resultsOf(conditional).any(::canBeNullLiteral)
 }
+
+/** Whether a value is `null`, or a conditional or a switch one of whose results is, also of a nested one. */
+internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
+    isNullLiteral(value) || resultsOf(withoutUnwrittenCasts(value)).any(::canBeNullLiteral)
 
 /** A value without the casts to the type it already has, which are not written. */
 private fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {

@@ -67,6 +67,19 @@ class ConditionalTypeTest {
         assertEquals(NullPointerException::class.java, case.run(false))
     }
 
+    /** The null of a conditional that is cast beside a long, as its int is, passes the cast, also where it is cast to its own type. */
+    @Test
+    fun nullBesideATypedLiteralIsAResult() {
+        for (cast in listOf(false, true)) {
+            val result = ResultCase("nested null", TypeDef.OBJECT, 5) { p ->
+                val nested = ExpressionDef.IfElse(p[0].isTrue, constant(5), nullValue(), TypeDef.OBJECT)
+                ExpressionDef.IfElse(ExpressionDef.trueValue().isTrue, if (cast) nested.cast(TypeDef.OBJECT) else nested, constant(6L), TypeDef.OBJECT)
+            }
+            assertEquals(5, result.run(true))
+            assertEquals(null, result.run(false))
+        }
+    }
+
     /** The hash code of a null result is 0, as `Objects.hashCode` says. */
     @Test
     fun hashCodeOfANullResult() {
@@ -214,6 +227,11 @@ class ConditionalTypeTest {
                 ResultCase("a method", TypeDef.Primitive.INT, 3) { p -> text(p).invoke("length", TypeDef.Primitive.INT) },
                 ResultCase("a method of a nested conditional", TypeDef.Primitive.INT, 3) { p ->
                     p[0].isTrue.doIfElse(text(p), text(p)).invoke("length", TypeDef.Primitive.INT) },
+                ResultCase("a method of a nested conditional cast to its own type", TypeDef.Primitive.INT, 3) { p ->
+                    // Such a cast is not written
+                    val nested = ExpressionDef.IfElse(p[0].isTrue, constant("abc"), nullValue(), TypeDef.STRING).cast(TypeDef.STRING)
+                    ExpressionDef.IfElse(ExpressionDef.trueValue().isTrue, nested, constant("a"), TypeDef.STRING)
+                        .invoke("length", TypeDef.Primitive.INT) },
                 ResultCase("a method of a switch", TypeDef.Primitive.INT, 3) { p ->
                     p[0].isTrue.doIfElse(ONE, constant(2)).asExpressionSwitch(TypeDef.STRING, mapOf(ONE to constant("abc")), nullValue())
                         .invoke("length", TypeDef.Primitive.INT) },
