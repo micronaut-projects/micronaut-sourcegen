@@ -140,16 +140,7 @@ internal fun KotlinWriteContext.renderConstantExpression(
 private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: Any, scope: KotlinRenderScope): CodeBlock {
     val literal = if (value is Class<*>) TypeDef.of(value) else value as? TypeDef
     if (literal != null) {
-        // A class literal names the class, without type arguments
-        val literalType = TypeHierarchy.unwrap(literal).let { (it as? ClassTypeDef.Parameterized)?.rawType ?: it }
-        if (literalType == TypeDef.VOID) {
-            // Kotlin has no literal for void: the class of its Unit is another
-            return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
-        }
-        // The class of an Int is the one of the primitive, unless asked for the one of the box
-        return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
-            if (literalType is ClassTypeDef && literalType !is ClassTypeDef.Parameterized && TypeHierarchy.enclosingOf(literalType) == null) asClassName(literalType)
-            else asType(literal, null))
+        return renderClassLiteral(literal)
     }
     val name = type.name
     return if (ClassUtils.isJavaLangType(name)) {
@@ -168,6 +159,19 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
     } else {
         CodeBlock.of("%L", value)
     }
+}
+
+/** A class literal, which names the class without type arguments. */
+private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
+    val literalType = TypeHierarchy.unwrap(literal).let { (it as? ClassTypeDef.Parameterized)?.rawType ?: it }
+    if (literalType == TypeDef.VOID) {
+        // Kotlin has no literal for void: the class of its Unit is another
+        return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
+    }
+    // The class of an Int is the one of the primitive, unless asked for the one of the box
+    return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
+        if (literalType is ClassTypeDef && literalType !is ClassTypeDef.Parameterized && TypeHierarchy.enclosingOf(literalType) == null) asClassName(literalType)
+        else asType(literal, null))
 }
 
 /**

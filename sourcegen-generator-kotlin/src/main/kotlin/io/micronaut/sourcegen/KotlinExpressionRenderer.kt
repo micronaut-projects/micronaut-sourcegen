@@ -74,7 +74,7 @@ internal fun KotlinWriteContext.renderVariableConstant(
         return null
     }
     val variable = asType(target, objectDef, methodDef) as? TypeVariableName ?: return null
-    return CodeBlock.of("%L as %T", renderExpressionCode(objectDef, methodDef, scope, value), variable)
+    return CodeBlock.of(AS_FORMAT, renderExpressionCode(objectDef, methodDef, scope, value), variable)
 }
 
 private fun KotlinWriteContext.renderNewInstance(
@@ -433,18 +433,14 @@ private fun KotlinWriteContext.renderCast(
     if (castType is TypeDef.Primitive && castType.isNumber && !exp.type().isPrimitive && !isNullLiteral(exp)) {
         // The bytecode unboxes a reference through Number, which converts any number: `as Int` only takes
         // an Integer
-        val operand = if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(rendered) else rendered
-        return CodeBlock.of("(%L as %T)%L", operand, NUMBER, KotlinConversions.numberConversion(castType))
+        return CodeBlock.of("(%L as %T)%L", castOperand(exp, rendered), NUMBER, KotlinConversions.numberConversion(castType))
     }
-    val codeBuilder = CodeBlock.builder()
-    if (requiresCastOperandParentheses(unwrapCasts(exp))) {
-        codeBuilder.add(addParentheses(rendered))
-    } else {
-        codeBuilder.add(rendered)
-    }
-    codeBuilder.add(" as %T", asType(castType, objectDef, methodDef))
-    return codeBuilder.build()
+    return castOperand(exp, rendered).toBuilder().add(" as %T", asType(castType, objectDef, methodDef)).build()
 }
+
+/** The operand of a cast, in parentheses where the cast binds tighter than the expression. */
+private fun castOperand(exp: ExpressionDef, rendered: CodeBlock): CodeBlock =
+    if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(rendered) else rendered
 
 /** The numeric conversion of an operand, a member function: `p0.toFloat()`. */
 internal fun KotlinWriteContext.appendConversion(
@@ -457,7 +453,7 @@ internal fun KotlinWriteContext.appendConversion(
     var operand = rendered
     if (exp !is Constant && !exp.type().isPrimitive && anyResult(exp, ::isNullLiteral)) {
         // Kotlin calls no conversion on a conditional or a switch that can be null, which the cast fails for
-        return CodeBlock.of("(%L as %T)%L", if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(operand) else operand,
+        return CodeBlock.of("(%L as %T)%L", castOperand(exp, rendered),
             asType(exp.type(), objectDef, methodDef).copy(nullable = false), conversion)
     }
     if (requiresConversionTargetParentheses(unwrapCasts(exp))) {
@@ -487,9 +483,9 @@ private fun KotlinWriteContext.renderNullPassingCast(
     if (!maybeNull && raw.toString() == renderExpressionCode(objectDef, methodDef, scope, exp, castType).toString()) {
         return null
     }
-    val operand = if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(raw) else raw
+    val operand = castOperand(exp, raw)
     smartCastKey(exp)?.let { scope.markSmartCast(it) }
-    return CodeBlock.of("%L as %T", operand, asType(castType, objectDef, methodDef).copy(nullable = true))
+    return CodeBlock.of(AS_FORMAT, operand, asType(castType, objectDef, methodDef).copy(nullable = true))
 }
 
 private fun KotlinWriteContext.renderAnd(
@@ -605,7 +601,7 @@ internal fun KotlinWriteContext.typedResult(
 ): CodeBlock {
     val castType = { asKotlinComparable(asType(type, objectDef, methodDef)) }
     return when {
-        isSupertypeConstant(result) -> CodeBlock.of("%L as %T", rendered, castType())
+        isSupertypeConstant(result) -> CodeBlock.of(AS_FORMAT, rendered, castType())
         result !is SwitchYieldCase && result.type() != type && resultsInSupertypeConstant(result) ->
             CodeBlock.of("(%L) as %T", rendered, castType().let { if (acceptsNull || anyResult(result, ::isNullLiteral)) it.copy(nullable = true) else it })
         else -> rendered
@@ -633,8 +629,8 @@ private fun KotlinWriteContext.renderBranchCast(
 ): CodeBlock {
     val nullable = branchType !is TypeDef.Primitive && (branchType.isNullable || KotlinConversions.unboxed(branchType) != null)
     val rendered = renderExpressionCode(objectDef, methodDef, scope, branch, acceptsNull = nullable)
-    val operand = if (requiresCastOperandParentheses(unwrapCasts(branch))) addParentheses(rendered) else rendered
-    return CodeBlock.of("%L as %T", operand, asType(type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it })
+    val operand = castOperand(branch, rendered)
+    return CodeBlock.of(AS_FORMAT, operand, asType(type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it })
 }
 
 private fun KotlinWriteContext.renderSwitchExpression(
@@ -706,31 +702,41 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
         builder.unindent()
         builder.add("}")
     } else {
-        // A case yielding from a branch, or before its end, is a lambda whose returns are the case's value
-        val label = caseScope.allocate("yield")
-        caseScope.declare(label)
-        caseScope.returnLabel = label
-        val returned = yieldedBy(expressionDef)
-        if (returned.any { isSupertypeConstant(it) }) {
-            // Typed as the model has it, and not by the literals it returns
-            val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
-            builder.add("kotlin.run<%T> %L@{\n", if (returned.any { isNullLiteral(it) }) type.copy(nullable = true) else type, label)
-        } else {
-            builder.add("kotlin.run %L@{\n", label)
-        }
-        builder.indent()
-        for ((index, statementDef) in flatten.withIndex()) {
-            builder.add(renderStatementCodeBlock(objectDef, methodDef, caseScope, statementDef, index == flatten.size - 1))
-            if (Completion.KOTLIN.cannotCompleteNormally(statementDef)) {
-                break
-            }
-        }
-        builder.unindent()
-        builder.add("}")
+        builder.add(renderYieldingLambda(objectDef, methodDef, caseScope, expressionDef, flatten))
     }
     // Rendered as text, so that its statements are not nested in the enclosing one - and taken as it is,
     // whatever `%` it has
     return CodeBlock.of("%L", builder.build().toString())
+}
+
+/** A case yielding from a branch, or before its end, is a lambda whose returns are the case's value. */
+private fun KotlinWriteContext.renderYieldingLambda(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    caseScope: KotlinRenderScope,
+    expressionDef: SwitchYieldCase,
+    statements: List<StatementDef>
+): CodeBlock {
+    val label = caseScope.allocate("yield")
+    caseScope.declare(label)
+    caseScope.returnLabel = label
+    val builder = CodeBlock.builder()
+    val returned = yieldedBy(expressionDef)
+    if (returned.any { isSupertypeConstant(it) }) {
+        // Typed as the model has it, and not by the literals it returns
+        val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
+        builder.add("kotlin.run<%T> %L@{\n", if (returned.any { isNullLiteral(it) }) type.copy(nullable = true) else type, label)
+    } else {
+        builder.add("kotlin.run %L@{\n", label)
+    }
+    builder.indent()
+    for ((index, statementDef) in statements.withIndex()) {
+        builder.add(renderStatementCodeBlock(objectDef, methodDef, caseScope, statementDef, index == statements.size - 1))
+        if (Completion.KOTLIN.cannotCompleteNormally(statementDef)) {
+            break
+        }
+    }
+    return builder.unindent().add("}").build()
 }
 
 private fun KotlinWriteContext.renderIsTrue(
@@ -1229,24 +1235,9 @@ private fun KotlinWriteContext.renderStructuralEquality(
     other: ExpressionDef,
     negated: Boolean
 ): CodeBlock {
-    val type = instance.type()
     // An array compared with a primitive is converted to it, as a reference is
-    if (type.isArray && !TypeHierarchy.unwrap(other.type()).isPrimitive) {
-        val method = if (type is TypeDef.Array && type.dimensions > 1) {
-            ".contentDeepEquals("
-        } else {
-            ".contentEquals("
-        }
-        val builder = CodeBlock.builder()
-        if (negated) {
-            builder.add("!")
-        }
-        return builder
-            .add(renderExpressionWithParentheses(objectDef, methodDef, scope, instance))
-            .add(method)
-            .add(renderExpressionCode(objectDef, methodDef, scope, other))
-            .add(")")
-            .build()
+    if (instance.type().isArray && !TypeHierarchy.unwrap(other.type()).isPrimitive) {
+        return renderArrayEquality(objectDef, methodDef, scope, instance, other, negated)
     }
     val (left, right) = comparedAsPrimitives(instance, other)
     val references = !isNullLiteral(left) && !isNullLiteral(right) && !left.type().isPrimitive && !right.type().isPrimitive
@@ -1276,6 +1267,33 @@ private fun KotlinWriteContext.renderStructuralEquality(
         .add(renderOperand(left))
         .add(if (negated) " != " else " == ")
         .add(renderOperand(right))
+        .build()
+}
+
+/** The equality of the contents of two arrays, also of the arrays in one of several dimensions. */
+private fun KotlinWriteContext.renderArrayEquality(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    instance: ExpressionDef,
+    other: ExpressionDef,
+    negated: Boolean
+): CodeBlock {
+    val type = instance.type()
+    val method = if (type is TypeDef.Array && type.dimensions > 1) {
+        ".contentDeepEquals("
+    } else {
+        ".contentEquals("
+    }
+    val builder = CodeBlock.builder()
+    if (negated) {
+        builder.add("!")
+    }
+    return builder
+        .add(renderExpressionWithParentheses(objectDef, methodDef, scope, instance))
+        .add(method)
+        .add(renderExpressionCode(objectDef, methodDef, scope, other))
+        .add(")")
         .build()
 }
 

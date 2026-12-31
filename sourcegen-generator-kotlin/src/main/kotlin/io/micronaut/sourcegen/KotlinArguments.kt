@@ -30,6 +30,9 @@ import io.micronaut.sourcegen.model.StatementDef.*
 /** The format of an explicit `as` cast of a rendered operand. */
 internal const val CAST_FORMAT = "(%L as %T)"
 
+/** A cast that needs no parentheses where it is written. */
+internal const val AS_FORMAT = "%L as %T"
+
 /*
  * The arguments of a call, cast where Kotlin would pick another overload or infer another type than the
  * bytecode does.
@@ -296,7 +299,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
     } ?: castType else castType
-    CodeBlock.of("%L as %T", renderExpressionCode(objectDef, methodDef, scope, value), asKotlinComparable(asType(passedType, objectDef, methodDef)))
+    CodeBlock.of(AS_FORMAT, renderExpressionCode(objectDef, methodDef, scope, value), asKotlinComparable(asType(passedType, objectDef, methodDef)))
 }
 
 /**
@@ -443,7 +446,7 @@ private fun KotlinWriteContext.renderCalleeCast(
     if (requiresCastOperandParentheses(unwrapCasts(value))) {
         operand = addParentheses(operand)
     }
-    return CodeBlock.of("%L as %T", operand, asStarProjected(bounds.first(), objectDef))
+    return CodeBlock.of(AS_FORMAT, operand, asStarProjected(bounds.first(), objectDef))
 }
 
 /**
