@@ -246,6 +246,10 @@ class ConstantWriteTest {
         assertEquals(5, written("EarlyYield", TypeDef.OBJECT, yieldingSwitch(StatementDef.multi(
             ExpressionDef.trueValue().isTrue.doIf(ExpressionDef.Constant(TypeDef.OBJECT, 5).returning()),
             ExpressionDef.Constant(TypeDef.OBJECT, 7).returning()))))
+        assertEquals(5, written("EarlyYieldOfAnInt", TypeDef.Primitive.INT, one.asExpressionSwitch(TypeDef.Primitive.INT,
+            mapOf(one to ExpressionDef.SwitchYieldCase(TypeDef.Primitive.INT, StatementDef.multi(
+                ExpressionDef.trueValue().isTrue.doIf(ExpressionDef.constant(5).returning()), ExpressionDef.constant(7).returning()))),
+            ExpressionDef.constant(6))))
     }
 
     /** A character a switch selects is unboxed as one and converted, and a null it selects fails. */

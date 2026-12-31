@@ -716,7 +716,7 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
             val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
             builder.add("kotlin.run<%T> %L@{\n", if (returned.any { isNullLiteral(it) }) type.copy(nullable = true) else type, label)
         } else {
-            builder.add("run %L@{\n", label)
+            builder.add("kotlin.run %L@{\n", label)
         }
         builder.indent()
         for ((index, statementDef) in flatten.withIndex()) {
