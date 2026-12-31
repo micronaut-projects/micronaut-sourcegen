@@ -222,9 +222,30 @@ class ConstantWriteTest {
             self.field("field", variable).let { field -> StatementDef.multi(field.put(five), field.returning()) } })
         assertEquals(5, written("ObjectAsAVariable", TypeDef.OBJECT) { VariableDef.Local("local", variable).let { local ->
             StatementDef.multi(local.defineAndAssign(conditional(TypeDef.OBJECT, 5, 7)), local.cast(TypeDef.OBJECT).returning()) } })
+        assertEquals(5, written("VariableOfALambda", variable) {
+            TypeDef.parameterized(Supplier::class.java, variable).getLambda().implement { _, _ -> five.returning() }.invoke("get", variable).returning() })
         assertEquals(5, written("YieldedVariable", variable) {
             ExpressionDef.constant(1).asExpressionSwitch(variable, mapOf(ExpressionDef.constant(1) to ExpressionDef.SwitchYieldCase(variable,
                 StatementDef.multi(ExpressionDef.trueValue().isTrue.doIf(five.returning()), ExpressionDef.Constant(variable, 6).returning()))), five).returning() })
+    }
+
+    /** The block of a case that yields is not a call of a `run` the class declares. */
+    @Test
+    fun yieldInAClassThatDeclaresRun() {
+        val result = TypeDef.variable("R")
+        val one = ExpressionDef.constant(1)
+        val written = { className: String, type: TypeDef, value: ExpressionDef ->
+            invokeRun(ClassDef.builder("test.$className").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PRIVATE).addTypeVariable(result)
+                    .addParameter("block", TypeDef.parameterized(Supplier::class.java, result)).returns(result)
+                    .build { _, _ -> ClassTypeDef.of(IllegalStateException::class.java).instantiate().doThrow() })
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type).build { _, _ -> value.returning() }).build())
+        }
+        assertEquals(5L, written("ConvertedYield", TypeDef.Primitive.LONG, one.asExpressionSwitch(TypeDef.Primitive.LONG,
+            mapOf(one to ExpressionDef.SwitchYieldCase(TypeDef.Primitive.INT, ExpressionDef.constant(5).returning())), ExpressionDef.constant(6L))))
+        assertEquals(5, written("EarlyYield", TypeDef.OBJECT, yieldingSwitch(StatementDef.multi(
+            ExpressionDef.trueValue().isTrue.doIf(ExpressionDef.Constant(TypeDef.OBJECT, 5).returning()),
+            ExpressionDef.Constant(TypeDef.OBJECT, 7).returning()))))
     }
 
     /** A character a switch selects is unboxed as one and converted, and a null it selects fails. */

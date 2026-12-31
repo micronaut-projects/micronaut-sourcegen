@@ -696,7 +696,8 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     val caseScope = scope.nested(null)
     caseScope.returnType = expressionDef.type
     if (last is Return && rest.none { containsOwnReturn(it) }) {
-        builder.add(if (asCase) "{\n" else "run {\n")
+        // Qualified: a member function named run would be resolved first
+        builder.add(if (asCase) "{\n" else "kotlin.run {\n")
         builder.indent()
         for (statementDef in rest) {
             builder.add(renderStatementCodeBlock(objectDef, methodDef, caseScope, statementDef))
@@ -713,7 +714,7 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
         if (returned.any { isSupertypeConstant(it) }) {
             // Typed as the model has it, and not by the literals it returns
             val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
-            builder.add("run<%T> %L@{\n", if (returned.any { isNullLiteral(it) }) type.copy(nullable = true) else type, label)
+            builder.add("kotlin.run<%T> %L@{\n", if (returned.any { isNullLiteral(it) }) type.copy(nullable = true) else type, label)
         } else {
             builder.add("run %L@{\n", label)
         }
@@ -1016,13 +1017,10 @@ private fun KotlinWriteContext.renderLambda(
     builder.add(if (parameterless) " " else " -> ")
     val statements: List<StatementDef> = implementation.statements
     if (!isBlockBody(expressionDef)) {
+        val result = lambdaResult(implementation, statements[0] as Return)
         builder.add(
-            renderExpressionCode(
-                objectDef,
-                implementation,
-                lambdaScope,
-                lambdaResult(implementation, statements[0] as Return)
-            )
+            result?.let { renderVariableConstant(objectDef, implementation, lambdaScope, it, implementation.returnType) }
+                ?: renderExpressionCode(objectDef, implementation, lambdaScope, result)
         )
     } else {
         // The statements of the body, whose returns are those of the lambda
