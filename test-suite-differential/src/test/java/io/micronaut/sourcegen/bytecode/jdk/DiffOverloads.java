@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen.bytecode.jdk;
 
+import org.jetbrains.annotations.NotNull;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.NullUnmarked;
@@ -103,19 +104,11 @@ public final class DiffOverloads {
         return values.stream().map(DiffOverloads::classOf).toList().toString();
     }
 
-    public static String notNull(@NonNull Object value) {
-        return "Object " + classOf(value);
-    }
-
-    public static String notNull(Integer value) {
-        return "Integer";
-    }
-
     private static String classOf(Object value) {
         return value == null ? "null" : value.getClass().getSimpleName();
     }
 
-    /** Overloads that take no null. */
+    /** Overloads that take no null, as their class says. */
     @NullMarked
     public static final class Marked {
 
@@ -123,6 +116,36 @@ public final class DiffOverloads {
         }
 
         public static String notNull(Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String notNull(Integer value) {
+            return "Integer";
+        }
+    }
+
+    /** Overloads that take no null, as their parameters say. */
+    public static final class Annotated {
+
+        private Annotated() {
+        }
+
+        public static String notNull(@NonNull Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String notNull(Integer value) {
+            return "Integer";
+        }
+    }
+
+    /** Overloads that take no null, as their parameters say to the compiler alone. */
+    public static final class AnnotatedForCompiler {
+
+        private AnnotatedForCompiler() {
+        }
+
+        public static String notNull(@NotNull Object value) {
             return "Object " + classOf(value);
         }
 

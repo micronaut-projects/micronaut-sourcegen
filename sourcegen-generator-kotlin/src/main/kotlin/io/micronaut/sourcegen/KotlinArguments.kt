@@ -359,7 +359,14 @@ private fun KotlinWriteContext.selectedAs(
     // An element of varargs can be of a primitive, where the array takes null
     val nullable = !type.isPrimitive && canBeNull(argument) && takesNull(argument) == true
     val operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
-    (if (value is IfElse || value is Switch) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
+    (if (castSplits(value)) addParentheses(operand) else operand) to if (nullable) name.copy(nullable = true) else name
+}
+
+/** Whether a cast after the value applies to a part of it: to the 2 of `1 + 2`, also in the last branch of a conditional. */
+private fun castSplits(value: ExpressionDef): Boolean = when (value) {
+    is IfElse -> castSplits(value.elseExpression)
+    is Switch -> false
+    else -> requiresCastOperandParentheses(unwrapCasts(value))
 }
 
 private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {

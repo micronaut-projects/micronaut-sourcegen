@@ -106,6 +106,7 @@ final class DiffArguments {
         results.put("long", v -> constant(6L));
         results.put("Integer parameter", Values::integer);
         results.put("Long parameter", Values::aLong);
+        results.put("sum", v -> constant(5).math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, constant(3)));
         results.put("String", v -> constant("a"));
         Map<String, Expression> arguments = new LinkedHashMap<>();
         results.forEach((name, result) -> {
@@ -166,7 +167,7 @@ final class DiffArguments {
         arguments.put("Integer or Long parameter", v -> either(v.flag, v.integer, v.aLong));
         Context checked = (v, call) -> StatementDef.multi(
             v.integer.instanceOf(integer).isFalse().doIf(constant("other").returning()), call.apply(v).returning());
-        arguments.forEach((name, argument) -> List.of(DiffOverloads.class, DiffOverloads.Marked.class).forEach(owner ->
+        arguments.forEach((name, argument) -> List.of(DiffOverloads.Marked.class, DiffOverloads.Annotated.class, DiffOverloads.AnnotatedForCompiler.class).forEach(owner ->
             added(m, name + " to a parameter that is not null of " + owner.getSimpleName(), TypeDef.OBJECT, INPUTS, checked, v ->
                 ClassTypeDef.of(owner).invokeStatic("notNull", List.of(TypeDef.OBJECT), TypeDef.STRING, argument.apply(v)))));
     }

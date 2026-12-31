@@ -33,8 +33,8 @@ private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
 /**
  * Whether a parameter takes `null`, or `null` where nothing tells: one of a compiled Kotlin function that is not known to
- * be declared nullable, as its metadata cannot be read everywhere, and one declared as a type variable, which Kotlin
- * infers from the value or the receiver fixes.
+ * be declared nullable, as its metadata cannot be read everywhere, one declared as a type variable, which Kotlin infers
+ * from the value or the receiver fixes, and one of a Java class with annotations that only its file tells.
  */
 internal fun KotlinWriteContext.takesNullOrUnknown(
     owner: ClassTypeDef?,
@@ -47,17 +47,14 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     parameterTypes[index].isNullable -> true
     declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
     !KotlinJavaMappings.isKotlinMember(owner, methodName) && !isKotlinClass(owner, generationScope.typeLookup()) ->
-        takesNull(owner, objectDef, methodName, parameterTypes, index) && !refusesNull(owner, methodName, parameterTypes, index)
+        if (takesNull(owner, objectDef, methodName, parameterTypes, index)) annotationsAllowNull(owner, methodName, parameterTypes, index) else false
     declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup()) -> true
     else -> null
 }
 
-/**
- * Whether a parameter of a compiled Java method is annotated not to be null, itself or where the method is declared, so
- * that Kotlin rejects a nullable value. An annotation that is not kept at runtime is not seen.
- */
-private fun KotlinWriteContext.refusesNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean {
-    val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
+/** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where they cannot all be read. */
+private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
+    val type = loadedClass(owner ?: return true, generationScope.typeLookup()) ?: return true
     val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
     return try {
         val executables: List<Executable> = if (methodName == null || methodName == MethodDef.CONSTRUCTOR) {
@@ -65,18 +62,31 @@ private fun KotlinWriteContext.refusesNull(owner: ClassTypeDef?, methodName: Str
         } else {
             (type.declaredMethods.toList() + type.methods).filter { it.name == methodName }
         }
-        executables.any { executable -> executable.parameterTypes.map { it.typeName } == erased && refusesNull(executable, index) }
+        val executable = executables.firstOrNull { executable -> executable.parameterTypes.map { it.typeName } == erased }
+        if (executable == null) true else annotationsAllowNull(executable, index)
     } catch (e: LinkageError) {
         // A type of a signature is not there
-        false
+        null
     }
 }
 
-/** Whether the parameter of a method or a constructor is annotated not to be null, itself or where it is declared. */
-internal fun refusesNull(executable: Executable, index: Int): Boolean {
+/** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
+internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
     val annotations = (executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index))
         .map { it.annotationClass.java.simpleName }
-    return annotations.any { it in NOT_NULL } || "Nullable" !in annotations && isNullMarked(executable)
+    return when {
+        annotations.any { it in NOT_NULL } -> false
+        "Nullable" in annotations -> true
+        isNullMarked(executable) -> false
+        namesNotNull(executable.declaringClass) -> null
+        else -> true
+    }
+}
+
+/** Whether the file of a class names an annotation of values that are not null, which need not be kept at runtime. */
+private fun namesNotNull(type: Class<*>): Boolean {
+    val file = type.getResourceAsStream("/${type.name.replace('.', '/')}.class")?.use { String(it.readBytes(), Charsets.ISO_8859_1) }
+    return file != null && NOT_NULL.any { "/$it;" in file }
 }
 
 private fun typeAnnotations(executable: Executable, index: Int): List<Annotation> = try {

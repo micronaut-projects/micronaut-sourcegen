@@ -28,7 +28,6 @@ import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
@@ -224,7 +223,7 @@ class ArgumentOverloadTest {
             assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", directory.toString(), *sources.toTypedArray()))
             Files.delete(directory.resolve("Missing.class"))
             URLClassLoader(arrayOf(directory.toUri().toURL()), null).use { loader ->
-                assertFalse(refusesNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
+                assertEquals(true, annotationsAllowNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
             }
         } finally {
             directory.toFile().deleteRecursively()
