@@ -135,7 +135,8 @@ final class JavaConversionRules {
 
     /**
      * Whether a value compared by reference with another is compared as an `Object`: {@link #widensFirst}, and a
-     * reference javac takes as incomparable with an array, `Integer` and `int[]`.
+     * reference javac takes as incomparable with an array, `Integer` and `int[]`, or with a type of other arguments,
+     * `Integer` and `Comparable<Double>`.
      *
      * @param value           The value
      * @param other           The value it is compared with
@@ -149,6 +150,9 @@ final class JavaConversionRules {
             return true;
         }
         TypeDef valueType = referenceTypeOf(value, enclosingMethod, objectDef);
+        if (castsArgumentsThroughObject(otherType, valueType, objectDef, enclosingMethod)) {
+            return true;
+        }
         return !valueType.isPrimitive() && !otherType.isPrimitive() && (valueType.isArray() || otherType.isArray())
             && castsThroughObject(value, otherType, enclosingMethod, objectDef);
     }
@@ -296,7 +300,7 @@ final class JavaConversionRules {
      * Whether a value is of a class that has other type arguments for a parameterized type, so that it neither converts
      * nor casts to it: an {@code Integer} is a {@code Comparable<Integer>} and no {@code Comparable<Double>}.
      */
-    private boolean hasOtherArguments(TypeDef type, TypeDef sourceType) {
+    boolean hasOtherArguments(TypeDef type, TypeDef sourceType) {
         TypeDef inherited = inheritedArguments(type, sourceType);
         return inherited != null && requiresRawConversion(TypeHierarchy.unwrap(type), inherited, Set.of());
     }
@@ -420,7 +424,8 @@ final class JavaConversionRules {
     /**
      * The type each result of a conditional or a switch expression has in the source, without those that are `null`. A
      * cast that the conversion to the type of the expression replaces is not written: {@code (Object) 5} of a
-     * {@code Number} is {@code 5}. A number is converted to the box of another: {@code Long.valueOf((long) 5)}.
+     * {@code Number} is {@code 5}. A number is converted to the box of another, {@code Long.valueOf((long) 5)}, and a
+     * value to other type arguments, {@code (Comparable<Double>) (Object) 5}.
      */
     private List<TypeDef> resultTypes(ExpressionDef expression, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
         TypeDef type = expression.type();
@@ -431,7 +436,7 @@ final class JavaConversionRules {
             .map(result -> {
                 // Once for each result: nested conditionals would take exponential time
                 TypeDef sourceType = sourceTypeOf(result, enclosingMethod, objectDef);
-                return convertsToBox(type, result, sourceType) ? type : sourceType;
+                return convertsToBox(type, result, sourceType) || hasOtherArguments(type, sourceType) ? type : sourceType;
             })
             .toList();
     }

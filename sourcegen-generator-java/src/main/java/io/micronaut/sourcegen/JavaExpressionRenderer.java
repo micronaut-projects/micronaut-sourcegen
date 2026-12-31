@@ -714,6 +714,10 @@ final class JavaExpressionRenderer {
         // A literal is of its own type, whatever the model types the constant as
         TypeDef valueType = value instanceof ExpressionDef.Constant || conversionRules.isUnboxedInSource(value, methodDef, objectDef)
             ? conversionRules.sourceTypeOf(value, methodDef, objectDef) : value.type();
+        if (conversionRules.hasOtherArguments(type, valueType)) {
+            return renderConverted(objectDef, methodDef, scope, value,
+                conversionRules.referenceCasts(type, valueType, objectDef, methodDef), true);
+        }
         if (type.isPrimitive() || valueType.isPrimitive() || !conversionRules.requiresImplicitInvocationCast(type, valueType)) {
             return renderExpression(objectDef, methodDef, scope, value);
         }

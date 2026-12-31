@@ -202,10 +202,26 @@ public class SupertypeConstantWriteTest {
             assertEquals(value, runGeneric(type, p -> constant.returning()));
             assertEquals(value, runGeneric(type, p -> p.getFirst().ifTrue(constant, constant).returning()));
             assertEquals(value, runGeneric(type, p -> constant.newLocal("local", VariableDef::returning)));
+            assertEquals(value, runGeneric(type, p -> constant.newLocal("local", local ->
+                constant.compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, local).doIfElse(local, constant).returning())));
             assertEquals(value, runGeneric(type, p -> new VariableDef.This().invoke("take", TypeDef.OBJECT, constant).returning()));
             assertEquals(value, runGeneric(type, p -> new VariableDef.This()
                 .invoke("take", TypeDef.OBJECT, p.getFirst().ifTrue(constant, constant)).returning()));
         }
+    }
+
+    @ParameterizedTest(name = "{0} beside a text, as a {1}")
+    @MethodSource("parameterizedTypes")
+    void resultIsOfTheTypeArgumentsOfTheModel(Object value, TypeDef type) throws Exception {
+        // One of the two fits `Comparable<Integer>` at most
+        ExpressionDef constant = new ExpressionDef.Constant(type, value);
+        ExpressionDef other = new ExpressionDef.Constant(type, "other");
+        assertEquals(value, runGeneric(type, p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), constant, other, type).returning()));
+        assertEquals("other", runGeneric(type, p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), other, constant, type).returning()));
+        assertEquals("other", runGeneric(type, p -> ExpressionDef.constant(2)
+            .asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), constant), other).returning()));
+        assertEquals("other", runGeneric(type, p -> ExpressionDef.constant(1).asExpressionSwitch(type,
+            Map.of(ExpressionDef.constant(1), new ExpressionDef.SwitchYieldCase(type, other.returning())), constant).returning()));
     }
 
     @ParameterizedTest(name = "{0} as a T")
