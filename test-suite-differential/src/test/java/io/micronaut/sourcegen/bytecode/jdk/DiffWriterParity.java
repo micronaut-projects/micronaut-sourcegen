@@ -15,25 +15,29 @@
  */
 package io.micronaut.sourcegen.bytecode.jdk;
 
+import io.micronaut.sourcegen.bytecode.jdk.DiffModels.Ty;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
-import static io.micronaut.sourcegen.bytecode.jdk.DiffModels.STRING;
+import static io.micronaut.sourcegen.bytecode.jdk.DiffModels.*;
 import static io.micronaut.sourcegen.model.ExpressionDef.constant;
 
 /**
- * The family of the shapes the bytecode writers disagreed on: a constructor delegating to {@code this(...)} in a class
- * with an initialized field, and a reference of variable arity bound to a field that is assigned after the reference
- * is created.
+ * The family of the shapes the bytecode writers disagreed on, with each other or with the sources: a constructor
+ * delegating to {@code this(...)} in a class with an initialized field, a reference of variable arity bound to a field
+ * that is assigned after the reference is created, and a value cast to a number where an {@code Object} is expected.
  */
 final class DiffWriterParity {
 
@@ -43,6 +47,7 @@ final class DiffWriterParity {
     static void generate(DiffModels m) {
         constructorDelegation(m);
         varargsReferenceBoundToAField(m);
+        numberCasts(m);
     }
 
     /**
@@ -90,6 +95,32 @@ final class DiffWriterParity {
                     f.invoke("apply", TypeDef.OBJECT, p.getFirst()).cast(TypeDef.STRING).returning()))));
         m.addClass("varargs reference bound to a field reads it where it is created", b, new Class<?>[] {String.class},
             STRING.samples().stream().map(sample -> new Object[] {sample}).toList());
+    }
+
+    /**
+     * {@code Object run(Object p0) { return ((Number) p0).longValue(); }}: the {@code Long} of the cast, not the
+     * number {@code p0} is.
+     */
+    static void numberCasts(DiffModels m) {
+        for (Ty from : List.of(INT, NUMBER, OBJECT)) {
+            for (Ty to : List.of(INT, LONG, DOUBLE)) {
+                numberCast(m, from, from + " cast to " + to, value -> value.cast(to.def()));
+            }
+        }
+        numberCast(m, INT, "int cast to Long", value -> value.cast(LONG_W.def()));
+        numberCast(m, INT, "int cast to long and to Integer", value -> value.cast(LONG.def()).cast(INTEGER.def()));
+    }
+
+    private static void numberCast(DiffModels m, Ty from, String id, Function<ExpressionDef, ExpressionDef> cast) {
+        m.add(id + " returned as Object", OBJECT, List.of(from), (self, p) -> cast.apply(p.getFirst()).returning());
+        m.add(id + " in an Object local", OBJECT, List.of(from), (self, p) -> {
+            var local = new VariableDef.Local("local", TypeDef.OBJECT);
+            return StatementDef.multi(new StatementDef.DefineAndAssign(local, cast.apply(p.getFirst())), local.returning());
+        });
+        m.add(id + " passed as Object", STRING, List.of(from), (self, p) ->
+            ClassTypeDef.of(String.class).invokeStatic("valueOf", List.of(TypeDef.OBJECT), TypeDef.STRING, cast.apply(p.getFirst())).returning());
+        m.add(id + " as an Object result of a switch", OBJECT, List.of(from), (self, p) ->
+            constant(1).asExpressionSwitch(TypeDef.OBJECT, Map.of(constant(1), cast.apply(p.getFirst())), constant("other")).returning());
     }
 
     /**

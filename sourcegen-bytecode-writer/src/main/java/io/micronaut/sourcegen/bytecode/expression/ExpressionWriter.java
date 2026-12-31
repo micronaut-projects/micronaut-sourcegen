@@ -18,6 +18,7 @@ package io.micronaut.sourcegen.bytecode.expression;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
+import io.micronaut.sourcegen.bytecode.core.Conversions;
 import io.micronaut.sourcegen.bytecode.core.InvocationPlan;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.ExpressionDef.Lambda;
@@ -122,6 +123,11 @@ public sealed interface ExpressionWriter
         if (io.micronaut.sourcegen.bytecode.core.TypeUtils.packedInterfaceArray(expressionDef, expectedType)) {
             // A variable arity tail packed into an array of interfaces is passed as it is, as javac passes it
             writeExpression(generatorAdapter, context, expressionDef);
+            return;
+        }
+        if (Conversions.convertsValue(expressionDef, context.objectDef(), context.methodDef(), context.enclosingScope())) {
+            writeExpression(generatorAdapter, context, expressionDef);
+            CastExpressionWriter.cast(generatorAdapter, context, expressionDef.type(), expectedType);
             return;
         }
         ExpressionWriter.of(new ExpressionDef.Cast(expectedType, expressionDef)).write(generatorAdapter, context);
