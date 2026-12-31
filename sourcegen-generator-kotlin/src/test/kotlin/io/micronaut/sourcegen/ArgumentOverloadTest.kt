@@ -658,9 +658,10 @@ class ArgumentOverloadTest {
                 val type = loader.loadClass(name)
                 assertEquals(listOf(true, false), listOf("nullable", "text").map { isDeclaredNullable(type, it) }, name)
             }
-            val owner = loader.loadClass("Owner")
-            Files.delete(directory.resolve("Owner.class"))
-            assertEquals(true, isDeclaredNullable(owner, "text"))
+            // The class can hide the field of its supertype
+            val heir = loader.loadClass("Heir")
+            Files.delete(directory.resolve("Heir.class"))
+            assertEquals(true, isDeclaredNullable(heir, "text"))
         }
     }
 
