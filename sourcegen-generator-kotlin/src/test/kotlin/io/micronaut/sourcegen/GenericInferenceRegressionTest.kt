@@ -96,7 +96,7 @@ class GenericInferenceRegressionTest {
             |
             |public open class IntersectionCall {
             |  public open fun call(`value`: Any): Any {
-            |    return GenericInferenceRegressionTest.Calls.intersection(run {
+            |    return GenericInferenceRegressionTest.Calls.intersection(kotlin.run {
             |      `value` as CharSequence
             |      `value` as Runnable
             |      `value`

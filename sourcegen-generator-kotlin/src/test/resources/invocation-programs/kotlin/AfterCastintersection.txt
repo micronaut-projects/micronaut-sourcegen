@@ -9,7 +9,7 @@ import kotlin.String
 
 public open class AfterCastintersection {
   public open fun call(`value`: Any): String {
-    CalleeBoundsRegressionTest.Calls.intersection(run {
+    CalleeBoundsRegressionTest.Calls.intersection(kotlin.run {
       `value` as CharSequence
       `value` as Runnable
       `value`

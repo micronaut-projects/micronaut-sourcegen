@@ -274,7 +274,7 @@ private fun KotlinWriteContext.smartCastToBoundsArgument(argument: Argument): Co
         return null
     }
     val name = renderExpressionCode(objectDef, methodDef, scope, value)
-    val builder = CodeBlock.builder().add("run { ")
+    val builder = CodeBlock.builder().add("kotlin.run { ")
     castTypes.filter { it != TypeDef.OBJECT }.forEach { builder.add("%L as %T; ", name, asStarProjected(it, objectDef)) }
     builder.add("%L }", name).build()
 }
@@ -401,7 +401,9 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
     } else {
         renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = !vararg && call.sameArityTypes != null
-                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index),
+                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
+                // Asserted, as the results of every other conditional of several types are
+                && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
             takesNullable = false)
     }
 }
@@ -426,7 +428,8 @@ private fun KotlinWriteContext.renderCalleeCast(
         // cast to each bound; another value is read once, into the argument of `let`
         val block = CodeBlock.builder()
         val name = if (stable != null) {
-            block.add("run {\n")
+            // Qualified: a member function named run would be resolved first
+            block.add("kotlin.run {\n")
             operand
         } else {
             if (requiresMethodCallTargetParentheses(value)) {

@@ -413,13 +413,138 @@ private fun KotlinWriteContext.branchesType(
     if (results.any { it is Constant && it.value == null }) {
         return modelType
     }
-    val types = results.map { if (isTypedResult(it, modelType)) modelType else sourceTypeOf(it, methodDef, objectDef) }.distinct()
-    if (results.any { isTypedResult(it, modelType) }) {
+    val types = results.map { if (isTypedResult(it, modelType, methodDef, objectDef)) modelType else sourceTypeOf(it, methodDef, objectDef) }.distinct()
+    if (results.any { isTypedResult(it, modelType, methodDef, objectDef) } || retypesIntegerLiterals(results, modelType, methodDef, objectDef)) {
         // What it has in common with the others is the type of the model, or an Object the model casts implicitly
         return if (TypeDef.OBJECT in types) TypeDef.OBJECT else modelType
     }
     return types.singleOrNull() ?: types.firstOrNull { it != modelType } ?: modelType
 }
+
+/**
+ * The type Kotlin gives a value a member is called on. A conditional or a switch whose results are of several types is of
+ * what they have in common, which the type of the model stands for: the `if (flag) number else 5` of a `Number` is no int,
+ * whose `intValue()` is the value itself. A `null` result tells no type.
+ */
+internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): TypeDef {
+    val conditional = withoutUnwrittenCasts(value)
+    val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
+    if (results.isEmpty()) {
+        return sourceTypeOf(value, methodDef, objectDef)
+    }
+    val type = conditional.type()
+    if (conditional is IfElse && primitiveOf(type) != null) {
+        // Its branches are converted
+        return type
+    }
+    // Kotlin has one type for a primitive and its box
+    val types = results.map {
+        val cast = when (conditional) {
+            is IfElse -> castsBranch(it, TypeHierarchy.unwrap(type))
+            is SwitchYieldCase -> yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
+            else -> false
+        }
+        // Written converted: the int of a `Long` switch is a long
+        if (cast || isTypedResult(it, type, methodDef, objectDef)) type else receiverTypeOf(KotlinConversions.coerce(it, type), methodDef, objectDef)
+    }.distinctBy { primitiveOf(it) ?: TypeHierarchy.unwrap(it) }
+    // A result of a switch that is no such number leaves the switch of a box wider than its type
+    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
+}
+
+/** The results of a conditional or a switch expression, or of a case that yields; none of another value. */
+internal fun resultsOf(value: ExpressionDef): List<ExpressionDef> = when (value) {
+    is IfElse -> listOf(value.ifExpression, value.elseExpression)
+    is Switch -> value.cases.values + listOfNotNull(value.defaultCase)
+    is SwitchYieldCase -> yieldedBy(value)
+    else -> emptyList()
+}
+
+/** Whether a value is a conditional or a switch that results in `null`, also in a nested one. */
+internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCasts(value).let { conditional ->
+    !conditional.type().isPrimitive && resultsOf(conditional).isNotEmpty() && anyResult(conditional, ::isNullLiteral)
+}
+
+/** A value without the casts to the type it already has, which are not written. */
+private fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
+    var operand = value
+    while (operand is Cast && operand.type == operand.expressionDef.type()) {
+        operand = operand.expressionDef
+    }
+    return operand
+}
+
+/**
+ * Whether Kotlin gives an integer literal among the results of a conditional or a switch the type of another result: where
+ * no type is expected, the 5 of `if (flag) 5 else 6L` is a Long, as it is a Byte or a Short beside one. The results of a
+ * primitive or a box are converted to it.
+ *
+ * @param results The results
+ * @param type    The type of the conditional or the switch
+ * @param scope   The scope that knows the variables Kotlin smart casts, to a type that is not known here
+ */
+internal fun KotlinWriteContext.retypesIntegerLiterals(
+    results: Collection<ExpressionDef>,
+    type: TypeDef,
+    methodDef: MethodDef,
+    objectDef: ObjectDef?,
+    scope: KotlinRenderScope? = null
+): Boolean = primitiveOf(type) == null && results.any { isIntegerLiteral(it) }
+    && results.any { retypesIntegerLiterals(it, methodDef, objectDef, scope) }
+
+private fun KotlinWriteContext.retypesIntegerLiterals(
+    result: ExpressionDef,
+    methodDef: MethodDef,
+    objectDef: ObjectDef?,
+    scope: KotlinRenderScope?
+): Boolean {
+    val conditional = withoutUnwrittenCasts(result)
+    val results = resultsOf(conditional)
+    val type = primitiveOf(if (results.isEmpty()) sourceTypeOf(conditional, methodDef, objectDef) else conditional.type())
+    return if (type != null) {
+        type == TypeDef.Primitive.LONG || type == TypeDef.Primitive.BYTE || type == TypeDef.Primitive.SHORT
+    } else {
+        results.any { retypesIntegerLiterals(it, methodDef, objectDef, scope) }
+            || smartCastKey(conditional)?.let { scope?.isSmartCast(it) } == true
+    }
+}
+
+/**
+ * Whether a literal among the results of a value is cast to the type of the conditional or the switch it is a result of, also
+ * in a nested one: a constant typed as a supertype of its value, or an integer beside a number Kotlin would type it as.
+ */
+internal fun KotlinWriteContext.resultsInTypedLiteral(
+    value: ExpressionDef,
+    methodDef: MethodDef,
+    objectDef: ObjectDef?,
+    scope: KotlinRenderScope? = null
+): Boolean {
+    val conditional = withoutUnwrittenCasts(value)
+    val results = resultsOf(conditional)
+    return isSupertypeConstant(value) || retypesIntegerLiterals(results, conditional.type(), methodDef, objectDef, scope)
+        || results.any { resultsInTypedLiteral(it, methodDef, objectDef, scope) }
+}
+
+/**
+ * Whether a value is written as an integer literal, which has no type of its own in Kotlin: the constant of an int, an
+ * operation on such constants, or a conditional or a switch that results in them, or in `null`.
+ */
+internal fun isIntegerLiteral(value: ExpressionDef): Boolean = when (value) {
+    is Constant -> value.value != null && primitiveOf(value.type) == TypeDef.Primitive.INT
+    is Cast -> value.type == value.expressionDef.type() && isIntegerLiteral(value.expressionDef)
+    is MathBinaryOperation -> isIntegerLiteral(value.left) && isIntegerLiteral(value.right)
+    is MathUnaryOperation -> isIntegerLiteral(value.expression)
+    // The value itself in Kotlin
+    is InvokeInstanceMethod -> value.method.name == "intValue" && value.values.isEmpty() && isIntegerLiteral(value.instance)
+    is IfElse, is Switch, is SwitchYieldCase -> {
+        val results = resultsOf(value).filterNot { isNullLiteral(it) }
+        (primitiveOf(value.type()) ?: TypeDef.Primitive.INT) == TypeDef.Primitive.INT && results.isNotEmpty() && results.all { isIntegerLiteral(it) }
+    }
+    else -> false
+}
+
+/** The primitive a type is, or is the box of. */
+private fun primitiveOf(type: TypeDef): TypeDef.Primitive? =
+    TypeHierarchy.unwrap(type) as? TypeDef.Primitive ?: KotlinConversions.unboxed(type)
 
 /**
  * The type declaring an invoked method: the class being written or its superclass for `this` and `super`,
