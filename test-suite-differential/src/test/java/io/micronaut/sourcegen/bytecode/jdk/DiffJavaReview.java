@@ -36,8 +36,8 @@ import static io.micronaut.sourcegen.model.ExpressionDef.constant;
 /**
  * Models of the shapes the Java source generator wrote differently from the other backends: a conditional folded
  * before its conversion, a lambda of a loop condition capturing a local the loop assigns, a reference to a method
- * throwing a checked exception, a float constant beyond the float range, and a constant typed as a supertype of its
- * value, whose literal has the type of the value.
+ * throwing a checked exception, a float constant beyond the float range, a constant typed as a supertype of its value,
+ * whose literal has the type of the value, and a primitive conditional of a null.
  */
 final class DiffJavaReview {
 
@@ -50,6 +50,7 @@ final class DiffJavaReview {
         throwingReference(m);
         floatOverflow(m);
         supertypeConstants(m);
+        nullResult(m);
     }
 
     private static void conditionals(DiffModels m) {
@@ -107,5 +108,14 @@ final class DiffJavaReview {
                 m.add(id + " as long", LONG, List.of(BOOLEAN), (self, p) -> value.apply(p.get(0)).cast(TypeDef.Primitive.LONG).returning());
             }
         }
+    }
+
+    /**
+     * A conditional typed as an {@code int} that unboxes a {@code null}: Java types one of an {@code int} and a
+     * {@code null} as an {@code Integer}.
+     */
+    private static void nullResult(DiffModels m) {
+        m.add("java review int conditional of null and 5 returned", OBJECT, List.of(BOOLEAN), (self, p) ->
+            new ExpressionDef.IfElse(p.get(0).isTrue(), ExpressionDef.nullValue(), constant(5), TypeDef.Primitive.INT).returning());
     }
 }

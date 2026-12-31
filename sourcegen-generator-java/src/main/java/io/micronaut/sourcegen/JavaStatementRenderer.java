@@ -570,12 +570,12 @@ final class JavaStatementRenderer {
 
     /**
      * A return nested in a block of a switch expression - in a try, a loop - yields its result, converted to the type
-     * of the switch where Java would promote the results as numbers. A literal is left as it is where it is of the type.
+     * of the switch where Java would type the switch otherwise. A literal is left as it is where it is of the type.
      */
     private CodeBlock renderYielded(@Nullable ObjectDef objectDef, @Nullable MethodDef methodDef, RenderScope scope,
                                     TypeDef yieldType, ExpressionDef returned) {
         if (scope.yieldsConverted()) {
-            return expressions.renderAsReference(objectDef, methodDef, scope, yieldType, returned);
+            return expressions.renderResultOf(objectDef, methodDef, scope, yieldType, returned);
         }
         if (conversionRules.isUnboxedInSource(returned, methodDef, objectDef)
             || conversionRules.castsThroughObject(returned, yieldType, methodDef, objectDef)) {

@@ -183,6 +183,50 @@ public class SupertypeConstantWriteTest {
         assertEquals((byte) 3, run(def, false));
     }
 
+    static Stream<Arguments> parameterizedTypes() {
+        List<Arguments> arguments = new ArrayList<>();
+        for (Object value : new Object[] {5, 'c', "abc"}) {
+            for (Class<?> argument : List.of(Integer.class, Double.class)) {
+                arguments.add(arguments(value, TypeDef.parameterized(Comparable.class, argument)));
+            }
+            arguments.add(arguments(value, TypeDef.parameterized(Comparable.class, TypeDef.variable("T"))));
+        }
+        return arguments.stream();
+    }
+
+    @ParameterizedTest(name = "{0} as a {1}")
+    @MethodSource("parameterizedTypes")
+    void constantIsOfTheTypeArgumentsOfTheModel(Object value, TypeDef type) throws Exception {
+        // The bytecode has a Comparable, where `5` is a Comparable of an Integer alone
+        for (ExpressionDef constant : List.of(new ExpressionDef.Constant(TypeDef.OBJECT, value).cast(type), new ExpressionDef.Constant(type, value))) {
+            assertEquals(value, runGeneric(type, p -> constant.returning()));
+            assertEquals(value, runGeneric(type, p -> p.getFirst().ifTrue(constant, constant).returning()));
+            assertEquals(value, runGeneric(type, p -> constant.newLocal("local", VariableDef::returning)));
+            assertEquals(value, runGeneric(type, p -> new VariableDef.This().invoke("take", TypeDef.OBJECT, constant).returning()));
+            assertEquals(value, runGeneric(type, p -> new VariableDef.This()
+                .invoke("take", TypeDef.OBJECT, p.getFirst().ifTrue(constant, constant)).returning()));
+        }
+    }
+
+    @ParameterizedTest(name = "{0} as a T")
+    @ValueSource(strings = {"5", "abc"})
+    void constantIsPassedAsAVariableOfTheClass(String text) throws Exception {
+        Object value = text.equals("5") ? (Object) 5 : text;
+        TypeDef t = TypeDef.variable("T");
+        ExpressionDef constant = new ExpressionDef.Constant(t, value);
+        assertEquals(value, runGeneric(t, p -> p.getFirst().ifTrue(constant, constant).returning()));
+        assertEquals(value, runGeneric(t, p -> new VariableDef.This().invoke("take", TypeDef.OBJECT, constant).returning()));
+        assertEquals(value, runGeneric(t, p -> new VariableDef.This()
+            .invoke("take", TypeDef.OBJECT, p.getFirst().ifTrue(constant, constant)).returning()));
+    }
+
+    private static Object runGeneric(TypeDef type, Function<List<VariableDef.MethodParameter>, StatementDef> body) throws Exception {
+        return run(ClassDef.builder("test.Generic").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.variable("T"))
+            .addMethod(MethodDef.builder("take").addParameter("value", type).returns(TypeDef.OBJECT).build((self, p) -> p.getFirst().returning()))
+            .addMethod(MethodDef.builder("call").addModifiers(Modifier.PUBLIC).addParameter("p0", TypeDef.Primitive.BOOLEAN).returns(type)
+                .build((self, p) -> body.apply(p))).build(), true);
+    }
+
     @Test
     void annotatedTypesAreThoseTheyAnnotate() throws Exception {
         AnnotationDef annotation = AnnotationDef.builder(ClassTypeDef.of(NonNull.class)).build();
@@ -352,6 +396,42 @@ public class SupertypeConstantWriteTest {
         assertThrows(NullPointerException.class, () -> run(boxes, true, null));
     }
 
+    static Stream<Arguments> uses() {
+        Function<ExpressionDef, StatementDef> returned = ExpressionDef::returning;
+        Function<ExpressionDef, StatementDef> cast = value -> value.cast(TypeDef.OBJECT).returning();
+        Function<ExpressionDef, StatementDef> passed = value -> ClassTypeDef.of(String.class)
+            .invokeStatic("valueOf", List.of(TypeDef.OBJECT), TypeDef.STRING, List.of(value)).returning();
+        Function<ExpressionDef, StatementDef> stored = value -> value.cast(TypeDef.OBJECT).newLocal("local", VariableDef::returning);
+        Function<ExpressionDef, StatementDef> concatenated = value -> ExpressionDef.constant("").stringConcat(value).returning();
+        return Stream.of(arguments("returned", returned, 65), arguments("cast to an Object", cast, 65), arguments("passed", passed, "65"),
+            arguments("stored", stored, 65), arguments("concatenated", concatenated, "65"));
+    }
+
+    @ParameterizedTest(name = "a null of an int conditional {0}")
+    @MethodSource("uses")
+    void nullOfAPrimitiveIsUnboxed(String name, Function<ExpressionDef, StatementDef> use, Object expected) throws Exception {
+        // Java types a conditional of two boxes, or of an `int` and a `null`, as an Integer that can be null
+        TypeDef type = TypeDef.Primitive.INT;
+        List<Function<List<VariableDef.MethodParameter>, ExpressionDef>> values = List.of(
+            p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1), p.get(1), type),
+            p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), ExpressionDef.nullValue(), ExpressionDef.constant(65), type),
+            p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), ExpressionDef.nullValue(), p.get(1), type),
+            p -> new ExpressionDef.IfElse(p.getFirst().isTrue(),
+                new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1), p.get(1), type), p.get(1), type),
+            p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), p.get(1)), p.get(1)),
+            p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), ExpressionDef.nullValue()), ExpressionDef.constant(65)),
+            p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), new ExpressionDef.SwitchYieldCase(type, p.get(1).returning())), p.get(1)),
+            p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1),
+                new ExpressionDef.SwitchYieldCase(type, ExpressionDef.nullValue().returning())), ExpressionDef.constant(65)));
+        for (int i = 0; i < values.size(); i++) {
+            var value = values.get(i);
+            var def = single("NullOfPrimitive", Object.class, List.of(TypeDef.Primitive.BOOLEAN, TypeDef.of(Integer.class), TypeDef.Primitive.INT),
+                (self, p) -> use.apply(value.apply(p)));
+            assertEquals(expected, run(def, false, 65, 2));
+            assertThrows(NullPointerException.class, () -> run(def, true, null, 1), "value " + i);
+        }
+    }
+
     @ParameterizedTest(name = "a result of a {0} yielded from a block of a long switch")
     @ValueSource(classes = {int.class, char.class, short.class})
     void yieldedResultIsConverted(Class<?> type) throws Exception {
@@ -376,6 +456,21 @@ public class SupertypeConstantWriteTest {
             ExpressionDef value = nested;
             var def = single("Nested", Object.class, List.of(), (self, p) -> value.returning());
             // Typed or written more than once at each level, this never ends
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> new JavaPoetSourceGenerator().write(def, new StringWriter()));
+        }
+    }
+
+    @Test
+    void nestedChecksAreWrittenInTime() {
+        ClassTypeDef integer = ClassTypeDef.of(Integer.class);
+        for (TypeDef type : List.of(TypeDef.OBJECT, TypeDef.STRING)) {
+            ExpressionDef.ConditionExpressionDef nested = ExpressionDef.trueValue().isTrue();
+            for (int i = 0; i < 60; i++) {
+                nested = new ExpressionDef.IfElse(nested, new ExpressionDef.Constant(TypeDef.OBJECT, 5), new ExpressionDef.Constant(TypeDef.OBJECT, 7), type)
+                    .instanceOf(integer);
+            }
+            ExpressionDef value = nested;
+            var def = single("NestedChecks", boolean.class, List.of(), (self, p) -> value.returning());
             assertTimeoutPreemptively(Duration.ofSeconds(20), () -> new JavaPoetSourceGenerator().write(def, new StringWriter()));
         }
     }

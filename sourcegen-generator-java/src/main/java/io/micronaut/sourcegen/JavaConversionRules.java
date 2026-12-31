@@ -37,7 +37,6 @@ import org.jspecify.annotations.Nullable;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -263,19 +262,66 @@ final class JavaConversionRules {
     }
 
     /**
-     * The casts a value is written with as a reference of a type, the outer first, where Java types it otherwise: a
-     * primitive is boxed before it is cast to a variable, and cast to {@code Object} before a type its box has other
-     * arguments for, {@code (Comparable<Double>) (Object) 5}.
+     * The casts a value is written with as a reference of a type, the outer first, where Java types it otherwise.
      */
     List<List<TypeDef>> referenceCasts(TypeDef type, TypeDef sourceType, @Nullable ObjectDef objectDef, @Nullable MethodDef methodDef) {
         List<List<TypeDef>> casts = returnCasts(type, sourceType, sourceType, objectDef, methodDef);
-        if (!casts.isEmpty()) {
-            return casts;
+        return casts.isEmpty() ? List.of(List.of(type)) : casts;
+    }
+
+    /**
+     * The casts an argument is written with, the outer first, where Java types a literal otherwise than the model: the
+     * {@code 5} of a constant typed as a {@code T} is passed to a {@code T} as {@code (T) (Integer) 5}.
+     *
+     * @return The casts, empty where the literal is passed as it is
+     */
+    List<List<TypeDef>> literalCasts(TypeDef paramType,
+                                     ExpressionDef value,
+                                     boolean generated,
+                                     List<TypeDef.TypeVariable> inferred,
+                                     Map<String, TypeDef> receiverArguments,
+                                     @Nullable ObjectDef objectDef,
+                                     @Nullable MethodDef methodDef) {
+        TypeDef sourceType = sourceTypeOf(value, methodDef, objectDef);
+        if (sourceType.equals(value.type()) || new CalleeBounds(inferred, receiverArguments, true).names(paramType)
+            || !generated && TypeHierarchy.containsVariableOtherThan(paramType, Set.of())) {
+            // A variable of the invoked method is inferred from the literal, one of another class cannot be named
+            return List.of();
         }
-        // The one parameterized type of a box is the Comparable of itself
-        boolean unrelated = TypeHierarchy.unwrap(type) instanceof ClassTypeDef.Parameterized parameterized && sourceType instanceof TypeDef.Primitive primitive
-            && !acceptsArguments(parameterized.typeArguments(), Collections.nCopies(parameterized.typeArguments().size(), primitive.wrapperType()));
-        return unrelated ? List.of(List.of(type), List.of(TypeDef.OBJECT)) : List.of(List.of(type));
+        return literalOfVariable(paramType, value.type(), sourceType) || hasOtherArguments(paramType, sourceType)
+            ? returnCasts(paramType, value.type(), sourceType, objectDef, methodDef) : List.of();
+    }
+
+    /**
+     * Whether a value is of a class that has other type arguments for a parameterized type, so that it neither converts
+     * nor casts to it: an {@code Integer} is a {@code Comparable<Integer>} and no {@code Comparable<Double>}.
+     */
+    private boolean hasOtherArguments(TypeDef type, TypeDef sourceType) {
+        TypeDef inherited = inheritedArguments(type, sourceType);
+        return inherited != null && requiresRawConversion(TypeHierarchy.unwrap(type), inherited, Set.of());
+    }
+
+    /**
+     * Whether a cast to a parameterized type is written through {@code Object}, see {@link #hasOtherArguments}. A
+     * reference is cast to one that names a variable unchecked, a primitive only converts to a supertype of its box.
+     */
+    boolean castsArgumentsThroughObject(TypeDef type, TypeDef sourceType, @Nullable ObjectDef objectDef, @Nullable MethodDef methodDef) {
+        if (sourceType instanceof TypeDef.Primitive) {
+            return hasOtherArguments(type, sourceType);
+        }
+        TypeDef inherited = inheritedArguments(type, sourceType);
+        return inherited != null && requiresRawCastTo(TypeHierarchy.unwrap(type), inherited, objectDef, methodDef);
+    }
+
+    /**
+     * The parameterized type as a class without type arguments, or the box of a primitive, inherits it.
+     */
+    @Nullable
+    private TypeDef inheritedArguments(TypeDef type, TypeDef sourceType) {
+        TypeDef source = sourceType instanceof TypeDef.Primitive primitive ? primitive.wrapperType() : TypeHierarchy.unwrap(sourceType);
+        return TypeHierarchy.unwrap(type) instanceof ClassTypeDef.Parameterized parameterized
+            && source instanceof ClassTypeDef && !(source instanceof ClassTypeDef.Parameterized)
+            ? OverrideResolver.inheritedAs(source, parameterized, context.scope()) : null;
     }
 
     /**
@@ -353,14 +399,13 @@ final class JavaConversionRules {
                                  @Nullable MethodDef enclosingMethod,
                                  @Nullable ObjectDef objectDef) {
         TypeDef modelType = expression.type();
+        if (modelType.isPrimitive()) {
+            // Each result is converted to the type of the model
+            return modelType;
+        }
         List<TypeDef> types = resultTypes(expression, enclosingMethod, objectDef);
         // Beside a `null`, or a result of another type, a primitive is boxed
         boolean boxed = types.size() < resultsOf(expression).size();
-        if (modelType instanceof TypeDef.Primitive primitive) {
-            // Each result is converted to the type of the model, but the box of it is left as it is
-            boolean unboxed = types.isEmpty() || !boxed && !types.stream().allMatch(primitive.wrapperType()::equals);
-            return unboxed ? modelType : primitive.wrapperType();
-        }
         if (!boxed && promotes(types)) {
             // Each result is converted to the type of the model
             return modelType;
@@ -437,9 +482,7 @@ final class JavaConversionRules {
         if (to.isPrimitive()) {
             return converted && targetPrimitive.equals(TypeDef.Primitive.CHAR) && !source.isPrimitive() ? sourcePrimitive : null;
         }
-        // `flag ? (long) 5 : null` of a long is a Long for Java, which holds the null the bytecode does not unbox
-        boolean unboxed = value.type().isPrimitive() && !source.isPrimitive();
-        return converted || unboxed ? sourcePrimitive : null;
+        return converted ? sourcePrimitive : null;
     }
 
     /**
@@ -450,27 +493,29 @@ final class JavaConversionRules {
     }
 
     /**
-     * Whether Java promotes the results of a conditional or a switch expression the model types as a reference to
-     * other values than the bytecode: where each is a number, or each a boolean, primitive or boxed, Java types the
-     * expression as a primitive, where the bytecode converts each result to the type of the model - {@code flag ? 1 :
-     * 2L} of an {@code Object} is an {@code Integer} or a {@code Long}, not a {@code long}, and a {@code null}
-     * Integer is no NPE. Results of one primitive type alone are promoted to that type, which boxes as they do.
+     * Whether each result of a conditional or a switch expression is converted to the type of the model, as the
+     * bytecode converts it, since Java would type the expression otherwise.
+     * <p>One of a reference type is a primitive for Java where each result is a number, or each a boolean, primitive or
+     * boxed: {@code flag ? 1 : 2L} of an {@code Object} is an {@code Integer} or a {@code Long}, not a {@code long},
+     * and a {@code null} Integer is no NPE. Results of one primitive type alone box as they do.</p>
+     * <p>One of a primitive type is a box for Java where each result is one, or one is {@code null}, which would not be
+     * unboxed where a reference is expected.</p>
      *
      * @param expression      The conditional or the switch expression
      * @param enclosingMethod The method being written
      * @param objectDef       The definition being written
      * @return true if each result is converted to the type of the model
      */
-    boolean promotesResults(ExpressionDef expression, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
-        if (expression.type().isPrimitive() || !(expression instanceof ExpressionDef.IfElse || expression instanceof ExpressionDef.Switch)) {
-            return false;
-        }
+    boolean convertsResults(ExpressionDef expression, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
         List<TypeDef> types = resultTypes(expression, enclosingMethod, objectDef);
-        return types.size() == resultsOf(expression).size() && promotes(types);
+        boolean withNull = types.size() < resultsOf(expression).size();
+        return expression.type() instanceof TypeDef.Primitive primitive
+            ? withNull || !types.isEmpty() && types.stream().allMatch(primitive.wrapperType()::equals)
+            : !withNull && promotes(types);
     }
 
     /**
-     * Whether Java promotes results of these types, see {@link #promotesResults}.
+     * Whether Java promotes results of these types to a primitive, see {@link #convertsResults}.
      */
     private static boolean promotes(List<TypeDef> types) {
         boolean numeric = true;
@@ -1007,7 +1052,7 @@ final class JavaConversionRules {
             // Only an unchecked conversion returns it - `List<Object>` as the `List<String>` of an override
             return List.of(List.of(TypeOperations.raw(returnType)));
         }
-        return List.of();
+        return hasOtherArguments(returnType, sourceType) ? List.of(List.of(returnType), List.of(TypeDef.OBJECT)) : List.of();
     }
 
     /**
