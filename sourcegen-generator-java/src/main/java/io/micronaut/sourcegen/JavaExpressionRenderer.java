@@ -689,7 +689,7 @@ final class JavaExpressionRenderer {
             return renderUnboxedBranch(objectDef, methodDef, scope, primitive, value);
         }
         if (conversionRules.castsThroughObject(value, type, methodDef, objectDef)
-            || conversions.renderNumericConversion(objectDef, methodDef, scope, type, value) != null) {
+            || conversionRules.convertedNumberOf(value, type, methodDef, objectDef) != null) {
             // A result javac cannot convert to the type, `flag ? 1 : 2` of a String, is checked as the bytecode checks it
             return renderExpression(objectDef, methodDef, scope, value.cast(type));
         }

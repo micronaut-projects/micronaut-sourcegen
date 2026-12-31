@@ -367,15 +367,17 @@ public class SupertypeConstantWriteTest {
     @ParameterizedTest(name = "60 nested conditionals of {0} and another type")
     @ValueSource(classes = {long.class, int.class, Number.class, Object.class})
     void nestedConditionalsAreWrittenInTime(Class<?> type) {
-        ExpressionDef nested = new ExpressionDef.Constant(TypeDef.of(Long.class), 5L);
-        for (int i = 0; i < 60; i++) {
-            nested = new ExpressionDef.IfElse(ExpressionDef.trueValue().isTrue(), nested, new ExpressionDef.Constant(TypeDef.of(Long.class), 7L),
-                TypeDef.of(i % 2 == 0 ? type : Long.class));
+        for (ExpressionDef other : List.of(new ExpressionDef.Constant(TypeDef.of(Long.class), 7L), ExpressionDef.nullValue())) {
+            ExpressionDef nested = new ExpressionDef.Constant(TypeDef.of(Long.class), 5L);
+            for (int i = 0; i < 60; i++) {
+                nested = new ExpressionDef.IfElse(ExpressionDef.trueValue().isTrue(), nested, i % 2 == 0 ? new ExpressionDef.Constant(TypeDef.of(Long.class), 7L) : other,
+                    TypeDef.of(i % 2 == 0 ? type : Long.class));
+            }
+            ExpressionDef value = nested;
+            var def = single("Nested", Object.class, List.of(), (self, p) -> value.returning());
+            // Typed or written more than once at each level, this never ends
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> new JavaPoetSourceGenerator().write(def, new StringWriter()));
         }
-        ExpressionDef value = nested;
-        var def = single("Nested", Object.class, List.of(), (self, p) -> value.returning());
-        // The type of a conditional is that of its results: asked for more than once at each level, this never ends
-        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> new JavaPoetSourceGenerator().write(def, new StringWriter()));
     }
 
     @Test

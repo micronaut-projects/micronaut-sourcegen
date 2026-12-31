@@ -51,6 +51,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -579,25 +580,15 @@ final class JavaConversionRenderer {
                                       RenderScope scope,
                                       TypeDef target,
                                       ExpressionDef value) {
-        if (isNullLiteral(value)) {
+        TypeDef.Primitive sourcePrimitive = conversionRules.convertedNumberOf(value, target, methodDef, objectDef);
+        if (sourcePrimitive == null) {
             return null;
         }
-        TypeDef source = TypeHierarchy.unwrap(conversionRules.numberTypeOf(value, methodDef, objectDef));
         TypeDef to = TypeHierarchy.unwrap(target);
-        TypeDef.Primitive sourcePrimitive = source instanceof TypeDef.Primitive p ? p : JavaTypes.unboxedOf(source);
-        TypeDef.Primitive targetPrimitive = to instanceof TypeDef.Primitive p ? p : JavaTypes.unboxedOf(to);
-        // `flag ? (long) 5 : null` of a long is a Long for Java, which holds the null the bytecode does not unbox
-        boolean unboxes = value.type().isPrimitive() && !source.isPrimitive() && !to.isPrimitive();
-        if (sourcePrimitive == null || targetPrimitive == null || !isNumeric(sourcePrimitive) || !isNumeric(targetPrimitive)
-            || sourcePrimitive.equals(targetPrimitive) && !unboxes) {
-            return null;
-        }
-        if (to instanceof TypeDef.Primitive) {
-            if (!targetPrimitive.equals(TypeDef.Primitive.CHAR) || source instanceof TypeDef.Primitive) {
-                return null;
-            }
+        if (to instanceof TypeDef.Primitive targetPrimitive) {
             return renderBoxToChar(objectDef, methodDef, scope, value, sourcePrimitive, targetPrimitive);
         }
+        TypeDef.Primitive targetPrimitive = Objects.requireNonNull(JavaTypes.unboxedOf(to));
         CodeBlock converted = expressions.renderExpression(objectDef, methodDef, scope, new ExpressionDef.Cast(targetPrimitive, value));
         return CodeBlock.of("$T.valueOf($L)", types.asType(targetPrimitive.wrapperType(), objectDef, methodDef), converted);
     }

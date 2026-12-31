@@ -417,6 +417,32 @@ final class JavaConversionRules {
     }
 
     /**
+     * The number or char a value is converted from where the Java cast to the target does not write the conversion: to
+     * the box of another primitive, and from a box to a char. It renders nothing, so nested conditionals can ask for it.
+     *
+     * @return The primitive, or null where the value is converted otherwise
+     */
+    TypeDef.@Nullable Primitive convertedNumberOf(ExpressionDef value, TypeDef target, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        TypeDef to = TypeHierarchy.unwrap(target);
+        TypeDef.Primitive targetPrimitive = to instanceof TypeDef.Primitive primitive ? primitive : unboxedOf(to);
+        if (targetPrimitive == null || !isNumeric(targetPrimitive) || isNullLiteral(value)) {
+            return null;
+        }
+        TypeDef source = TypeHierarchy.unwrap(numberTypeOf(value, enclosingMethod, objectDef));
+        TypeDef.Primitive sourcePrimitive = source instanceof TypeDef.Primitive primitive ? primitive : unboxedOf(source);
+        if (sourcePrimitive == null || !isNumeric(sourcePrimitive)) {
+            return null;
+        }
+        boolean converted = !sourcePrimitive.equals(targetPrimitive);
+        if (to.isPrimitive()) {
+            return converted && targetPrimitive.equals(TypeDef.Primitive.CHAR) && !source.isPrimitive() ? sourcePrimitive : null;
+        }
+        // `flag ? (long) 5 : null` of a long is a Long for Java, which holds the null the bytecode does not unbox
+        boolean unboxed = value.type().isPrimitive() && !source.isPrimitive();
+        return converted || unboxed ? sourcePrimitive : null;
+    }
+
+    /**
      * Whether a primitive is a number or a char.
      */
     static boolean isNumeric(TypeDef.Primitive primitive) {
