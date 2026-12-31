@@ -78,7 +78,7 @@ final class DiffNulls {
     private static Map<String, Composition> compositions() {
         Map<String, Composition> compositions = new LinkedHashMap<>();
         compositions.put("conditional", (v, first, second, type) -> new ExpressionDef.IfElse(v.flag().isTrue(), first, second, type));
-        compositions.put("switch", (v, first, second, type) -> v.flag().asExpressionSwitch(type, Map.of(ExpressionDef.trueValue(), first), second));
+        compositions.put("switch", Values::switched);
         compositions.put("case that yields early", (v, first, second, type) -> constant(1).asExpressionSwitch(type,
             Map.of(constant(1), new ExpressionDef.SwitchYieldCase(type, StatementDef.multi(
                 v.flag().isTrue().doIf(first.returning()), second.returning()))), second));
@@ -110,8 +110,8 @@ final class DiffNulls {
                     v -> nested.of(v, integerOrNull.apply(v), constant(6L), NUMBER), v -> constant(2.5)));
             });
         });
-        arguments.put("case that yields a local", v -> v.flag().asExpressionSwitch(TypeDef.OBJECT, Map.of(ExpressionDef.trueValue(),
-            new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, v.integer().newLocal("local", ExpressionDef::returning))), constant("a")));
+        arguments.put("case that yields a local", v -> v.switched(
+            new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, v.integer().newLocal("local", ExpressionDef::returning)), constant("a"), TypeDef.OBJECT));
         return arguments;
     }
 

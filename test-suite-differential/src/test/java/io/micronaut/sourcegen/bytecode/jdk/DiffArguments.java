@@ -53,6 +53,12 @@ final class DiffArguments {
 
     /** The parameters of a model, and a final field that holds the value of the second, of a type of its own. */
     record Values(ExpressionDef flag, ExpressionDef value, ExpressionDef integer, ExpressionDef aLong, ExpressionDef held) {
+
+        /** A switch that results in the first value where the flag is set: one of a number, as the bytecode writers have none of a boolean. */
+        ExpressionDef switched(ExpressionDef first, ExpressionDef second, TypeDef type) {
+            return new ExpressionDef.IfElse(flag.isTrue(), constant(1), constant(2), TypeDef.Primitive.INT)
+                .asExpressionSwitch(type, Map.of(constant(1), first), second);
+        }
     }
 
     /** An argument, or a call of one. */
@@ -118,8 +124,7 @@ final class DiffArguments {
             arguments.put(name + " or null", v -> either(v.flag, result.apply(v), nullValue()));
             arguments.put("null or " + name, v -> either(v.flag, nullValue(), result.apply(v)));
             arguments.put(name + " or null, cast", v -> v.flag.isTrue().doIfElse(result.apply(v), nullValue()).cast(TypeDef.OBJECT));
-            arguments.put("switch of " + name + " or null", v -> v.flag.asExpressionSwitch(TypeDef.OBJECT,
-                Map.of(ExpressionDef.trueValue(), result.apply(v)), nullValue()));
+            arguments.put("switch of " + name + " or null", v -> v.switched(result.apply(v), nullValue(), TypeDef.OBJECT));
             arguments.put("case that yields null or " + name, v -> constant(1).asExpressionSwitch(TypeDef.OBJECT,
                 Map.of(constant(1), new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, StatementDef.multi(
                     v.flag.isTrue().doIf(nullValue().returning()), result.apply(v).returning()))), result.apply(v)));
