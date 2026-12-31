@@ -2,12 +2,6 @@ plugins {
     id("io.micronaut.build.internal.sourcegen-module")
 }
 
-repositories {
-    maven(
-        url = uri("https://www.jetbrains.com/intellij-repository/releases/")
-    )
-}
-
 dependencies {
     api(projects.sourcegenModel)
     api(projects.sourcegenBytecodeWriterCore)

@@ -44,3 +44,19 @@ configure<io.micronaut.build.MicronautBuildSettingsExtension> {
     importMicronautCatalog("micronaut-data")
     importMicronautCatalog("micronaut-validation")
 }
+
+dependencyResolutionManagement {
+    repositories {
+        maven {
+            name = providers.gradleProperty("mavenCentralMirrorName").get()
+            url = uri(providers.gradleProperty("mavenCentralMirrorUrl").get())
+        }
+        mavenCentral()
+        maven {
+            url = uri("https://www.jetbrains.com/intellij-repository/releases/")
+            content {
+                includeGroup("com.jetbrains.intellij.java")
+            }
+        }
+    }
+}
