@@ -90,6 +90,8 @@ private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef
         return null
     }
     call.values.indices.firstNotNullOfOrNull { other -> fixedType(call.declaredTypes!![other], call.values[other].type(), variable) }
+        // One of a covariant type does not fix it: a `List<String>` is a `List<CharSequence>`
+        ?.takeIf { it == TypeDef.OBJECT || satisfiesBound(it, valueType, objectDef, methodDef) }
 }
 
 /** The type argument the type of a value has where the declared one names the variable: the `String` of a `List<String>`. */
@@ -585,12 +587,15 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
-        renderExpressionCode(objectDef, methodDef, scope, converted,
+        val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = !vararg && call.sameArityTypes != null
                 && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
                 // Asserted, as the results of every other conditional of several types are
                 && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
             takesNullable = false)
+        // The result of a call that can be null, where the parameter takes none
+        if (vararg || converted !is InvokeInstanceMethod && converted !is InvokeStaticMethod || !valueType.isNullable || takesNull(argument) != false) rendered
+            else CodeBlock.of("%L!!", rendered)
     }
 }
 

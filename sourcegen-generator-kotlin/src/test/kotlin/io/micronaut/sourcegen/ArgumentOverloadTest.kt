@@ -265,12 +265,19 @@ class ArgumentOverloadTest {
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT.makeNullable())
                 .build { self, (flag) -> self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
                     listOf(either(flag, constant("text"), nullValue()))).returning() })
+            .addMethod(MethodDef.builder("consume").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", TypeDef.OBJECT).returns(TypeDef.OBJECT).build { _, (value) -> value.returning() })
+            .addMethod(MethodDef.builder("consumed").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                .build { self, _ -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(
+                    self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
+                        listOf(either(ExpressionDef.trueValue(), constant("text"), nullValue()))))).returning() })
             .build()
         compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
             for ((flag, expected) in mapOf(true to "text", false to null)) {
                 assertEquals(expected, cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag))
             }
+            assertEquals("text", cls.getMethod("consumed").invoke(cls.getConstructor().newInstance()))
         }
     }
 
@@ -323,6 +330,11 @@ class ArgumentOverloadTest {
         assertEquals("variable", taken("Generated") { self, field -> self.invoke("pick", parameter, STRING_TYPE, listOf(field)) })
         assertEquals("variable", taken("Compiled") { _, field ->
             ClassTypeDef.of(Generics::class.java).invokeStatic("pick", parameter, STRING_TYPE, field)
+        })
+        val strings = TypeDef.parameterized(List::class.java, String::class.java)
+        assertEquals("variable", taken("Covariant") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("covariant", listOf(TypeDef.OBJECT, strings), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))
         })
         for ((type, name) in mapOf(CharSequence::class.java to "reference", Any::class.java to "other")) {
             val reference = TypeDef.parameterized(AtomicReference::class.java, type)
@@ -536,6 +548,9 @@ class ArgumentOverloadTest {
             @JvmStatic fun <T> pick(@Suppress("unused") value: T): String = "variable"
             @JvmStatic fun pick(@Suppress("unused") value: CharSequence): String = "CharSequence"
             @JvmStatic fun reference(): AtomicReference<CharSequence> = AtomicReference("other")
+            @JvmStatic fun strings(): List<String> = listOf("other")
+            @JvmStatic fun <T> covariant(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
+            @JvmStatic fun covariant(@Suppress("unused") value: CharSequence, @Suppress("unused") other: Collection<Int>): String = "CharSequence"
             @JvmStatic fun other(): AtomicReference<Any> = AtomicReference("other")
             @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
             @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"
