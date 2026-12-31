@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.bytecode.jdk;
 
 import org.jspecify.annotations.NullUnmarked;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -86,6 +87,14 @@ public final class DiffOverloads {
 
     public static <T> String same(T first, T second) {
         return classOf(first) + " " + classOf(second);
+    }
+
+    public static String all(Object... values) {
+        return "Object " + elements(Arrays.asList(values));
+    }
+
+    public static String all(String... values) {
+        return "String";
     }
 
     public static String elements(List<?> values) {

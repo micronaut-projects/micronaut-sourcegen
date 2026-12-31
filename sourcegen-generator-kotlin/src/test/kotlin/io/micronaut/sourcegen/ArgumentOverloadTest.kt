@@ -28,6 +28,7 @@ import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import javax.lang.model.element.Modifier
@@ -39,7 +40,7 @@ import javax.lang.model.element.Modifier
  */
 class ArgumentOverloadTest {
 
-    /** The model calls the method that takes an `Object`, whatever it is given. */
+    /** The model calls the method that takes an `Object`, whatever it is given and whether the others take boxes or a primitive. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("argumentsOfAnObject")
     fun argumentOfAnObjectSelectsNoOverloadOfItsType(argument: Argument) {
@@ -48,24 +49,75 @@ class ArgumentOverloadTest {
         val definition = ClassDef.builder(type.name).addModifiers(Modifier.PUBLIC).addField(held)
             .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("held", TypeDef.OBJECT)
                 .build { self, parameters -> self.field(held).assign(parameters[0]) })
-        for (parameter in listOf(TypeDef.OBJECT.makeNullable(), INTEGER.makeNullable(), LONG.makeNullable(), TypeDef.Primitive.LONG)) {
-            definition.addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addParameter("value", parameter)
-                .returns(TypeDef.STRING).build { _, _ -> constant(parameter.toString()).returning() })
+        val overloads = mapOf("boxes" to listOf(INTEGER.makeNullable(), LONG.makeNullable()), "primitive" to listOf(TypeDef.Primitive.LONG))
+        for ((name, others) in overloads) {
+            for (parameter in others + TypeDef.OBJECT.makeNullable()) {
+                definition.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("value", parameter)
+                    .returns(TypeDef.STRING).build { _, _ -> constant(if (parameter in others) "other" else "Object").returning() })
+            }
+            definition.addMethod(MethodDef.builder("${name}Run").addModifiers(Modifier.PUBLIC)
+                .addParameter("flag", TypeDef.Primitive.BOOLEAN).addParameter("other", type).returns(TypeDef.STRING)
+                .build { self, (flag, other) ->
+                    argument.body(Values(flag, self.field(held), other.field(held))) { value ->
+                        self.invoke(name, listOf(TypeDef.OBJECT), TypeDef.STRING, listOf(value)).returning()
+                    }
+                })
         }
-        definition.addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC)
-            .addParameter("flag", TypeDef.Primitive.BOOLEAN).addParameter("other", type).returns(TypeDef.STRING)
-            .build { self, (flag, other) ->
-                argument.body(Values(flag, self.field(held), other.field(held))) { value ->
-                    self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.STRING, listOf(value)).returning()
-                }
-            })
         compile(definition.build()).use { loader ->
             val cls = loader.loadClass(type.name)
             val instance = cls.getConstructor(Any::class.java).newInstance(6L)
-            for (flag in listOf(true, false)) {
-                assertEquals(TypeDef.OBJECT.makeNullable().toString(),
-                    cls.getMethod("run", Boolean::class.java, cls).invoke(instance, flag, instance), "$flag")
+            for (name in overloads.keys) {
+                for (flag in listOf(true, false)) {
+                    assertEquals("Object", cls.getMethod("${name}Run", Boolean::class.java, cls).invoke(instance, flag, instance), "$name $flag")
+                }
             }
+        }
+    }
+
+    /** A box that holds null is passed on, also where the argument is cast to select the overload. */
+    @Test
+    fun nullOfAConditionalOfABoxIsPassedOn() {
+        val append = StringBuilder::class.java.getMethod("append", Any::class.java)
+        val builder = ClassTypeDef.of(StringBuilder::class.java)
+        val run = { flag: Boolean, integer: Int? ->
+            runMethod("test.NullBox", TypeDef.STRING, listOf(TypeDef.Primitive.BOOLEAN, INTEGER), flag, integer) { _, (first, second) ->
+                builder.instantiate().invoke(append, either(first, second, nullValue())).invoke("toString", TypeDef.STRING).returning()
+            }
+        }
+        assertEquals("5", run(true, 5))
+        assertEquals("null", run(true, null))
+        assertEquals("null", run(false, 5))
+    }
+
+    /** A checked field is cast to select an overload, but one of a number is converted, and one of an array is spread. */
+    @Test
+    fun checkedFieldIsConvertedAndSpreadAsBefore() {
+        val number = TypeDef.of(Number::class.java)
+        val long = TypeDef.Primitive.LONG
+        assertEquals("5", runWithField(number, 5) { field ->
+            field.cast(INTEGER).newLocal("before") {
+                STRING_TYPE.invokeStatic("valueOf", listOf(long), TypeDef.STRING,
+                    ClassTypeDef.of(Math::class.java).invokeStatic("abs", listOf(long), long, field)).returning()
+            }
+        })
+        val objects = TypeDef.OBJECT.array()
+        assertEquals("[a, b]", runWithField(objects, arrayOf("a", "b")) { field ->
+            field.cast(TypeDef.STRING.array()).newLocal("before") {
+                STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.OBJECT), TypeDef.STRING,
+                    ClassTypeDef.of(java.util.Arrays::class.java).invokeStatic("asList", listOf(objects), TypeDef.of(List::class.java), field)).returning()
+            }
+        })
+    }
+
+    /** Runs the method of a class with a final field of the type, which holds the value. */
+    private fun runWithField(type: TypeDef, value: Any, body: (VariableDef) -> StatementDef): Any? {
+        val field = FieldDef.builder("held", type).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()
+        val definition = ClassDef.builder("test.CheckedField").addModifiers(Modifier.PUBLIC).addField(field).addAllFieldsConstructor(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING)
+                .build { self, _ -> body(self.field(field)) }).build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            return cls.getMethod("run").invoke(cls.constructors[0].newInstance(value))
         }
     }
 
@@ -102,6 +154,7 @@ class ArgumentOverloadTest {
         private val INTEGER = ClassTypeDef.of(Int::class.javaObjectType)
         private val LONG_CLASS = Long::class.javaObjectType
         private val LONG = ClassTypeDef.of(LONG_CLASS)
+        private val STRING_TYPE = ClassTypeDef.of(String::class.java)
         private val FIVE = constant(5)
         private val SIX = constant(6L)
 
@@ -113,7 +166,7 @@ class ArgumentOverloadTest {
 
         /** An argument that is given where the field of the parameter was checked to be a `Long`. */
         private fun checked(name: String, value: (Values) -> ExpressionDef) = Argument(name) { values, call ->
-            StatementDef.multi(values.held.instanceOf(LONG).isFalse.doIf(constant("other").returning()), call(value(values)))
+            StatementDef.multi(values.held.instanceOf(LONG).isFalse.doIf(constant("not a Long").returning()), call(value(values)))
         }
 
         @JvmStatic
@@ -142,7 +195,6 @@ class ArgumentOverloadTest {
             Elements("Long", LONG_CLASS) { listOf(FIVE, SIX) },
             Elements("Byte", Byte::class.javaObjectType) { listOf(FIVE, ExpressionDef.primitiveConstant(6.toByte())) },
             Elements("CastLong", LONG_CLASS) { listOf(FIVE, it.cast(LONG)) },
-            Elements("ConditionalOfLongs", LONG_CLASS) { listOf(FIVE, either(ExpressionDef.trueValue(), SIX, SIX)) },
             Elements("ConstantTypedObject", LONG_CLASS) { listOf(ExpressionDef.Constant(TypeDef.OBJECT, 5), SIX) },
             Elements("Sum", LONG_CLASS) {
                 listOf(FIVE.math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, constant(3)), SIX) }

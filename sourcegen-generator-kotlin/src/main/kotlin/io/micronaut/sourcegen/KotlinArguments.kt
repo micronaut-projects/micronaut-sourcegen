@@ -205,9 +205,6 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
     /** The name of the value, where it is a parameter or a local an earlier cast smart cast. */
     val smartCast: String? = stableName(value)?.takeIf { scope.isSmartCast(it) }
 
-    /** Whether the value is a field an earlier check or cast smart cast, as Kotlin does one that is a `val`. */
-    val smartCastField: Boolean = smartCast == null && smartCastKey(value)?.let { scope.isSmartCast(it) } == true
-
     /** Whether the parameter is a variable of the class, which is fixed: one the invoked method declares is inferred. */
     val fixedVariable: Boolean = parameterKind is TypeDef.TypeVariable
         && call.callMethod?.typeVariables?.none { it.name == parameterKind.name } != false
@@ -244,6 +241,16 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
                 else parameterType.makeNullable())
         }
     }
+
+    /** Whether the value is passed as it is, to a parameter that is no primitive, which the value would be converted to. */
+    val passedAsReference: Boolean get() = passed === value && parameterKind !is TypeDef.Primitive
+
+    /**
+     * Whether an earlier check or cast smart cast the value, so that it has to be cast to select the overload the model
+     * calls: a parameter, a local, or a field that nothing else casts, which Kotlin smart casts where it is a `val`.
+     */
+    val selectsBySmartCast: Boolean get() = smartCast != null
+        || passedAsReference && smartCastKey(value)?.let { scope.isSmartCast(it) } == true
 }
 
 /** The rules of an argument, in order: the first that writes it applies, and the last writes any. */
@@ -273,8 +280,8 @@ private fun KotlinWriteContext.narrowedParameterArgument(argument: Argument): Co
         || sourceType == value.type() || parameterType == sourceType) {
         return null
     }
-    CodeBlock.of(CAST_FORMAT, castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value)),
-        asType(selectedAs(argument, castType!!), objectDef, methodDef))
+    val (operand, type) = selectedAs(argument, castType!!)
+    CodeBlock.of(CAST_FORMAT, operand, asType(type, objectDef, methodDef))
 }
 
 /**
@@ -306,7 +313,7 @@ private fun KotlinWriteContext.smartCastToBoundsArgument(argument: Argument): Co
 
 /** An array passed as the varargs is still spread, as the array type the model gives it. */
 private fun KotlinWriteContext.smartCastSpreadArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castType == null || smartCast == null || !vararg
+    if (parameterType == null || castType == null || !selectsBySmartCast || !vararg
         || TypeHierarchy.unwrap(sourceType) !is TypeDef.Array) {
         return null
     }
@@ -318,20 +325,25 @@ private fun KotlinWriteContext.smartCastSpreadArgument(argument: Argument): Code
  * model calls - an element of varargs as their component, and a variable of the invoked method as its bound.
  */
 private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castType == null || smartCast == null && (!smartCastField || passed !== value)) {
+    if (parameterType == null || castType == null || !selectsBySmartCast) {
         return null
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
     } ?: castType else castType
-    CodeBlock.of(AS_FORMAT, renderExpressionCode(objectDef, methodDef, scope, value),
-        asKotlinComparable(asType(selectedAs(argument, passedType), objectDef, methodDef)))
+    val (operand, type) = selectedAs(argument, passedType)
+    CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(asType(type, objectDef, methodDef)))
 }
 
-/** The type a value is cast to for the overload it selects: a nullable one where the value can be null, and the method takes it. */
-private fun KotlinWriteContext.selectedAs(argument: Argument, type: TypeDef): TypeDef = with(argument) {
-    if ((value.type().isNullable || canBeNullLiteral(value)) && call.sameArityTypes != null
-        && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)) type.makeNullable() else type
+/**
+ * The value and the type it is cast to for the overload it selects. Where the value can be null and the method takes it,
+ * the type is nullable, and the value is written as it is and not asserted.
+ */
+private fun KotlinWriteContext.selectedAs(argument: Argument, type: TypeDef): Pair<CodeBlock, TypeDef> = with(argument) {
+    val nullable = (value.type().isNullable || canBeNullLiteral(value)) && call.sameArityTypes != null
+        && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
+    castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)) to
+        if (nullable) type.makeNullable() else type
 }
 
 /**
@@ -343,11 +355,11 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
         return null
     }
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
-    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))) {
+    if (!smartCast && (!passedAsReference || !resultsInSmartCast(value, scope))) {
         return null
     }
-    CodeBlock.of(CAST_FORMAT, castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value)),
-        asType(selectedAs(argument, parameterType), objectDef, methodDef))
+    val (operand, type) = selectedAs(argument, parameterType)
+    CodeBlock.of(CAST_FORMAT, operand, asType(type, objectDef, methodDef))
 }
 
 /** Whether a conditional or a switch results in a variable that was smart cast, or that it checks or casts itself. */
@@ -375,8 +387,8 @@ private fun KotlinWriteContext.retypedLiteralArgument(argument: Argument): CodeB
         || call.values.indices.none { call.inferredVariable(it) == variable && retypesIntegerLiterals(call.values[it], methodDef, objectDef, scope) }) {
         return null
     }
-    pinnedOverloadArgument(argument) ?: CodeBlock.of(AS_FORMAT, castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value)),
-        asType(selectedAs(argument, value.type()), objectDef, methodDef))
+    val (operand, type) = selectedAs(argument, value.type())
+    pinnedOverloadArgument(argument) ?: CodeBlock.of(AS_FORMAT, operand, asType(type, objectDef, methodDef))
 }
 
 /** A value inferred as a variable of the invoked method has to satisfy every bound. */
@@ -434,8 +446,8 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
     if (conversion != null) {
         return convertedPrimitiveArgument(argument, conversion)
     }
-    CodeBlock.of(CAST_FORMAT, if (isNullLiteral(value)) CodeBlock.of("null") else castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value)),
-        asType(if (isNullLiteral(value)) parameterType.makeNullable() else selectedAs(argument, parameterType), objectDef)
+    val (operand, type) = if (isNullLiteral(value)) CodeBlock.of("null") to parameterType.makeNullable() else selectedAs(argument, parameterType)
+    CodeBlock.of(CAST_FORMAT, operand, asType(type, objectDef)
             // Kotlin declares the parameter of a compiled method as its own Comparable
             .let { if (call.generated) it else asKotlinComparable(it) })
 }

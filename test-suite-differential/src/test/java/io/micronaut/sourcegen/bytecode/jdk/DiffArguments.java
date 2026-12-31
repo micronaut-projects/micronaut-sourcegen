@@ -45,12 +45,12 @@ final class DiffArguments {
     private static final TypeDef LIST = TypeDef.of(List.class);
     private static final ClassTypeDef OVERLOADS = ClassTypeDef.of(DiffOverloads.class);
     private static final Class<?>[] TYPES = {boolean.class, Object.class, Integer.class, Long.class};
-    private static final List<Object[]> INPUTS = inputs();
+    private static final List<Object[]> INPUTS = inputs(5, 6L, "a");
 
     private DiffArguments() {
     }
 
-    /** The parameters of a model, and a final field that holds the value of the second. */
+    /** The parameters of a model, and a final field that holds the value of the second, of a type of its own. */
     private record Values(ExpressionDef flag, ExpressionDef value, ExpressionDef integer, ExpressionDef aLong, ExpressionDef held) {
     }
 
@@ -63,23 +63,32 @@ final class DiffArguments {
         StatementDef of(Values values, Expression call);
     }
 
-    private static List<Object[]> inputs() {
+    private static List<Object[]> inputs(Object... held) {
         List<Object[]> inputs = new ArrayList<>();
         for (boolean flag : new boolean[]{true, false}) {
-            for (Object value : List.of(5, 6L, "a")) {
+            for (Object value : held) {
                 inputs.add(new Object[]{flag, value, 7, 8L});
             }
         }
         return inputs;
     }
 
+    /** The inputs with others that have no integer and no long. */
+    private static List<Object[]> withNulls(List<Object[]> inputs) {
+        List<Object[]> result = new ArrayList<>(inputs);
+        inputs.forEach(input -> result.add(new Object[]{input[0], input[1], null, null}));
+        return result;
+    }
+
     static void generate(DiffModels m) {
         Context alone = (values, call) -> call.apply(values).returning();
-        nullOrOneType().forEach((name, argument) -> overloads(m, name, alone, argument));
+        // The value of a case that yields early is asserted, so it is given no null
+        nullOrOneType().forEach((name, argument) -> overloads(m, name, name.startsWith("case") ? INPUTS : withNulls(INPUTS), alone, argument));
         for (Class<?> cls : List.of(Integer.class, Long.class, String.class)) {
             contexts(cls).forEach((context, body) -> checkedValues().forEach((name, argument) ->
-                overloads(m, name + ", " + context + " " + cls.getSimpleName(), body, argument)));
+                overloads(m, name + ", " + context + " " + cls.getSimpleName(), INPUTS, body, argument)));
         }
+        fieldsOfOtherTypes(m);
         inferred(m);
     }
 
@@ -133,13 +142,34 @@ final class DiffArguments {
     }
 
     /** An argument of the methods and constructors that take an {@code Object} and have overloads that take the box. */
-    private static void overloads(DiffModels m, String name, Context context, Expression argument) {
+    private static void overloads(DiffModels m, String name, List<Object[]> inputs, Context context, Expression argument) {
         List<TypeDef> object = List.of(TypeDef.OBJECT);
-        added(m, name + " to a method overloaded for boxes", context, v -> OVERLOADS.invokeStatic("boxes", object, TypeDef.STRING, argument.apply(v)));
-        added(m, name + " to a method overloaded for primitives", context, v -> OVERLOADS.invokeStatic("primitives", object, TypeDef.STRING, argument.apply(v)));
-        added(m, name + " to a constructor", context, v -> OVERLOADS.instantiate(object, argument.apply(v)).invoke("constructor", TypeDef.STRING));
-        added(m, name + " as a second argument", context, v -> OVERLOADS.instantiate(object, constant("a"))
+        added(m, name + " to a method overloaded for boxes", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.invokeStatic("boxes", object, TypeDef.STRING, argument.apply(v)));
+        added(m, name + " to a method overloaded for primitives", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.invokeStatic("primitives", object, TypeDef.STRING, argument.apply(v)));
+        added(m, name + " to a constructor", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.instantiate(object, argument.apply(v)).invoke("constructor", TypeDef.STRING));
+        added(m, name + " as a second argument", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.instantiate(object, constant("a"))
             .invoke("second", List.of(TypeDef.Primitive.INT, TypeDef.OBJECT), TypeDef.STRING, List.of(constant(1), argument.apply(v))));
+    }
+
+    /** A checked field of a number that is converted to a primitive, and one of an array that is spread. */
+    private static void fieldsOfOtherTypes(DiffModels m) {
+        TypeDef number = TypeDef.of(Number.class);
+        List<TypeDef> aLong = List.of(TypeDef.Primitive.LONG);
+        for (Class<?> cls : List.of(Integer.class, Long.class)) {
+            contexts(cls).forEach((name, context) -> {
+                String id = "number field, " + name + " " + cls.getSimpleName();
+                added(m, id + " to an overload of a primitive", number, inputs(5, 6L), context, v ->
+                    OVERLOADS.invokeStatic("primitives", aLong, TypeDef.STRING, v.held));
+                added(m, id + " to a primitive", number, inputs(5, 6L), context, v -> ClassTypeDef.of(String.class).invokeStatic("valueOf", aLong,
+                    TypeDef.STRING, ClassTypeDef.of(Long.class).invokeStatic("signum", aLong, TypeDef.Primitive.INT, v.held)));
+                added(m, id + " to an overload of its type", number, inputs(5, 6L), context, v ->
+                    OVERLOADS.invokeStatic("boxes", List.of(TypeDef.OBJECT), TypeDef.STRING, v.held));
+            });
+        }
+        TypeDef array = TypeDef.OBJECT.array();
+        added(m, "array field, cast to String[] as varargs", array, inputs(new String[]{"a", "b"}, new Object[]{5}), (v, call) ->
+            v.held.cast(TypeDef.STRING.array()).newLocal("strings", strings -> call.apply(v).returning()), v ->
+            OVERLOADS.invokeStatic("all", List.of(array), TypeDef.STRING, v.held));
     }
 
     /** Two values one type is inferred of, an integer and a number of another type. */
@@ -173,26 +203,26 @@ final class DiffArguments {
 
     private static void inferred(DiffModels m, String name, Context context, Expression first, Expression second) {
         List<TypeDef> objects = List.of(TypeDef.OBJECT, TypeDef.OBJECT);
-        added(m, name + " to one type variable", context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, first.apply(v), second.apply(v)));
-        added(m, name + " to one type variable, swapped", context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, second.apply(v), first.apply(v)));
-        added(m, name + " in a list", context, v -> OVERLOADS.invokeStatic("elements", List.of(LIST), TypeDef.STRING,
+        added(m, name + " to one type variable", TypeDef.OBJECT, INPUTS, context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, first.apply(v), second.apply(v)));
+        added(m, name + " to one type variable, swapped", TypeDef.OBJECT, INPUTS, context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, second.apply(v), first.apply(v)));
+        added(m, name + " in a list", TypeDef.OBJECT, INPUTS, context, v -> OVERLOADS.invokeStatic("elements", List.of(LIST), TypeDef.STRING,
             ClassTypeDef.of(List.class).invokeStatic("of", objects, LIST, first.apply(v), second.apply(v))));
     }
 
     /** A model of a class with a final field, whose method returns the call for an instance that holds the value. */
-    private static void added(DiffModels m, String id, Context context, Expression call) {
+    private static void added(DiffModels m, String id, TypeDef heldType, List<Object[]> inputs, Context context, Expression call) {
         String name = m.nextName();
         ClassTypeDef type = ClassTypeDef.of(name);
-        FieldDef held = FieldDef.builder("held", TypeDef.OBJECT).addModifiers(Modifier.PUBLIC, Modifier.FINAL).build();
+        FieldDef held = FieldDef.builder("held", heldType).addModifiers(Modifier.PUBLIC, Modifier.FINAL).build();
         MethodDef run = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING)
             .addParameter("flag", TypeDef.Primitive.BOOLEAN).addParameter("value", TypeDef.OBJECT)
             .addParameter("integer", INTEGER).addParameter("aLong", LONG)
-            .build((self, p) -> type.instantiate(List.of(TypeDef.OBJECT), p.get(1)).newLocal("holder", holder ->
+            .build((self, p) -> type.instantiate(List.of(heldType), p.get(1).cast(heldType)).newLocal("holder", holder ->
                 context.of(new Values(p.get(0), p.get(1), p.get(2), p.get(3), holder.field(held)), call)));
         m.addClass("argument " + id, ClassDef.builder(name).addModifiers(Modifier.PUBLIC).addField(held)
-            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).build((self, p) -> self.field(held).assign(constant("none"))))
-            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("held", TypeDef.OBJECT)
+            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).build((self, p) -> self.field(held).assign(nullValue())))
+            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("held", heldType)
                 .build((self, p) -> self.field(held).assign(p.get(0))))
-            .addMethod(run), TYPES, INPUTS);
+            .addMethod(run), TYPES, inputs);
     }
 }
