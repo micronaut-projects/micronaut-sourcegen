@@ -342,6 +342,11 @@ class ArgumentOverloadTest {
                 ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, field,
                     ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference))
             })
+            assertEquals("variable", runMethod("test.FixedParameter${type.simpleName}", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
+                StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                    ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, value,
+                        ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference)).returning())
+            })
         }
     }
 

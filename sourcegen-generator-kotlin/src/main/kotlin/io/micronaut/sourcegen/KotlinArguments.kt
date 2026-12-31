@@ -89,7 +89,7 @@ private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef
         || !declaresOneVariable(call.owner, objectDef, call.methodName!!, call.sameArityTypes!!)) {
         return null
     }
-    call.values.indices.firstNotNullOfOrNull { other -> fixedType(call.declaredTypes!![other], call.values[other].type(), variable) }
+    call.values.indices.mapNotNull { other -> fixedType(call.declaredTypes!![other], call.values[other].type(), variable) }.distinct().singleOrNull()
         // One of a covariant type does not fix it: a `List<String>` is a `List<CharSequence>`
         ?.takeIf { it == TypeDef.OBJECT || satisfiesBound(it, valueType, objectDef, methodDef) }
 }
@@ -384,7 +384,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
-    } ?: castType else if (smartCast == null) modeledType(argument) else castType
+    } ?: castType else if (smartCast == null || fixesVariable(call.declaredTypes.orEmpty(), call.inferredVariable(index))) modeledType(argument) else castType
     val (operand, type) = selectedAs(argument, passedType)
     CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(type))
 }
