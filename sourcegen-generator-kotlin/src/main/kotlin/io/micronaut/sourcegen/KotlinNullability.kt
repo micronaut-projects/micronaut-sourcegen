@@ -367,7 +367,8 @@ private fun declaresNullableParameter(method: java.lang.reflect.Executable, inde
         .invoke(null, method) as? kotlin.reflect.KFunction<*>
     val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
     val type = parameters?.takeIf { it.size == method.parameterCount }?.get(index)?.type ?: return null
-    return if (type.isMarkedNullable) true else if (type.classifier is kotlin.reflect.KTypeParameter) null else false
+    val bounds = (type.classifier as? kotlin.reflect.KTypeParameter)?.upperBounds
+    return if (type.isMarkedNullable) true else if (bounds != null && bounds.all { it.isMarkedNullable }) null else false
 }
 
 /**

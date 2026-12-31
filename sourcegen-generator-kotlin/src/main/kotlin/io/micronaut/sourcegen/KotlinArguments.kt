@@ -110,9 +110,10 @@ private fun fixedType(declared: TypeDef, type: TypeDef, variable: String): TypeD
     if (parameterized == null || value == null || parameterized.rawType.name != value.rawType.name) {
         return null
     }
-    return parameterized.typeArguments.zip(value.typeArguments).firstOrNull { (named, given) ->
-        (TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name == variable && TypeHierarchy.unwrap(given) !is TypeDef.Wildcard
-    }?.second
+    return parameterized.typeArguments.zip(value.typeArguments).firstNotNullOfOrNull { (named, given) ->
+        if ((TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name != variable) fixedType(named, given, variable)
+            else given.takeIf { TypeHierarchy.unwrap(it) !is TypeDef.Wildcard }
+    }
 }
 
 /**
@@ -518,7 +519,7 @@ private fun KotlinWriteContext.inferredVariableArgument(argument: Argument): Cod
         return null
     }
     if (satisfiesBounds(argument)) {
-        renderExpressionCode(objectDef, methodDef, scope, value)
+        assertedResult(argument, value, renderExpressionCode(objectDef, methodDef, scope, value))
     } else {
         renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
     }
@@ -602,18 +603,28 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
                 // Asserted, as the results of every other conditional of several types are
                 && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
             takesNullable = false)
-        if (isRefusedResult(argument, converted)) CodeBlock.of("%L!!", rendered) else rendered
+        assertedResult(argument, converted, rendered)
     }
 }
 
 /**
- * Whether a value is the result of a call that can be null, and the parameter takes none, or is one of a Kotlin function
- * nothing is known of: it would not compile, where the one of a Java method takes both.
+ * The result of a call, asserted where it can be null and the parameter takes none, or is one of a Kotlin function nothing
+ * is known of: it would not compile, where the one of a Java method takes both. A variable of the invoked method takes null
+ * but for its bounds.
  */
-private fun KotlinWriteContext.isRefusedResult(argument: Argument, converted: ExpressionDef): Boolean = with(argument) {
-    !vararg && valueType.isNullable && (converted is InvokeInstanceMethod || converted is InvokeStaticMethod)
-        && call.inferredVariable(index) == null
-        && !(takesNull(argument) ?: !(KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup())))
+private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
+    if (vararg || !valueType.isNullable || result !is InvokeInstanceMethod && result !is InvokeStaticMethod) {
+        return rendered
+    }
+    val variable = call.inferredVariable(index)
+    val definition = generationScope.definitionOf(call.owner, objectDef)
+    val refused = when (takesNull(argument)) {
+        true -> false
+        false -> variable == null || definition == null
+            || declaredCallee(definition, call.methodName!!, call.sameArityTypes!!)?.typeVariables.orEmpty().any { it.name == variable && it.bounds.isNotEmpty() }
+        null -> variable == null && (KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup()))
+    }
+    if (refused) CodeBlock.of("%L!!", rendered) else rendered
 }
 
 /**
