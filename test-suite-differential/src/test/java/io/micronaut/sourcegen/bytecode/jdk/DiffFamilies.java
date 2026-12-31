@@ -89,6 +89,8 @@ final class DiffFamilies {
         if (all || f.contains("constant")) {
             DiffConstants.generate(m);
             DiffConditionals.generate(m);
+        }
+        if (all || f.contains("equality")) {
             DiffEqualities.generate(m);
         }
         return expressions;

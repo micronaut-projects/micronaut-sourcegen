@@ -1319,10 +1319,13 @@ private fun knownTypes(operand: ExpressionDef, scope: KotlinRenderScope, yielded
  */
 private fun comparesOtherTypes(left: Set<TypeDef?>, right: Set<TypeDef?>): Boolean = left.any { leftType ->
     right.any { rightType ->
-        if (leftType != null && rightType != null) {
-            unrelatedTypes(leftType, rightType) || isFloatingPoint(leftType) && isFloatingPoint(rightType)
-        } else {
-            (leftType ?: rightType)?.let { TypeHierarchy.unwrap(it) } != TypeDef.OBJECT
+        val types = listOf(leftType, rightType).map { type -> type?.let { boundOf(it).makeNullable() } }
+        when {
+            types.any { it == TypeDef.OBJECT.makeNullable() } -> false
+            leftType == null || rightType == null -> true
+            isFloatingPoint(leftType) && isFloatingPoint(rightType) || unrelatedTypes(leftType, rightType) -> true
+            // How a class that is only being generated relates to another is not known here
+            else -> types[0] != types[1] && types.any { javaClassOf(it!!) == null }
         }
     }
 }
