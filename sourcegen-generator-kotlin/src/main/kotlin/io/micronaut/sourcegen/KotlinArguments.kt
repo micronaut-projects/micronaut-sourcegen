@@ -353,9 +353,9 @@ private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(a
 
 /**
  * The value and the type it is cast to for the overload it selects. Where the value can be null and the method takes it,
- * the type is nullable, and the value is written as it is and not asserted. Where Kotlin does not know that a result can be
- * null and the method may not take it, the conditional is not put in brackets: the cast applies to its last result, which
- * makes it one of the type, and does not throw on the others.
+ * the type is nullable, and the value is written as it is and not asserted. Where nothing tells whether the
+ * method takes it, or Kotlin does not know of the null, a conditional is not put in brackets: the cast applies to its last
+ * result, which makes it one of the type, and does not throw on the others.
  */
 private fun KotlinWriteContext.selectedAs(
     argument: Argument,
@@ -363,9 +363,10 @@ private fun KotlinWriteContext.selectedAs(
     name: TypeName = asType(type, argument.objectDef, argument.methodDef)
 ): Pair<CodeBlock, TypeName> = with(argument) {
     // An element of varargs can be of a primitive, where the array takes null
-    val nullable = !type.isPrimitive && canBeNull(argument) && takesNull(argument) == true
+    val takesNull = if (type.isPrimitive || !canBeNull(argument)) false else takesNull(argument)
+    val nullable = takesNull == true
     val operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
-    val bare = !nullable && !castSplits(value) && anyResult(value) { isOfPlatformType(withoutUnwrittenCasts(it), objectDef) }
+    val bare = !nullable && !castSplits(value) && (takesNull == null || resultsInPlatformType(argument))
     (if (bare) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
 }
 
@@ -378,8 +379,11 @@ private fun castSplits(value: ExpressionDef): Boolean = when (value) {
 
 private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
     value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
-        || anyResult(value) { isOfPlatformType(withoutUnwrittenCasts(it), objectDef) }
+        || resultsInPlatformType(argument)
 }
+
+private fun KotlinWriteContext.resultsInPlatformType(argument: Argument): Boolean =
+    anyResult(argument.value) { isOfPlatformType(withoutUnwrittenCasts(it), argument.objectDef) }
 
 private fun KotlinWriteContext.takesNull(argument: Argument): Boolean? = with(argument) {
     if (call.sameArityTypes == null) false else takesNullOrUnknown(call.owner, objectDef, call.methodName, call.sameArityTypes, call.declaredTypes?.get(index), index)

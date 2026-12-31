@@ -34,8 +34,8 @@ private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 /**
  * Whether a parameter takes `null`, or `null` where nothing tells: one of a compiled Kotlin function that is not known to
  * be declared nullable, as its metadata cannot be read everywhere, one declared as a type variable, which Kotlin infers
- * from the value or the receiver fixes, one of a method a generated definition inherits, and one of a Java class with
- * annotations that only its file tells.
+ * from the value or the receiver fixes, one of a method a generated definition inherits, and one of a Java class that is
+ * not compiled yet or has annotations that only its file tells.
  */
 internal fun KotlinWriteContext.takesNullOrUnknown(
     owner: ClassTypeDef?,
@@ -44,19 +44,23 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     parameterTypes: List<TypeDef>,
     declaredType: TypeDef?,
     index: Int
-): Boolean? = when {
-    parameterTypes[index].isNullable -> true
-    declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
-    generationScope.definitionOf(owner, objectDef)?.let { declaredCallee(it, methodName.orEmpty(), parameterTypes) == null } == true -> null
-    !KotlinJavaMappings.isKotlinMember(owner, methodName) && !isKotlinClass(owner, generationScope.typeLookup()) ->
-        if (takesNull(owner, objectDef, methodName, parameterTypes, index)) annotationsAllowNull(owner, methodName, parameterTypes, index) else false
-    declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup()) -> true
-    else -> null
+): Boolean? {
+    val definition = generationScope.definitionOf(owner, objectDef)
+    return when {
+        parameterTypes[index].isPrimitive -> false
+        parameterTypes[index].isNullable -> true
+        declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
+        definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
+            ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) }
+        KotlinJavaMappings.isKotlinMember(owner, methodName) || isKotlinClass(owner, generationScope.typeLookup()) ->
+            if (declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())) true else null
+        else -> annotationsAllowNull(owner, methodName, parameterTypes, index)
+    }
 }
 
 /** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where they cannot all be read. */
 private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
-    val type = loadedClass(owner ?: return true, generationScope.typeLookup()) ?: return true
+    val type = loadedClass(owner ?: return null, generationScope.typeLookup()) ?: return null
     val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
     return try {
         val executables: List<Executable> = if (methodName == null || methodName == MethodDef.CONSTRUCTOR) {

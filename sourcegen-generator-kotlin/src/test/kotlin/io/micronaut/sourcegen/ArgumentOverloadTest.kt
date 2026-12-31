@@ -252,6 +252,35 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The null of a conditional of a checked parameter is passed on to a method whose variable is inferred of it. */
+    @Test
+    fun nullBesideACheckedParameterIsPassedOn() {
+        val single = Collections::class.java.getMethod("singletonList", Any::class.java)
+        val result = runMethod("test.NullBesideAChecked", TypeDef.of(List::class.java), listOf(TypeDef.OBJECT), "text") { _, (value) ->
+            StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(nullValue().returning()),
+                ClassTypeDef.of(Collections::class.java).invokeStatic(single, either(value.instanceOf(STRING_TYPE), nullValue(), value)).returning())
+        }
+        assertEquals(listOf(null), result)
+    }
+
+    /** Nothing is known of a class that is not compiled yet, whose method may take null: each definition is written alone. */
+    @Test
+    fun nullIsPassedToAClassThatIsNotCompiledYet() {
+        val taker = ClassDef.builder("test.Taker").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("take").addModifiers(Modifier.PUBLIC).addParameter("value", TypeDef.OBJECT.makeNullable()).returns(STRING_TYPE)
+                .build { _, (value) -> STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.OBJECT), STRING_TYPE, value).returning() }).build()
+        val caller = ClassDef.builder("test.Caller").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("value", TypeDef.OBJECT).returns(STRING_TYPE)
+                .build { _, (value) -> ClassTypeDef.of("test.Taker").instantiate().invoke("take", listOf(TypeDef.OBJECT), STRING_TYPE,
+                    listOf(ExpressionDef.IfElse(value.instanceOf(LONG), value, nullValue(), TypeDef.OBJECT))).returning() }).build()
+        compile(taker, caller).use { loader ->
+            val cls = loader.loadClass(caller.name)
+            for ((value, expected) in mapOf<Any, String>(6L to "6", "text" to "null")) {
+                assertEquals(expected, cls.getMethod("run", Any::class.java).invoke(cls.getConstructor().newInstance(), value))
+            }
+        }
+    }
+
     /** The types of a generic signature need not be there, as they are not to call the method. */
     @Test
     fun missingTypeOfASignatureTellsNothing() {
