@@ -63,16 +63,25 @@ class ComposedTypeCheckTest {
     fun checkIsOfTheCastResult(composition: Composition) {
         val string = TypeDef.of(String::class.java)
         val long = java.lang.Long::class.java
-        val checks = CHECKED.flatMap { checked ->
-            fun check(name: String, parameter: TypeDef, argument: Any, expected: Class<*>, result: (ExpressionDef, ExpressionDef) -> ExpressionDef) =
-                Check("$name, checked for ${checked.simpleName}", listOf(parameter), listOf(argument), checked == expected, checked == expected) { flag, value ->
-                    val both = result(flag, value[0])
-                    composition.of(flag, both, both, TypeDef.OBJECT).instanceOf(ClassTypeDef.of(checked))
-                }
+        val checks = (CHECKED + null).flatMap { checked ->
+            val type = checked?.let { ClassTypeDef.of(it) } ?: GENERATED.asTypeDef()
+            fun check(
+                name: String, parameter: TypeDef, argument: Any?, expected: Class<*>?, composed: TypeDef = TypeDef.OBJECT,
+                result: (ExpressionDef, ExpressionDef) -> ExpressionDef
+            ) = Check("$name, checked for ${type.simpleName}", listOf(parameter), listOf(argument), checked != null && checked == expected, checked != null && checked == expected) { flag, value ->
+                val both = result(flag, value[0])
+                composition.of(flag, both, both, composed).cast(TypeDef.OBJECT).instanceOf(type)
+            }
             listOf(
                 check("an Object cast to String", TypeDef.OBJECT, "a", String::class.java) { _, value -> value.cast(string) },
                 check("an Integer cast to Long", TypeDef.of(Integer::class.java), 5, long) { _, value -> value.cast(TypeDef.of(long)) },
                 check("an int cast to long", TypeDef.Primitive.INT, 5, long) { _, value -> value.cast(TypeDef.Primitive.LONG) },
+                check("a Long in one of Long", TypeDef.of(long), 5L, long, TypeDef.of(long)) { _, value -> value },
+                check("a long in one of long", TypeDef.Primitive.LONG, 5L, long, TypeDef.Primitive.LONG) { _, value -> value },
+                check("an Object in one of String", TypeDef.OBJECT, "a", String::class.java, string) { _, value -> value },
+                check("an Object in one of List", TypeDef.OBJECT, listOf("a"), List::class.java, TypeDef.of(List::class.java)) { _, value -> value },
+                check("a null in one of a generated class", TypeDef.OBJECT.makeNullable(), null, null, GENERATED.asTypeDef()) { _, value -> value },
+                check("a String in one of String", string, "a", String::class.java, string) { _, value -> value },
                 check("the ints of a Long", TypeDef.Primitive.INT, 5, long) { flag, value -> composition.of(flag, value, value, TypeDef.of(long)) }
             )
         }
@@ -107,7 +116,7 @@ class ComposedTypeCheckTest {
     private class Check(
         val name: String,
         val parameters: List<TypeDef>,
-        val arguments: List<Any>,
+        val arguments: List<Any?>,
         val first: Boolean,
         val second: Boolean,
         val body: (ExpressionDef, List<ExpressionDef>) -> ExpressionDef

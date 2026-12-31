@@ -469,7 +469,7 @@ private fun KotlinWriteContext.renderReadArray(
     }
     val rendered = renderReceiver(objectDef, methodDef, scope, array)
     val asserted = resultsInNull(array) || isKnownNotNull(array, scope)
-    return if (!asserted && (array.type().isNullable || castsNullableResult(array) || switchesToNullable(array))) CodeBlock.of("%L!!", rendered) else rendered
+    return if (!asserted && (array.type().isNullable || castsNullableResult(unwrapCasts(array)) || switchesToNullable(array))) CodeBlock.of("%L!!", rendered) else rendered
 }
 
 /** Whether a switch, below casts or not, has a result of a nullable type, which is written as it is. The one of a conditional is asserted. */
@@ -907,9 +907,10 @@ private fun KotlinWriteContext.typeOfLambda(
         && !retypesIntegerLiterals(literals, expressionDef.type, methodDef, objectDef, caseScope)) {
         return null
     }
-    val nullable = caseScope.yieldsNullable || literals.any { canBeNullLiteral(it) }
+    val written = asType(expressionDef.type, objectDef, methodDef)
+    val nullable = written.isNullable || caseScope.yieldsNullable || literals.any { canBeNullLiteral(it) }
         || returned.any { isNullLiteral(it) || castsBranch(it, expressionDef.type) && hasNullableKotlinType(it) }
-    val type = asType(expressionDef.type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it }
+    val type = written.copy(nullable = nullable)
     val casts = returned.filterNot(::isNullLiteral).map { castsBranch(it, expressionDef.type) }
     return when {
         type == asKotlinComparable(type) || casts.none { it } -> LambdaType(asKotlinComparable(type))
@@ -1016,11 +1017,13 @@ private fun resultsInUnrelatedTypes(operand: ExpressionDef, checked: TypeDef, of
     val value = if (operand is Cast && !isPrimitiveType(operand.type) && !changesValue(operand)) collapseNestedCasts(operand, TypeDef.OBJECT) else operand
     val results = resultsOf(value)
     val type = if (value is Constant) literalTypeOf(value) else value.type()
+    val number = isPrimitiveType(type) || KotlinConversions.unboxed(type) != null
+    val unrelated = { known: Boolean -> unrelatedTypes(type, checked) || known && (javaClassOf(type) == null || javaClassOf(checked) == null) }
     return when {
         isNullLiteral(value) -> true
-        results.isEmpty() || isPrimitiveType(type) || KotlinConversions.unboxed(type) != null ->
-            unrelatedTypes(type, checked) || ofComposed && (javaClassOf(type) == null || javaClassOf(checked) == null)
-        else -> results.all { resultsInUnrelatedTypes(it, checked, true) }
+        number || results.isEmpty() -> unrelated(number || ofComposed)
+        // A result that is cast is known by the type of the whole
+        else -> results.all { if (castsBranch(it, type)) unrelated(true) else resultsInUnrelatedTypes(it, checked, true) }
     }
 }
 

@@ -131,6 +131,10 @@ class NullableArrayTest {
             Read("conditional") { ExpressionDef.IfElse(it.isNull, it, it, STRINGS) },
             Read("nullable conditional") { ExpressionDef.IfElse(it.isNull, it, it, STRINGS.makeNullable()) },
             Read("switch") { switched(it, STRINGS) },
+            Read("cast conditional of Objects") {
+                ExpressionDef.IfElse(it.isNull, it.cast(TypeDef.OBJECT.makeNullable()), it.cast(TypeDef.OBJECT.makeNullable()), STRINGS).cast(STRINGS)
+            },
+            Read("cast switch of Objects") { switched(it.cast(TypeDef.OBJECT.makeNullable()), STRINGS).cast(STRINGS) },
             Read("cast switch") { switched(it, STRINGS).cast(STRINGS) },
             Read("switch of a cast switch") { switched(switched(it, STRINGS).cast(STRINGS), STRINGS) },
             Read("switch cast to Object and back") { switched(it, STRINGS).cast(TypeDef.OBJECT).cast(STRINGS) },

@@ -209,6 +209,10 @@ class ConditionalTypeTest {
                 switched(COMPARABLE, ExpressionDef.SwitchYieldCase(COMPARABLE, StatementDef.multi(
                     p[0].isTrue.doIf(constant(5).returning()), ExpressionDef.Constant(TypeDef.OBJECT, 7).returning())),
                     ExpressionDef.Constant(TypeDef.OBJECT, 6L)) },
+            ResultCase("the int a case of a nullable Comparable yields early beside one typed Object, returned", COMPARABLE.makeNullable(), 5) { p ->
+                switched(COMPARABLE.makeNullable(), ExpressionDef.SwitchYieldCase(COMPARABLE.makeNullable(), StatementDef.multi(
+                    p[0].isTrue.doIf(constant(5).returning()), ExpressionDef.Constant(TypeDef.OBJECT, 7).returning())),
+                    ExpressionDef.Constant(TypeDef.OBJECT, 6L)) },
             ResultCase("the hash code of a negative int beside a long", TypeDef.Primitive.INT, -5) { p ->
                 p[0].isTrue.doIfElse(constant(-5), p[2]).invokeHashCode() },
             ResultCase("an int beside a long is an Integer", TypeDef.Primitive.BOOLEAN, true) { p ->
