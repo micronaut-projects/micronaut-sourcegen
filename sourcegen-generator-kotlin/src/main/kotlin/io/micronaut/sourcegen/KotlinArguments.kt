@@ -114,19 +114,19 @@ private class FixedType(val type: TypeDef, val invariant: Boolean)
 private fun KotlinWriteContext.fixedTypes(call: Call, variable: String): List<FixedType> =
     call.values.indices.mapNotNull { index -> fixedType(call.declaredTypes!![index], call.values[index].type(), variable) }
 
-private fun KotlinWriteContext.fixedType(declared: TypeDef, type: TypeDef, variable: String): FixedType? {
+private fun KotlinWriteContext.fixedType(declared: TypeDef, type: TypeDef, variable: String, enclosedInvariant: Boolean = false): FixedType? {
     val parameterized = TypeHierarchy.unwrap(declared) as? ClassTypeDef.Parameterized ?: return null
     val container = parameterized.rawType.name
     val value = (TypeHierarchy.unwrap(type) as? ClassTypeDef)
         ?.let { TypeHierarchy.asSupertype(it, container, generationScope.hierarchyLookup()) } as? ClassTypeDef.Parameterized ?: return null
     return parameterized.typeArguments.zip(value.typeArguments).withIndex().firstNotNullOfOrNull { (index, types) ->
         val (named, given) = types
-        if ((TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name != variable) {
-            fixedType(named, given, variable)
+        // The keys of a map are not covariant
+        val invariant = enclosedInvariant || container !in COVARIANT_TYPES && !(container == "java.util.Map" && index == 1)
+        if ((TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name == variable) {
+            FixedType(given, invariant).takeIf { TypeHierarchy.unwrap(given) !is TypeDef.Wildcard }
         } else {
-            // The keys of a map are not covariant
-            val covariant = container in COVARIANT_TYPES || container == "java.util.Map" && index == 1
-            FixedType(given, !covariant).takeIf { TypeHierarchy.unwrap(given) !is TypeDef.Wildcard }
+            fixedType(named, given, variable, invariant)
         }
     }
 }
