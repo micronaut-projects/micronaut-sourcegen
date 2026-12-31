@@ -444,12 +444,15 @@ public class SupertypeConstantWriteTest {
             p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), new ExpressionDef.SwitchYieldCase(type, p.get(1).returning())), p.get(1)),
             p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1),
                 new ExpressionDef.SwitchYieldCase(type, ExpressionDef.nullValue().returning())), ExpressionDef.constant(65)));
-        for (int i = 0; i < values.size(); i++) {
-            var value = values.get(i);
-            var def = single("NullOfPrimitive", Object.class, List.of(TypeDef.Primitive.BOOLEAN, TypeDef.of(Integer.class), TypeDef.Primitive.INT),
-                (self, p) -> use.apply(value.apply(p)));
-            assertEquals(expected, run(def, false, 65, 2));
-            assertThrows(NullPointerException.class, () -> run(def, true, null, 1), "value " + i);
+        ClassTypeDef integer = ClassTypeDef.of(Integer.class);
+        for (TypeDef box : List.of(integer, integer.makeNullable(), integer.annotated(AnnotationDef.builder(ClassTypeDef.of(NonNull.class)).build()))) {
+            for (int i = 0; i < values.size(); i++) {
+                var value = values.get(i);
+                var def = single("NullOfPrimitive", Object.class, List.of(TypeDef.Primitive.BOOLEAN, box, TypeDef.Primitive.INT),
+                    (self, p) -> use.apply(value.apply(p)));
+                assertEquals(expected, run(def, false, 65, 2));
+                assertThrows(NullPointerException.class, () -> run(def, true, null, 1), "value " + i + " of " + box);
+            }
         }
     }
 

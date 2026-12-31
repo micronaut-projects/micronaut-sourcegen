@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.micronaut.sourcegen.JavaCasts.collapseNestedCasts;
 import static io.micronaut.sourcegen.JavaCasts.isNullLiteral;
@@ -518,8 +519,9 @@ final class JavaConversionRules {
         if (!(expression.type() instanceof TypeDef.Primitive primitive)) {
             return !withNull && promotes(types);
         }
-        return withNull || (expression instanceof ExpressionDef.Switch ? types.stream().anyMatch(primitive.wrapperType()::equals)
-            : types.stream().allMatch(primitive.wrapperType()::equals));
+        // Also a nullable or an annotated box
+        Stream<TypeDef.Primitive> unboxed = types.stream().map(type -> unboxedOf(TypeHierarchy.unwrap(type)));
+        return withNull || (expression instanceof ExpressionDef.Switch ? unboxed.anyMatch(primitive::equals) : unboxed.allMatch(primitive::equals));
     }
 
     /**
