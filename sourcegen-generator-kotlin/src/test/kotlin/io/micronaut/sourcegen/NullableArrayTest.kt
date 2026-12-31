@@ -20,6 +20,7 @@ import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.KotlinCompileAssertions.writeBody
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.ExpressionDef
+import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -117,6 +118,11 @@ class NullableArrayTest {
         private val STRINGS = TypeDef.STRING.array()
         private val COUNTER = ClassTypeDef.of(AtomicInteger::class.java)
 
+        private fun switched(array: ExpressionDef, type: TypeDef) = switched(array, array, type)
+
+        private fun switched(first: ExpressionDef, second: ExpressionDef, type: TypeDef) =
+            ExpressionDef.constant(1).asExpressionSwitch(type, mapOf(ExpressionDef.constant(1) to first), second)
+
         @JvmStatic
         fun arrays() = listOf(
             Read("parameter") { it },
@@ -124,6 +130,17 @@ class NullableArrayTest {
             Read("nullable cast") { it.cast(TypeDef.OBJECT).cast(STRINGS.makeNullable()) },
             Read("conditional") { ExpressionDef.IfElse(it.isNull, it, it, STRINGS) },
             Read("nullable conditional") { ExpressionDef.IfElse(it.isNull, it, it, STRINGS.makeNullable()) },
+            Read("switch") { switched(it, STRINGS) },
+            Read("cast switch") { switched(it, STRINGS).cast(STRINGS) },
+            Read("switch of a cast switch") { switched(switched(it, STRINGS).cast(STRINGS), STRINGS) },
+            Read("switch cast to Object and back") { switched(it, STRINGS).cast(TypeDef.OBJECT).cast(STRINGS) },
+            Read("nullable switch") { switched(it, STRINGS.makeNullable()) },
+            Read("switch of a conditional") { switched(ExpressionDef.IfElse(it.isNull, it, it, STRINGS), STRINGS) },
+            Read("conditional of a switch") { ExpressionDef.IfElse(it.isNull, switched(it, STRINGS), switched(it, STRINGS), STRINGS) },
+            Read("case that yields") { switched(ExpressionDef.SwitchYieldCase(STRINGS, it.newLocal("local") { local -> local.returning() }), it, STRINGS) },
+            Read("case that yields early") { array ->
+                switched(ExpressionDef.SwitchYieldCase(STRINGS, StatementDef.multi(array.isNull.doIf(array.returning()), array.returning())), array, STRINGS)
+            },
             Read("conditional with null") { ExpressionDef.IfElse(it.isNull, ExpressionDef.nullValue(), it, STRINGS) }
         )
     }

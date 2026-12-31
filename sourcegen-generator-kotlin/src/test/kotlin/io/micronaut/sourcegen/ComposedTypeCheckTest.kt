@@ -15,14 +15,20 @@
  */
 package io.micronaut.sourcegen
 
-import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
+import io.micronaut.sourcegen.KotlinCompileAssertions.compile
+import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
+import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.ExpressionDef
 import io.micronaut.sourcegen.model.ExpressionDef.constant
+import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.TypeDef
+import org.junit.jupiter.api.Assertions.assertAll
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import javax.lang.model.element.Modifier
 
 /**
  * A conditional or a switch is checked for a type that none of its results has, which Kotlin rejects as always false where it
@@ -33,20 +39,22 @@ class ComposedTypeCheckTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("compositions")
     fun checkIsOfTheResult(composition: Composition) {
+        val checks = mutableListOf<Check>()
         for (type in listOf(TypeDef.OBJECT, TypeDef.of(Number::class.java))) {
-            for (checked in CHECKED) {
-                for ((name, first, second) in composition.results(type)) {
-                    val message = "$name typed $type, checked for ${checked.simpleName}"
-                    for ((flag, result) in listOf(true to first, false to second)) {
-                        assertEquals(checked.isInstance((result as? ExpressionDef.Constant)?.value), runMethod(
-                            "test.Checked", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN), flag
-                        ) { _, (condition) ->
-                            composition.of(condition, first, second, type).instanceOf(ClassTypeDef.of(checked)).returning()
-                        }, "$message where $flag")
-                    }
+            for ((name, first, second) in composition.results(type)) {
+                for (checked in CHECKED) {
+                    val expected = listOf(first, second).map { checked.isInstance((it as? ExpressionDef.Constant)?.value) }
+                    checks.add(Check("$name typed $type, checked for ${checked.simpleName}", listOf(), listOf(), expected[0], expected[1]) { flag, _ ->
+                        composition.of(flag, first, second, type).instanceOf(ClassTypeDef.of(checked))
+                    })
                 }
+                // Nothing is known of a class that is generated with this one, and Kotlin knows it
+                checks.add(Check("$name typed $type, checked for a generated class", listOf(), listOf(), false, false) { flag, _ ->
+                    composition.of(flag, first, second, type).instanceOf(GENERATED.asTypeDef())
+                })
             }
         }
+        assertChecks(checks)
     }
 
     /** The type of a result can be the one it is cast to. */
@@ -54,33 +62,56 @@ class ComposedTypeCheckTest {
     @MethodSource("compositions")
     fun checkIsOfTheCastResult(composition: Composition) {
         val string = TypeDef.of(String::class.java)
-        for (checked in CHECKED) {
-            assertEquals(checked == String::class.java, runMethod(
-                "test.Checked", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, TypeDef.OBJECT), true, "a"
-            ) { _, (condition, value) ->
-                composition.of(condition, value.cast(string), value.cast(string), TypeDef.OBJECT).instanceOf(ClassTypeDef.of(checked)).returning()
-            }, checked.simpleName)
-            val boxes = listOf(java.lang.Long::class.java, Integer::class.java)
-            assertEquals(checked == boxes[0], runMethod(
-                "test.Checked", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, TypeDef.of(boxes[1])), true, 5
-            ) { _, (condition, value) ->
-                composition.of(condition, value.cast(TypeDef.of(boxes[0])), value.cast(TypeDef.of(boxes[0])), TypeDef.OBJECT).instanceOf(ClassTypeDef.of(checked)).returning()
-            }, checked.simpleName)
-            assertEquals(checked == boxes[0], runMethod(
-                "test.Checked", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, TypeDef.Primitive.INT), true, 5
-            ) { _, (condition, value) ->
-                composition.of(condition, value.cast(TypeDef.Primitive.LONG), value.cast(TypeDef.Primitive.LONG), TypeDef.OBJECT)
-                    .instanceOf(ClassTypeDef.of(checked)).returning()
-            }, checked.simpleName)
-            // The ints of a conditional of a box are converted to it
-            assertEquals(checked == boxes[0], runMethod(
-                "test.Checked", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, TypeDef.Primitive.INT), true, 5
-            ) { _, (condition, value) ->
-                val converted = composition.of(condition, value, value, TypeDef.of(boxes[0]))
-                composition.of(condition, converted, constant(6L), TypeDef.OBJECT).instanceOf(ClassTypeDef.of(checked)).returning()
-            }, checked.simpleName)
+        val long = java.lang.Long::class.java
+        val checks = CHECKED.flatMap { checked ->
+            fun check(name: String, parameter: TypeDef, argument: Any, expected: Class<*>, result: (ExpressionDef, ExpressionDef) -> ExpressionDef) =
+                Check("$name, checked for ${checked.simpleName}", listOf(parameter), listOf(argument), checked == expected, checked == expected) { flag, value ->
+                    val both = result(flag, value[0])
+                    composition.of(flag, both, both, TypeDef.OBJECT).instanceOf(ClassTypeDef.of(checked))
+                }
+            listOf(
+                check("an Object cast to String", TypeDef.OBJECT, "a", String::class.java) { _, value -> value.cast(string) },
+                check("an Integer cast to Long", TypeDef.of(Integer::class.java), 5, long) { _, value -> value.cast(TypeDef.of(long)) },
+                check("an int cast to long", TypeDef.Primitive.INT, 5, long) { _, value -> value.cast(TypeDef.Primitive.LONG) },
+                check("the ints of a Long", TypeDef.Primitive.INT, 5, long) { flag, value -> composition.of(flag, value, value, TypeDef.of(long)) }
+            )
+        }
+        assertChecks(checks)
+    }
+
+    /** Compiles the checks as the methods of one class, and runs each with both flags. */
+    private fun assertChecks(checks: List<Check>) {
+        val def = ClassDef.builder("test.Checked").addModifiers(Modifier.PUBLIC)
+        checks.forEachIndexed { i, check ->
+            val method = MethodDef.builder("check$i").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN).addParameter("flag", TypeDef.Primitive.BOOLEAN)
+            check.parameters.forEachIndexed { p, type -> method.addParameter("p$p", type) }
+            def.addMethod(method.build { _, parameters -> check.body(parameters[0], parameters.drop(1)).returning() })
+        }
+        compile(def.build(), GENERATED).use { loader ->
+            val methods = loader.loadClass("test.Checked").methods.associateBy { it.name }
+            val instance = newInstance(loader, def.build())
+            assertAll(checks.flatMapIndexed { i, check ->
+                listOf(true to check.first, false to check.second).map { (flag, expected) ->
+                    Executable { assertEquals(expected, methods.getValue("check$i").invoke(instance, flag, *check.arguments.toTypedArray()), "${check.name} where $flag") }
+                }
+            })
         }
     }
+
+    /**
+     * A check of a value.
+     *
+     * @property first  Whether it holds where the flag is set
+     * @property second Whether it holds where it is not
+     */
+    private class Check(
+        val name: String,
+        val parameters: List<TypeDef>,
+        val arguments: List<Any>,
+        val first: Boolean,
+        val second: Boolean,
+        val body: (ExpressionDef, List<ExpressionDef>) -> ExpressionDef
+    )
 
     class Composition(private val name: String, val of: (ExpressionDef, ExpressionDef, ExpressionDef, TypeDef) -> ExpressionDef) {
 
@@ -101,6 +132,7 @@ class ComposedTypeCheckTest {
 
     companion object {
 
+        private val GENERATED = ClassDef.builder("test.Generated").addModifiers(Modifier.PUBLIC).build()
         private val CHECKED: List<Class<*>> = listOf(Integer::class.java, java.lang.Long::class.java, java.lang.Double::class.java, String::class.java)
 
         @JvmStatic

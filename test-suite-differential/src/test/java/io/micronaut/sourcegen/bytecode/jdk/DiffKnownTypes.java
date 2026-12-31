@@ -97,6 +97,8 @@ final class DiffKnownTypes {
         indexes.put("a string that is no number", v -> INTEGER.invokeStatic("parseInt", List.of(TypeDef.STRING), TypeDef.Primitive.INT, constant("a")));
         indexes.forEach((index, by) -> {
             added(m, "element of " + name + " that can be null, by " + index, values(array), local, v -> asString(TypeDef.OBJECT, v.value().arrayElement(by.apply(v))));
+            added(m, "element of a switch of " + name + " that can be null, by " + index, values(array), local, v -> asString(TypeDef.OBJECT,
+                v.switched(v.value(), v.value(), element.array()).arrayElement(by.apply(v))));
             added(m, "element of " + name + " that are not null, by " + index, values(array), local, v -> asString(TypeDef.OBJECT,
                 new ExpressionDef.IfElse(v.value().isNonNull(), v.value().arrayElement(by.apply(v)), element.isPrimitive() ? constant(0) : constant("none"), element)));
         });
