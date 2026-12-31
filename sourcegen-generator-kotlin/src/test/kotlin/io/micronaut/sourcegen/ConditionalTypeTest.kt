@@ -158,6 +158,7 @@ class ConditionalTypeTest {
 
     companion object {
 
+        private val COMPARABLE = TypeDef.of(Comparable::class.java)
         private val NUMBER = TypeDef.of(Number::class.java)
         private val INTEGER = TypeDef.of(Int::class.javaObjectType)
         private val LONG = ClassTypeDef.of(Long::class.javaObjectType)
@@ -194,6 +195,16 @@ class ConditionalTypeTest {
             typeOf("the int a case yields early beside the long of another") { p ->
                 switched(TypeDef.OBJECT, ExpressionDef.SwitchYieldCase(TypeDef.OBJECT,
                     StatementDef.multi(p[0].isTrue.doIf(constant(5).returning()), constant(7).returning())), constant(6L)) },
+            typeOf("the int typed Object a case of a Comparable yields early") { p ->
+                switched(COMPARABLE, ExpressionDef.SwitchYieldCase(COMPARABLE, StatementDef.multi(
+                    p[0].isTrue.doIf(ExpressionDef.Constant(TypeDef.OBJECT, 5).returning()), ExpressionDef.Constant(TypeDef.OBJECT, 7).returning())),
+                    ExpressionDef.Constant(TypeDef.OBJECT, 6L)) },
+            typeOf("the int typed Object a case of a Comparable yields early beside another") { p ->
+                switched(COMPARABLE, ExpressionDef.SwitchYieldCase(COMPARABLE, StatementDef.multi(
+                    p[0].isTrue.doIf(ExpressionDef.Constant(TypeDef.OBJECT, 5).returning()), constant(7).returning())), constant(6L)) },
+            typeOf("the int a case of a Comparable yields early beside one typed Object") { p ->
+                switched(COMPARABLE, ExpressionDef.SwitchYieldCase(COMPARABLE, StatementDef.multi(
+                    p[0].isTrue.doIf(constant(5).returning()), ExpressionDef.Constant(TypeDef.OBJECT, 7L).returning())), constant(6L)) },
             ResultCase("the hash code of a negative int beside a long", TypeDef.Primitive.INT, -5) { p ->
                 p[0].isTrue.doIfElse(constant(-5), p[2]).invokeHashCode() },
             ResultCase("an int beside a long is an Integer", TypeDef.Primitive.BOOLEAN, true) { p ->
