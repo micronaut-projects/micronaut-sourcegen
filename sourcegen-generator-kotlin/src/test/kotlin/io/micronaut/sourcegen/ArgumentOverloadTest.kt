@@ -230,6 +230,26 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A variable that is declared nullable takes null, which its overload would get without the cast. */
+    @Test
+    fun nullIsPassedToANullableVariableOfAGeneratedMethod() {
+        val variable = TypeDef.variable("T")
+        val definition = ClassDef.builder("test.NullableVariable").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                .addParameter("value", variable.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("variable").returning() })
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", STRING_TYPE.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("String").returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(STRING_TYPE)
+                .build { self, (flag) -> self.invoke("pick", listOf(TypeDef.OBJECT), STRING_TYPE, listOf(either(flag, constant("text"), nullValue()))).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            for (flag in listOf(true, false)) {
+                assertEquals("variable", cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag), "$flag")
+            }
+        }
+    }
+
     /** A generated class passes null to a method it inherits of Java, whose overloads take primitives. */
     @Test
     fun nullIsPassedToAnInheritedMethod() {

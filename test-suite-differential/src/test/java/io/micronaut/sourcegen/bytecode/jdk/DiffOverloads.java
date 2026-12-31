@@ -167,9 +167,9 @@ public final class DiffOverloads {
         ALWAYS, MAYBE
     }
 
-    /** The annotation of JSR 305. */
+    /** The annotation of JSR 305, of a package that keeps it to itself. */
     @Retention(RetentionPolicy.RUNTIME)
-    public @interface Nonnull {
+    @interface Nonnull {
         When when() default When.ALWAYS;
     }
 

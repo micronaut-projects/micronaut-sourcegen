@@ -51,7 +51,7 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     val definition = generationScope.definitionOf(owner, objectDef)
     return when {
         parameterTypes[index].isPrimitive -> false
-        parameterTypes[index].isNullable -> true
+        parameterTypes[index].isNullable || declaredType?.isNullable == true -> true
         declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
             ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) }
@@ -100,7 +100,7 @@ private fun allowsNull(annotation: Annotation): Boolean? {
     return when (type.simpleName) {
         in NULLABLE -> true
         // `@Nonnull(when = When.MAYBE)` is of a value that can be null
-        in NOT_NULL -> type.declaredMethods.firstOrNull { it.name == "when" }?.let { it.invoke(annotation).toString() != "ALWAYS" } ?: false
+        in NOT_NULL -> type.declaredMethods.any { it.name == "when" && it.trySetAccessible() && it.invoke(annotation).toString() != "ALWAYS" }
         else -> null
     }
 }
