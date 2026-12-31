@@ -620,13 +620,18 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
     } else {
         val takesNull = if (vararg) false else if (canBeNull(argument)) takesNull(argument) else null
         val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
-            acceptsNull = takesNull ?: (call.sameArityTypes != null
-                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
-                // Asserted where nothing tells whether the parameter takes null, as the results of several types are
-                && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope)),
+            acceptsNull = takesNull ?: takesNullAsDeclared(argument),
             takesNullable = takesNull == true && isComposed(value))
         assertedResult(argument, converted, rendered)
     }
+}
+
+/** Whether the parameter the call declares for an argument that is not known to be null takes one. */
+private fun KotlinWriteContext.takesNullAsDeclared(argument: Argument): Boolean = with(argument) {
+    call.sameArityTypes != null
+        && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
+        // Asserted where nothing tells whether the parameter takes null, as the results of several types are
+        && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope)
 }
 
 /** The result of a call that can be null, asserted where the parameter takes none. */
