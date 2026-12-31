@@ -37,6 +37,7 @@ import org.jspecify.annotations.Nullable;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -263,11 +264,18 @@ final class JavaConversionRules {
 
     /**
      * The casts a value is written with as a reference of a type, the outer first, where Java types it otherwise: a
-     * primitive is boxed before it is cast to a variable.
+     * primitive is boxed before it is cast to a variable, and cast to {@code Object} before a type its box has other
+     * arguments for, {@code (Comparable<Double>) (Object) 5}.
      */
     List<List<TypeDef>> referenceCasts(TypeDef type, TypeDef sourceType, @Nullable ObjectDef objectDef, @Nullable MethodDef methodDef) {
         List<List<TypeDef>> casts = returnCasts(type, sourceType, sourceType, objectDef, methodDef);
-        return casts.isEmpty() ? List.of(List.of(type)) : casts;
+        if (!casts.isEmpty()) {
+            return casts;
+        }
+        // The one parameterized type of a box is the Comparable of itself
+        boolean unrelated = TypeHierarchy.unwrap(type) instanceof ClassTypeDef.Parameterized parameterized && sourceType instanceof TypeDef.Primitive primitive
+            && !acceptsArguments(parameterized.typeArguments(), Collections.nCopies(parameterized.typeArguments().size(), primitive.wrapperType()));
+        return unrelated ? List.of(List.of(type), List.of(TypeDef.OBJECT)) : List.of(List.of(type));
     }
 
     /**
@@ -375,19 +383,26 @@ final class JavaConversionRules {
             .filter(result -> !isNullLiteral(result))
             .map(result -> result instanceof ExpressionDef.Cast && !type.isPrimitive() && !result.type().isPrimitive()
                 && requiresImplicitInvocationCast(type, result.type()) ? result.cast(type) : result)
-            .map(result -> convertsToBox(type, result, enclosingMethod, objectDef) ? type : sourceTypeOf(result, enclosingMethod, objectDef))
+            .map(result -> {
+                // Once for each result: nested conditionals would take exponential time
+                TypeDef sourceType = sourceTypeOf(result, enclosingMethod, objectDef);
+                return convertsToBox(type, result, sourceType) ? type : sourceType;
+            })
             .toList();
     }
 
     /**
      * Whether a value is a number that is converted to the box of another: a {@code long} of a {@code Double}.
      */
-    private boolean convertsToBox(TypeDef type, ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+    private static boolean convertsToBox(TypeDef type, ExpressionDef value, TypeDef sourceType) {
         TypeDef.Primitive boxed = unboxedOf(TypeHierarchy.unwrap(type));
         if (boxed == null || !isNumeric(boxed)) {
             return false;
         }
-        TypeDef source = TypeHierarchy.unwrap(numberTypeOf(value, enclosingMethod, objectDef));
+        // The number numberTypeOf gives: what the model types a constant and a conditional as
+        boolean typedByModel = value instanceof ExpressionDef.Constant || value instanceof ExpressionDef.IfElse || value instanceof ExpressionDef.Switch
+            || sourceType.isPrimitive() && !value.type().isPrimitive();
+        TypeDef source = TypeHierarchy.unwrap(typedByModel ? value.type() : sourceType);
         TypeDef.Primitive number = source instanceof TypeDef.Primitive primitive ? primitive : unboxedOf(source);
         return number != null && isNumeric(number) && !number.equals(boxed);
     }

@@ -15,6 +15,8 @@
  */
 package io.micronaut.sourcegen.javapoet.write;
 
+import io.micronaut.sourcegen.JavaPoetSourceGenerator;
+import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -23,6 +25,7 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
+import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -32,6 +35,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.lang.model.element.Modifier;
 import java.io.IOException;
 import java.io.Serializable;
+import java.io.StringWriter;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -48,6 +53,7 @@ import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.single
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /**
@@ -137,7 +143,11 @@ public class SupertypeConstantWriteTest {
         ExpressionDef five = new ExpressionDef.Constant(TypeDef.OBJECT, 5);
         Function<VariableDef, ExpressionDef> constant = p -> five;
         Function<VariableDef, ExpressionDef> parameter = p -> p;
+        AnnotationDef annotation = AnnotationDef.builder(ClassTypeDef.of(NonNull.class)).build();
         return Stream.of(
+            arguments("constant cast to an annotated long", constant, List.of(TypeDef.Primitive.LONG.annotated(annotation)), 5L),
+            arguments("parameter cast to an annotated long", parameter, List.of(TypeDef.Primitive.LONG.annotated(annotation)), 5L),
+            arguments("parameter cast to an annotated Object", parameter, List.of(TypeDef.OBJECT.annotated(annotation)), 5),
             arguments("constant cast to long", constant, List.of(TypeDef.Primitive.LONG), 5L),
             arguments("constant cast to Integer", constant, List.of(TypeDef.of(Integer.class)), 5),
             arguments("constant cast to long and to Object", constant, List.of(TypeDef.Primitive.LONG, TypeDef.OBJECT), 5),
@@ -160,6 +170,31 @@ public class SupertypeConstantWriteTest {
         });
         assertEquals(expected, run(def, true, 5));
         assertEquals(9, run(def, false, 5));
+    }
+
+    @ParameterizedTest(name = "a Comparable of a {0} between a double and a byte")
+    @ValueSource(classes = {Double.class, Byte.class, String.class})
+    void resultOfAnotherTypeArgumentIsCast(Class<?> argument) throws Exception {
+        // The bytecode has a Comparable, whatever the model says it is compared with
+        TypeDef type = TypeDef.parameterized(Comparable.class, argument);
+        var def = single("Compared", Object.class, List.of(TypeDef.Primitive.BOOLEAN), (self, p) ->
+            new ExpressionDef.IfElse(p.getFirst().isTrue(), new ExpressionDef.Constant(type, 2.5), new ExpressionDef.Constant(type, (byte) 3), type).returning());
+        assertEquals(2.5, run(def, true));
+        assertEquals((byte) 3, run(def, false));
+    }
+
+    @Test
+    void annotatedTypesAreThoseTheyAnnotate() throws Exception {
+        AnnotationDef annotation = AnnotationDef.builder(ClassTypeDef.of(NonNull.class)).build();
+        for (TypeDef type : List.of(TypeDef.OBJECT.annotated(annotation), ClassTypeDef.of(Number.class).annotated(annotation))) {
+            var promoted = single("Annotated", Object.class, List.of(TypeDef.Primitive.BOOLEAN), (self, p) ->
+                p.getFirst().isTrue().doIfElse(new ExpressionDef.Constant(type, 5), new ExpressionDef.Constant(type, 6L)).returning());
+            assertEquals(5, run(promoted, true));
+            assertEquals(6L, run(promoted, false));
+            var member = single("AnnotatedMember", Object.class, List.of(TypeDef.Primitive.BOOLEAN), (self, p) ->
+                p.getFirst().isTrue().doIfElse(new ExpressionDef.Constant(type, 5), new ExpressionDef.Constant(type, 7)).invokeGetClass().returning());
+            assertEquals(Integer.class, run(member, true));
+        }
     }
 
     @Test
@@ -327,6 +362,20 @@ public class SupertypeConstantWriteTest {
         Object value = type == int.class ? (Object) 65 : type == char.class ? (Object) 'A' : (Object) (short) 65;
         assertEquals(65L, run(yielded, 1, value));
         assertEquals(7L, run(yielded, 2, value));
+    }
+
+    @ParameterizedTest(name = "60 nested conditionals of {0} and another type")
+    @ValueSource(classes = {long.class, int.class, Number.class, Object.class})
+    void nestedConditionalsAreWrittenInTime(Class<?> type) {
+        ExpressionDef nested = new ExpressionDef.Constant(TypeDef.of(Long.class), 5L);
+        for (int i = 0; i < 60; i++) {
+            nested = new ExpressionDef.IfElse(ExpressionDef.trueValue().isTrue(), nested, new ExpressionDef.Constant(TypeDef.of(Long.class), 7L),
+                TypeDef.of(i % 2 == 0 ? type : Long.class));
+        }
+        ExpressionDef value = nested;
+        var def = single("Nested", Object.class, List.of(), (self, p) -> value.returning());
+        // The type of a conditional is that of its results: asked for more than once at each level, this never ends
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> new JavaPoetSourceGenerator().write(def, new StringWriter()));
     }
 
     @Test

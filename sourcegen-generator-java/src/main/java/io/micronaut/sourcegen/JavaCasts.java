@@ -66,8 +66,8 @@ final class JavaCasts {
      */
     static boolean convertsValue(ExpressionDef value) {
         return value instanceof ExpressionDef.Cast cast
-            && TypeDef.Primitive.unboxIfPossible(cast.type()) instanceof TypeDef.Primitive primitive
-            && !primitive.equals(collapseNestedCasts(cast.expressionDef()).type());
+            && TypeDef.Primitive.unboxIfPossible(TypeHierarchy.unwrap(cast.type())) instanceof TypeDef.Primitive primitive
+            && !primitive.equals(TypeHierarchy.unwrap(collapseNestedCasts(cast.expressionDef()).type()));
     }
 
     /**
