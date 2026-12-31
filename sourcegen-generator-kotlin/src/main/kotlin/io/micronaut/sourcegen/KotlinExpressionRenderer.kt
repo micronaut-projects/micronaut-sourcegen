@@ -264,8 +264,10 @@ private fun KotlinWriteContext.renderUnassertedReceiver(
     receiver: CodeBlock,
     castType: CodeBlock?
 ): CodeBlock {
-    // Kotlin compares a box as the primitive, whatever it knows of its nullness. Any other type it infers, with its arguments
+    // Kotlin compares a box as the primitive, whatever it knows of its nullness. Any other type it infers, with its arguments, but
+    // for the one of a null
     val type = castType ?: KotlinConversions.unboxed(receiverTypeOf(instance, methodDef, objectDef))?.let { CodeBlock.of("%L", it.wrapperType().name) }
+        ?: if (anyResult(instance) { !isNullLiteral(it) }) null else CodeBlock.of("%T", asType(instance.type(), objectDef, methodDef).copy(nullable = false))
     if (type == null && isOfUnknownNullness(objectDef, methodDef, scope, withoutUnwrittenCasts(instance))) {
         return if (requiresMethodCallTargetParentheses(instance)) addParentheses(receiver) else receiver
     }
@@ -614,9 +616,6 @@ private fun KotlinWriteContext.renderConditionalBranch(
 ): CodeBlock {
     val targetType = TypeHierarchy.unwrap(type)
     val branchType = TypeHierarchy.unwrap(branch.type())
-    if (isNullLiteral(branch) && targetType is TypeDef.Primitive) {
-        return CodeBlock.of("null!!")
-    }
     if (targetType !is TypeDef.Primitive && boxedNumericConversion(targetType, branch) != null) {
         // A number or a char of another type is converted to the box of the conditional's
         return renderExpressionCode(objectDef, methodDef, scope, branch.cast(type))
@@ -634,8 +633,9 @@ private fun KotlinWriteContext.renderConditionalBranch(
         return renderBranchCast(objectDef, methodDef, scope, branch, type, takesNullable)
     }
     val converted = KotlinConversions.coerce(branch, type)
-    return typedResult(objectDef, methodDef, scope, converted,
-        renderExpressionCode(objectDef, methodDef, scope, converted, type, acceptsNull, takesNullable), type, acceptsNull,
+    val rendered = if (type.isPrimitive) renderResult(objectDef, methodDef, scope, converted, type, false)
+        else renderExpressionCode(objectDef, methodDef, scope, converted, type, acceptsNull, takesNullable)
+    return typedResult(objectDef, methodDef, scope, converted, rendered, type, acceptsNull,
         retypesIntegerLiterals(listOf(branch, otherBranch), type, methodDef, objectDef, scope))
 }
 
@@ -704,6 +704,23 @@ private fun KotlinWriteContext.renderBranchCast(
     return CodeBlock.of(AS_FORMAT, operand, asType(type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it })
 }
 
+/** A result of a conditional, a switch or a case that yields. The null of a box is unboxed to a primitive, which throws. */
+internal fun KotlinWriteContext.renderResult(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    result: ExpressionDef?,
+    type: TypeDef,
+    takesNullable: Boolean
+): CodeBlock = when {
+    !type.isPrimitive -> renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
+    result != null && canBeNull(result, methodDef, objectDef, scope) -> {
+        val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = true)
+        CodeBlock.of("%L!!", if (requiresMethodCallTargetParentheses(result)) addParentheses(rendered) else rendered)
+    }
+    else -> renderExpressionCode(objectDef, methodDef, scope, result, type)
+}
+
 private fun KotlinWriteContext.renderSwitchExpression(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
@@ -715,9 +732,7 @@ private fun KotlinWriteContext.renderSwitchExpression(
     val renderResult = { result: ExpressionDef ->
         val converted = KotlinConversions.coerce(result, expressionDef.type)
         val rendered = if (converted is SwitchYieldCase) renderSwitchYieldCase(objectDef, methodDef, scope, converted, true, typesLiterals, takesNullable)
-            // The null of a box is unboxed to a primitive, which throws
-            else if (expressionDef.type.isPrimitive) renderExpressionCode(objectDef, methodDef, scope, converted, expressionDef.type)
-            else renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = takesNullable)
+            else renderResult(objectDef, methodDef, scope, converted, expressionDef.type, takesNullable)
         typedResult(objectDef, methodDef, scope, converted, rendered, expressionDef.type, takesNullable, typesLiterals)
     }
     val builder: CodeBlock.Builder = CodeBlock.builder()

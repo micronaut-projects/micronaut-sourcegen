@@ -38,6 +38,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import java.io.InputStream
 import java.io.PrintStream
+import java.lang.ref.WeakReference
 import java.time.Duration
 import java.util.Collections
 import java.util.Objects
@@ -103,11 +104,37 @@ class NullResultTest {
         }
         // The case has a type of its own
         for (yielding in listOf<(ExpressionDef, ExpressionDef) -> StatementDef>({ _, box -> box.returning() }, { flag, box -> StatementDef.multi(flag.isTrue.doIf(box.returning()), constant(6).returning()) })) {
+            for (type in listOf(INTEGER, INTEGER.makeNullable())) {
+                for ((integer, expected) in mapOf(5 to false, null to NullPointerException::class.java)) {
+                    assertEquals(expected, outcomeOf { runMethod("test.PrimitiveCase", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, type), true, integer) { _, (flag, box) ->
+                        callsThatTakeNull().getValue("isNull")(ofPrimitiveCase(flag, yielding(flag, box))).returning()
+                    } })
+                }
+            }
+        }
+        // It makes the result of the method no nullable one
+        val method = MethodDef.builder("run").returns(TypeDef.OBJECT).addParameter("flag", TypeDef.Primitive.BOOLEAN).addParameter("box", INTEGER)
+            .build { _, (flag, box) -> ofPrimitiveCase(flag, box.returning()).returning() }
+        assertEquals("public open fun run(flag: Boolean, box: Int?): Any {", render(ClassDef.builder("test.PrimitiveCase").addMethod(method).build())
+            .lines().map { it.trim() }.first { it.contains("fun run") })
+        // A null is one of the results
+        for ((name, composition) in compositions) {
+            assertEquals(NullPointerException::class.java, outcomeOf {
+                run("PrimitiveNull", 5, TypeDef.OBJECT) { flag, _ -> composition(flag, nullValue(), constant(5), TypeDef.Primitive.INT) }
+            }, name)
+            for ((integer, expected) in mapOf(5 to 5, null to NullPointerException::class.java)) {
+                assertEquals(expected, outcomeOf { run("PrimitiveNested", integer, TypeDef.OBJECT) { flag, box ->
+                    composition(flag, either(box.isNull, nullValue(), box, INTEGER), constant(6), TypeDef.Primitive.INT)
+                } }, name)
+            }
+        }
+        // Nothing says that the result of a Java method can be null
+        for ((name, composition) in compositions) {
             for ((integer, expected) in mapOf(5 to false, null to NullPointerException::class.java)) {
-                assertEquals(expected, outcomeOf { run("PrimitiveCase", integer) { flag, box ->
-                    callsThatTakeNull().getValue("isNull")(flag.asExpressionSwitch(TypeDef.OBJECT,
-                        mapOf(ExpressionDef.trueValue() to ExpressionDef.SwitchYieldCase(TypeDef.Primitive.INT, yielding(flag, box))), constant("a")))
-                } })
+                assertEquals(expected, outcomeOf { run("PrimitiveOfJava", integer) { flag, box ->
+                    callsThatTakeNull().getValue("isNull")(composition(flag, ClassTypeDef.of(JavaResults::class.java)
+                        .invokeStatic("box", listOf(TypeDef.Primitive.BOOLEAN), INTEGER, box.isNonNull), constant(5), TypeDef.Primitive.INT))
+                } }, name)
             }
         }
         // The model says that the box can be null
@@ -216,7 +243,7 @@ class NullResultTest {
         val strings = STRING_TYPE.array()
         for ((argument, thrown) in mapOf<Any, Any>(arrayOf("b") to NullPointerException::class.java, arrayOf<Any>("b") to ClassCastException::class.java)) {
             assertEquals(thrown, outcomeOf { runMethod("test.ArrayNarrowed", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT.makeNullable(), TypeDef.OBJECT.array()), null, argument) { _, (taker, value) ->
-                taker.cast(ClassTypeDef.of(JavaResults.Taker::class.java)).invoke("take", listOf(strings), TypeDef.Primitive.BOOLEAN, listOf(value)).returning()
+                taker.cast(TAKER).invoke("take", listOf(strings), TypeDef.Primitive.BOOLEAN, listOf(value)).returning()
             } }, "$argument")
         }
         assertEquals(ClassCastException::class.java, outcomeOf { runMethod("test.InstanceCast", STRING_TYPE, listOf(STRING_TYPE.makeNullable(), TypeDef.OBJECT), null, 5) { _, (string, value) ->
@@ -290,6 +317,39 @@ class NullResultTest {
             assertEquals(expected, outcomeOf { runMethod("test.Inferred", TypeDef.VOID, listOf(TypeDef.Primitive.BOOLEAN, ITERATOR), flag, elements) { _, (value, iterator) ->
                 either(value, ClassTypeDef.of(JavaResults::class.java).invokeStatic("consumer", consumer), nullValue(), consumer)
                     .invoke("accept", listOf(TypeDef.OBJECT), TypeDef.VOID, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING)))
+            } })
+            assertEquals(false, elements.hasNext())
+        }
+    }
+
+    /** Kotlin types the value of a map and of a reference as nullable itself. */
+    @Test
+    fun valueOfAMapIsNullable() {
+        val references = TypeDef.parameterized(WeakReference::class.java, String::class.java)
+        val values = mapOf<ClassTypeDef, (ExpressionDef) -> ExpressionDef>(
+            TypeDef.parameterized(Map::class.java, String::class.java, String::class.java) to { it.invoke("get", listOf(TypeDef.OBJECT), TypeDef.STRING, listOf(constant("key"))) },
+            TypeDef.parameterized(HashMap::class.java, String::class.java, String::class.java) to { it.invoke("get", listOf(TypeDef.OBJECT), TypeDef.STRING, listOf(constant("key"))) },
+            references to { it.invoke("get", TypeDef.STRING) }
+        )
+        for ((type, value) in values) {
+            for ((held, expected) in mapOf("a" to -1, null to NullPointerException::class.java)) {
+                val elements = listOf("b").iterator()
+                val holder: Any = if (type === references) WeakReference(held) else HashMap<String, String>().apply { held?.let { put("key", it) } }
+                assertEquals(expected, outcomeOf { runMethod("test.Mapped", TypeDef.Primitive.INT, listOf(type, ITERATOR), holder, elements) { _, (holding, iterator) ->
+                    value(holding).invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING))).returning()
+                } }, "$type $held")
+                assertEquals(false, elements.hasNext())
+            }
+        }
+    }
+
+    /** A null that is called on has the type of the model, as nothing else tells one. */
+    @Test
+    fun nullConstantIsAReceiverOfItsType() {
+        for (receiver in listOf<(ExpressionDef) -> ExpressionDef>({ ExpressionDef.Constant(TAKER, null) }, { either(it, ExpressionDef.Constant(TAKER, null), nullValue(), TAKER) })) {
+            val elements = listOf(arrayOf("a")).iterator()
+            assertEquals(NullPointerException::class.java, outcomeOf { runMethod("test.NullConstant", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, ITERATOR), true, elements) { _, (flag, iterator) ->
+                receiver(flag).invoke("take", listOf(STRING_TYPE.array()), TypeDef.Primitive.BOOLEAN, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(STRING_TYPE.array()))).returning()
             } })
             assertEquals(false, elements.hasNext())
         }
@@ -381,6 +441,7 @@ class NullResultTest {
         private val INTEGER = ClassTypeDef.of(Int::class.javaObjectType)
         private val STRING_TYPE = ClassTypeDef.of(String::class.java)
         private val NUMBER = TypeDef.of(Number::class.java)
+        private val TAKER = ClassTypeDef.of(JavaResults.Taker::class.java)
         private val STRING_ARRAY = STRING_TYPE.makeNullable().array()
         private val STRINGS = TypeDef.parameterized(List::class.java, String::class.java)
         private val ITERATOR = TypeDef.of(Iterator::class.java)
@@ -394,6 +455,9 @@ class NullResultTest {
         private fun early(flag: ExpressionDef, first: ExpressionDef, second: ExpressionDef, type: TypeDef = TypeDef.OBJECT) =
             constant(1).asExpressionSwitch(type, mapOf(constant(1) to ExpressionDef.SwitchYieldCase(type,
                 StatementDef.multi(flag.isTrue.doIf(first.returning()), second.returning()))), second)
+
+        private fun ofPrimitiveCase(flag: ExpressionDef, yielding: StatementDef) = flag.asExpressionSwitch(TypeDef.OBJECT,
+            mapOf(ExpressionDef.trueValue() to ExpressionDef.SwitchYieldCase(TypeDef.Primitive.INT, yielding)), constant("a"))
 
         private fun ofLocal(flag: ExpressionDef, first: ExpressionDef, second: ExpressionDef) =
             flag.asExpressionSwitch(TypeDef.OBJECT, mapOf(ExpressionDef.trueValue() to

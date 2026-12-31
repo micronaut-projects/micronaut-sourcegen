@@ -23,6 +23,7 @@ import io.micronaut.sourcegen.model.TypeHierarchy
 import io.micronaut.sourcegen.model.TypeOperations
 import java.lang.classfile.Annotation
 import java.lang.classfile.AnnotationValue
+import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
@@ -173,16 +174,20 @@ internal fun annotationsAllowNull(executable: Executable, index: Int, variable: 
 
 /**
  * Whether Kotlin types the result of a compiled method as nullable, by its annotations. The one of a Java method is of a platform
- * type where nothing says so, and a Kotlin function has the annotation too.
+ * type where nothing says so, and a Kotlin function has the annotation too. Kotlin declares the value of a map and of a reference
+ * nullable itself.
  */
 internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: MethodDef): Boolean {
     val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
     return try {
         compiledExecutable(type, method.name, method.parameters.map { it.type })?.let { executable ->
-            knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable) })
+            (Map::class.java.isAssignableFrom(type) || Reference::class.java.isAssignableFrom(type)) && (executable as? Method)?.genericReturnType is TypeVariable<*>
+                || knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable) }) == true
         } == true
     } catch (e: LinkageError) {
         // A type of a signature is not there
+        false
+    } catch (e: TypeNotPresentException) {
         false
     }
 }

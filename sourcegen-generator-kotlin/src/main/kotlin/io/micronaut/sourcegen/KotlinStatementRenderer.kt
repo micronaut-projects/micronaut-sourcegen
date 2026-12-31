@@ -373,11 +373,13 @@ private fun KotlinWriteContext.renderReturn(
     if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) {
         returned = returned.cast(returnType)
     }
-    return CodeBlock.builder()
-        .add(if (scope.returnLabel == null) "return " else "return@${scope.returnLabel} ")
-        .add(renderAssigned(objectDef, methodDef, scope, returned, returnType, if (scope.returnType == null)
-            enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef) else scope.yieldsNullable))
-        .build()
+    val rendered = when {
+        scope.returnType == null -> renderAssigned(objectDef, methodDef, scope, returned, returnType,
+            enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef))
+        returnType.isPrimitive -> renderResult(objectDef, methodDef, scope, KotlinConversions.coerce(returned, returnType), returnType, false)
+        else -> renderAssigned(objectDef, methodDef, scope, returned, returnType, scope.yieldsNullable)
+    }
+    return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", rendered)
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(
@@ -414,7 +416,7 @@ internal fun KotlinWriteContext.renderYield(
     if (statementDef is StatementDef.Return) {
         // The value of the branch is its last expression: a `return` would leave the function
         val result = statementDef.expression?.let { KotlinConversions.coerce(it, type) }
-        val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = scope.yieldsNullable)
+        val rendered = renderResult(objectDef, methodDef, scope, result, type, scope.yieldsNullable)
         builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, scope.yieldsNullable, typesLiterals))
     } else {
         throw java.lang.IllegalStateException("The last statement of SwitchYieldCase should be a return. Found: $statementDef")

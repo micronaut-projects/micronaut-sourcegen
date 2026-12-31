@@ -217,6 +217,9 @@ private fun holdsNullLiteral(expression: ExpressionDef): Boolean = when (val val
  * where Kotlin needs a value, as it is where it takes `null`.
  */
 internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: MethodDef?, expression: ExpressionDef, scope: KotlinRenderScope? = null): Boolean {
+    if (expression.type().isPrimitive) {
+        return false
+    }
     var value = expression
     // A cast the source does not write keeps the value as it is
     while (value is Cast && (value.type == value.expressionDef.type() || value.type == TypeDef.OBJECT)) {
