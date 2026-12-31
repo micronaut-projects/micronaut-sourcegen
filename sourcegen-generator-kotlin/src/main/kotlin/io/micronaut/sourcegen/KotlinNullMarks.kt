@@ -33,16 +33,19 @@ private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
 /**
  * Whether a parameter takes `null`, or `null` where nothing tells: one of a compiled Kotlin function that is not known to
- * be declared nullable, as its metadata cannot be read everywhere.
+ * be declared nullable, as its metadata cannot be read everywhere, and one declared as a type variable, which Kotlin
+ * infers from the value or the receiver fixes.
  */
 internal fun KotlinWriteContext.takesNullOrUnknown(
     owner: ClassTypeDef?,
     objectDef: ObjectDef?,
     methodName: String?,
     parameterTypes: List<TypeDef>,
+    declaredType: TypeDef?,
     index: Int
 ): Boolean? = when {
     parameterTypes[index].isNullable -> true
+    declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
     !KotlinJavaMappings.isKotlinMember(owner, methodName) && !isKotlinClass(owner, generationScope.typeLookup()) ->
         takesNull(owner, objectDef, methodName, parameterTypes, index) && !refusesNull(owner, methodName, parameterTypes, index)
     declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup()) -> true

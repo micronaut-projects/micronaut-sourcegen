@@ -17,8 +17,8 @@ public open class ComposedSmartCastswitch {
 
   public open fun call(flag: Boolean, `value`: Any): String {
     ConversionProgramRegressionTest.Calls.serializable(`value` as Serializable)
-    return this.choose(((when (1) {
+    return this.choose((when (1) {
           1 -> `value`;
-          else -> `value`}) as Any))
+          else -> `value`} as Any))
   }
 }
