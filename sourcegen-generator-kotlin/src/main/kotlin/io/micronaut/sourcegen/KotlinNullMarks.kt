@@ -22,6 +22,7 @@ import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
 import io.micronaut.sourcegen.model.TypeOperations
 import java.lang.reflect.AnnotatedElement
+import java.lang.reflect.AnnotatedType
 import java.lang.reflect.Executable
 
 /*
@@ -31,14 +32,14 @@ import java.lang.reflect.Executable
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull")
 private val NULLABLE = setOf("Nullable", "CheckForNull")
 
-/** The packages of the annotations Kotlin knows a type that is not nullable by, whatever its settings. */
+/** The packages of the annotations Kotlin knows a nullable type and one that is not by, whatever its settings. */
 private val KOTLIN_NULLNESS_PACKAGES = setOf(
     "org.jspecify.annotations", "org.jetbrains.annotations", "javax.annotation", "jakarta.annotation", "lombok",
     "androidx.annotation", "android.annotation", "android.support.annotation", "com.android.annotations",
     "edu.umd.cs.findbugs.annotations", "io.reactivex.annotations", "io.reactivex.rxjava3.annotations",
-    "org.checkerframework.checker.nullness.qual", "org.eclipse.jdt.annotation"
+    "org.checkerframework.checker.nullness.qual", "org.eclipse.jdt.annotation", "io.vertx.codegen.annotations"
 )
-private val COMPILER_ANNOTATIONS = listOf("RuntimeInvisibleParameterAnnotations", "RuntimeInvisibleTypeAnnotations")
+private const val COMPILER_TYPE_ANNOTATIONS = "RuntimeInvisibleTypeAnnotations"
 private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
@@ -125,47 +126,78 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
 
 /** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
 internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
-    val annotations = (executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index))
-        .associateWith(::allowsNull)
-    val notNull = annotations.filterValues { it == false }.keys
-    return when {
-        notNull.any { it.annotationClass.java.packageName in KOTLIN_NULLNESS_PACKAGES } -> false
-        notNull.isEmpty() && annotations.containsValue(true) -> true
+    val annotations = executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations { executable.annotatedParameterTypes.getOrNull(index) }
+    val nullness = annotations.mapNotNull(::allowsNull)
+    return knownNullness(annotations) ?: when {
         isNullMarked(executable) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
-        notNull.isNotEmpty() -> null
-        NAMES_NOT_NULL.get(executable.declaringClass) -> null
+        false in nullness -> null
+        true in nullness -> true
+        FILE_ANNOTATIONS.get(executable.declaringClass).notNullParameters -> null
         else -> true
     }
 }
+
+/**
+ * Whether Kotlin types the result of a compiled Java method as nullable, and `null` where its class has annotations that only
+ * its file tells. It is of a platform type where nothing says so.
+ */
+internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: MethodDef): Boolean? {
+    val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
+    return try {
+        val executable = compiledExecutable(type, method.name, method.parameters.map { it.type }) ?: return false
+        knownNullness(executable.annotations.toList() + typeAnnotations { executable.annotatedReturnType }) ?: when {
+            isNullMarked(executable) -> false
+            FILE_ANNOTATIONS.get(executable.declaringClass).nullableResults -> null
+            else -> false
+        }
+    } catch (e: LinkageError) {
+        // A type of a signature is not there
+        null
+    }
+}
+
+/** Whether annotations that Kotlin knows say that a value can be null, or `null` where none does. */
+private fun knownNullness(annotations: List<Annotation>): Boolean? =
+    annotations.filter { it.annotationClass.java.packageName in KOTLIN_NULLNESS_PACKAGES }.mapNotNull(::allowsNull)
+        .let { nullness -> if (nullness.isEmpty()) null else nullness.all { it } }
 
 /** Whether an annotation says that a value can be null, or `null` where it is another one. */
 private fun allowsNull(annotation: Annotation): Boolean? {
     val type = annotation.annotationClass.java
     return when (type.simpleName) {
         in NULLABLE -> true
-        // `@Nonnull(when = When.MAYBE)` is of a value that can be null, and the `@NotNull` of a validated one says nothing of its type
-        in NOT_NULL -> if (type.annotations.any { it.annotationClass.simpleName == "Constraint" }) null else type.declaredMethods.any { it.name == "when" && it.trySetAccessible() && it.invoke(annotation).toString() != "ALWAYS" }
+        // The `@NotNull` of a validated value says nothing of its type, and `@Nonnull(when = When.MAYBE)` is of one that can be null
+        in NOT_NULL -> if (type.annotations.any { it.annotationClass.simpleName == "Constraint" }) null
+            else type.declaredMethods.any { it.name == "when" && it.trySetAccessible() && it.invoke(annotation).toString() != "ALWAYS" }
         else -> null
     }
 }
 
-/** What [namesNotNull] read of the classes. */
-private val NAMES_NOT_NULL = object : ClassValue<Boolean>() {
-    override fun computeValue(type: Class<*>): Boolean = namesNotNull(type)
-}
-
 /**
- * Whether the file of a class names an annotation of values that are not null, and annotates parameters or types with
- * some that are not kept at runtime. It does not say of which parameters.
+ * What the file of a class tells of the annotations that are not kept at runtime: whether it names one of values that are not
+ * null and annotates parameters, or one of values that can be null and annotates methods. It does not say which.
  */
-private fun namesNotNull(type: Class<*>): Boolean {
-    val file = type.getResourceAsStream("/${type.name.replace('.', '/')}.class")?.use { String(it.readBytes(), Charsets.ISO_8859_1) }
-    return file != null && NOT_NULL.any { "/$it;" in file } && COMPILER_ANNOTATIONS.any { it in file }
+private class FileAnnotations(type: Class<*>) {
+    val notNullParameters: Boolean
+    val nullableResults: Boolean
+
+    init {
+        val file = type.getResourceAsStream("/${type.name.replace('.', '/')}.class")?.use { String(it.readBytes(), Charsets.ISO_8859_1) }.orEmpty()
+        val names = { annotations: Set<String>, attribute: String ->
+            annotations.any { "/$it;" in file } && (attribute in file || COMPILER_TYPE_ANNOTATIONS in file)
+        }
+        notNullParameters = names(NOT_NULL, "RuntimeInvisibleParameterAnnotations")
+        nullableResults = names(NULLABLE, "RuntimeInvisibleAnnotations")
+    }
 }
 
-private fun typeAnnotations(executable: Executable, index: Int): List<Annotation> = try {
-    executable.annotatedParameterTypes.getOrNull(index)?.annotations.orEmpty().toList()
+private val FILE_ANNOTATIONS = object : ClassValue<FileAnnotations>() {
+    override fun computeValue(type: Class<*>) = FileAnnotations(type)
+}
+
+private fun typeAnnotations(type: () -> AnnotatedType?): List<Annotation> = try {
+    type()?.annotations.orEmpty().toList()
 } catch (e: TypeNotPresentException) {
     // A type of the generic signature is not there
     emptyList()

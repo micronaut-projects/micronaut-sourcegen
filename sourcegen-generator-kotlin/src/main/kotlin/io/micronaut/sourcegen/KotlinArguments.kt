@@ -638,7 +638,7 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
     }
     val variable = call.inferredVariable(index)
     val fixed = variable != null && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
-        && (returnsVariable(result, objectDef) || isKotlinClass(calleeOf(result, objectDef)?.first, generationScope.typeLookup()))
+        && isTypedNullable(result, objectDef)
     val refused = when (takesNull(argument)) {
         true -> false
         false -> variable == null || fixed || isBoundedVariable(variable, call)
@@ -653,6 +653,16 @@ private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTyp
     is InvokeInstanceMethod -> ownerOf(objectDef, value.instance.type()) to value.method
     is InvokeStaticMethod -> value.classDef to value.method
     else -> null
+}
+
+/**
+ * Whether Kotlin types a result the model says can be null as nullable, or may: the one of a Java method that has no annotation
+ * is of a platform type, which is passed as it is.
+ */
+private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, objectDef: ObjectDef?): Boolean {
+    val (owner, method) = calleeOf(result, objectDef) ?: return false
+    return returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup())
+        || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method) != false
 }
 
 /** Whether a value is the result of a generated method that returns a variable it declares. */

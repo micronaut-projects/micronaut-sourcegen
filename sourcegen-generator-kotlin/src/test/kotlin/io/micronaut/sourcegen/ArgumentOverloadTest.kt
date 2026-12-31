@@ -312,10 +312,14 @@ class ArgumentOverloadTest {
                 .build { self, (flag) -> consume(self, self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
                     listOf(either(flag, constant("text"), nullValue())))).returning() })
         }
-        for ((name, consumer) in mapOf("maybe" to "generated", "maybeBounded" to "boundedCompiled", "maybeFixed" to "fixed")) {
+        val results = mapOf("maybe" to "generated", "maybeBounded" to "boundedCompiled", "maybeFixed" to "fixed").mapValues { (_, consumer) -> Triple(consumer, Generics::class.java, "maybe") } +
+            listOf("annotated", "annotatedForCompiler").associateWith { Triple("fixed", JavaResults::class.java, it) } +
+            ("platform" to Triple("fixed", JavaResults.Unannotated::class.java, "platform"))
+        for ((name, result) in results) {
+            val (consumer, owner, method) = result
             definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
-                .build { self, (flag) -> consumers.getValue(consumer)(self, ClassTypeDef.of(Generics::class.java)
-                    .invokeStatic("maybe", listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING.makeNullable(), flag)).returning() })
+                .build { self, (flag) -> consumers.getValue(consumer)(self, ClassTypeDef.of(owner)
+                    .invokeStatic(method, listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING.makeNullable(), flag)).returning() })
         }
         val definition = definitionBuilder.build()
         compile(definition).use { loader ->
@@ -323,12 +327,14 @@ class ArgumentOverloadTest {
             fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
             assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
             for ((name, result) in mapOf("generated" to "text", "maybe" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
-                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "fixedCompiled" to "variable")) {
+                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "annotated" to "text", "annotatedForCompiler" to "text",
+                "fixedCompiled" to "variable")) {
                 assertEquals(listOf(result, NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
             }
             for (name in listOf("nullable", "unboundedCompiled", "covariantRun")) {
                 assertEquals(listOf("text", "null"), listOf(outcome(name, true), outcome(name, false)), name)
             }
+            assertEquals(listOf("text", "text"), listOf(outcome("platform", true), outcome("platform", false)))
             assertEquals(listOf("true", "false"), listOf(outcome("equality", true), outcome("equality", false)))
         }
     }
@@ -543,10 +549,13 @@ class ArgumentOverloadTest {
                 void validated(@NotNull Object value);
                 void nullable(@Nullable Object value);
                 @org.jspecify.annotations.NullMarked void marked(@NonNull Object value);
+                @org.jspecify.annotations.NullMarked void markedNullable(@Nullable Object value);
+                @org.jspecify.annotations.NullMarked void knownNullable(@org.jspecify.annotations.Nullable Object value);
             }""")
         withCompiledJava(sources) { _, loader ->
             val methods = loader.loadClass("Annotated").methods.associate { it.name to annotationsAllowNull(it, 0) }
-            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "nullable" to true, "marked" to false), methods)
+            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "nullable" to true, "marked" to false,
+                "markedNullable" to false, "knownNullable" to true), methods)
         }
     }
 
