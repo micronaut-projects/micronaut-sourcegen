@@ -94,29 +94,40 @@ private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef
         || variable !in call.declaredVariables(this@explicitTypeArgument)) {
         return null
     }
-    call.fixedTypes(variable).singleOrNull()
+    fixedTypes(call, variable).map { it.type }.distinct().singleOrNull()
         // One of a covariant type does not fix it: a `List<String>` is a `List<CharSequence>`
         ?.takeIf { type -> type == TypeDef.OBJECT || call.values.indices.none { other ->
             call.inferredVariable(other) == variable && !satisfiesBound(type, call.values[other].type(), objectDef, methodDef) } }
 }
 
-/** The types that the arguments of parameterized types give a variable of the invoked method. */
-private fun Call.fixedTypes(variable: String): List<TypeDef> =
-    values.indices.mapNotNull { index -> fixedType(declaredTypes!![index], values[index].type(), variable) }.distinct()
-
 private fun Call.declaredVariables(context: KotlinWriteContext): List<String> =
     context.declaredVariables(owner, objectDef, methodName!!, sameArityTypes!!)
 
-/** The type argument the type of a value has where the declared one names the variable: the `String` of a `List<String>`. */
-private fun fixedType(declared: TypeDef, type: TypeDef, variable: String): TypeDef? {
-    val parameterized = TypeHierarchy.unwrap(declared) as? ClassTypeDef.Parameterized
-    val value = TypeHierarchy.unwrap(type) as? ClassTypeDef.Parameterized
-    if (parameterized == null || value == null || parameterized.rawType.name != value.rawType.name) {
-        return null
-    }
-    return parameterized.typeArguments.zip(value.typeArguments).firstNotNullOfOrNull { (named, given) ->
-        if ((TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name != variable) fixedType(named, given, variable)
-            else given.takeIf { TypeHierarchy.unwrap(it) !is TypeDef.Wildcard }
+/**
+ * What an argument gives a variable of the invoked method: the `String` of a `List<String>` passed to a `List<T>`.
+ *
+ *  type      The type argument
+ *  invariant Whether the variable is of that type and of no supertype of it, as the one of a `List` can be
+ */
+private class FixedType(val type: TypeDef, val invariant: Boolean)
+
+private fun KotlinWriteContext.fixedTypes(call: Call, variable: String): List<FixedType> =
+    call.values.indices.mapNotNull { index -> fixedType(call.declaredTypes!![index], call.values[index].type(), variable) }
+
+private fun KotlinWriteContext.fixedType(declared: TypeDef, type: TypeDef, variable: String): FixedType? {
+    val parameterized = TypeHierarchy.unwrap(declared) as? ClassTypeDef.Parameterized ?: return null
+    val container = parameterized.rawType.name
+    val value = (TypeHierarchy.unwrap(type) as? ClassTypeDef)
+        ?.let { TypeHierarchy.asSupertype(it, container, generationScope.hierarchyLookup()) } as? ClassTypeDef.Parameterized ?: return null
+    return parameterized.typeArguments.zip(value.typeArguments).withIndex().firstNotNullOfOrNull { (index, types) ->
+        val (named, given) = types
+        if ((TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name != variable) {
+            fixedType(named, given, variable)
+        } else {
+            // The keys of a map are not covariant
+            val covariant = container in COVARIANT_TYPES || container == "java.util.Map" && index == 1
+            FixedType(given, !covariant).takeIf { TypeHierarchy.unwrap(given) !is TypeDef.Wildcard }
+        }
     }
 }
 
@@ -321,8 +332,8 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
         && (smartCast != null || passed === value && smartCastKey(value)?.let { scope.isSmartCast(it) } == true)
 }
 
-private val COVARIANT_TYPES = setOf("java.lang.Iterable", "java.util.Iterator", "java.util.ListIterator", "java.util.Collection", "java.util.List",
-    "java.util.Set", "java.util.Map")
+/** The types Kotlin maps to ones of covariant elements: a `List<String>` is a `List<String?>`. */
+private val COVARIANT_TYPES = setOf("java.lang.Iterable", "java.util.Iterator", "java.util.ListIterator", "java.util.Collection", "java.util.List", "java.util.Set")
 
 /** The rules of an argument, in order: the first that writes it applies, and the last writes any. */
 private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> = listOf(
@@ -415,7 +426,7 @@ private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(a
     val variable = call.inferredVariable(index)
     if (variable != null && satisfiesBounds(argument)
         && (!overloadTakes(argument, valueType) || explicitTypeArgument(argument) != null
-            || fixesVariable(call.declaredTypes.orEmpty(), variable) && call.fixedTypes(variable).isEmpty())) valueType else castType!!
+            || fixesVariable(call.declaredTypes.orEmpty(), variable) && fixedTypes(call, variable).isEmpty())) valueType else castType!!
 }
 
 /** Whether another overload takes a value of the type as the argument. */
@@ -626,28 +637,27 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
         return rendered
     }
     val variable = call.inferredVariable(index)
-    val fixed = variable != null && call.values.indices.any { other ->
-        fixedType(call.declaredTypes!![other], call.values[other].type(), variable)?.isNullable == false && !isCovariant(call.declaredTypes[other])
-    }
+    val fixed = variable != null && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
+        && (returnsVariable(result, objectDef) || isKotlinClass(calleeOf(result, objectDef)?.first, generationScope.typeLookup()))
     val refused = when (takesNull(argument)) {
         true -> false
-        false -> variable == null || returnsVariable(result, objectDef) && (fixed || isBoundedVariable(variable, call))
-        null -> (variable == null || fixed) && returnsVariable(result, objectDef)
+        false -> variable == null || fixed || isBoundedVariable(variable, call)
+        null -> (fixed || variable == null && returnsVariable(result, objectDef))
             && (KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup()))
     }
     if (refused) CodeBlock.of("%L!!", rendered) else rendered
 }
 
-/** Whether Kotlin maps a type to one whose elements are covariant: a `List<String>` is a `List<String?>`. */
-private fun isCovariant(type: TypeDef): Boolean = (TypeHierarchy.unwrap(type) as? ClassTypeDef.Parameterized)?.rawType?.name in COVARIANT_TYPES
+/** The class and the method a value is the result of. */
+private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTypeDef?, MethodDef>? = when (value) {
+    is InvokeInstanceMethod -> ownerOf(objectDef, value.instance.type()) to value.method
+    is InvokeStaticMethod -> value.classDef to value.method
+    else -> null
+}
 
 /** Whether a value is the result of a generated method that returns a variable it declares. */
 private fun KotlinWriteContext.returnsVariable(value: ExpressionDef, objectDef: ObjectDef?): Boolean {
-    val (owner, method) = when (value) {
-        is InvokeInstanceMethod -> ownerOf(objectDef, value.instance.type()) to value.method
-        is InvokeStaticMethod -> value.classDef to value.method
-        else -> return false
-    }
+    val (owner, method) = calleeOf(value, objectDef) ?: return false
     val declared = generationScope.definitionOf(owner, objectDef)?.let { declaredCallee(it, method.name, method.parameters.map { parameter -> parameter.type }) }
     val returned = declared?.let { TypeHierarchy.unwrap(it.returnType) } as? TypeDef.TypeVariable
     return returned != null && declared.typeVariables.any { it.name == returned.name }
