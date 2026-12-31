@@ -376,7 +376,7 @@ private fun KotlinWriteContext.renderReturn(
     val rendered = when {
         scope.returnType == null -> renderAssigned(objectDef, methodDef, scope, returned, returnType,
             enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef))
-        returnType.isPrimitive -> renderResult(objectDef, methodDef, scope, KotlinConversions.coerce(returned, returnType), returnType, false)
+        isPrimitiveType(returnType) -> renderResult(objectDef, methodDef, scope, KotlinConversions.coerce(returned, returnType), returnType, false)
         else -> renderAssigned(objectDef, methodDef, scope, returned, returnType, scope.yieldsNullable)
     }
     return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", rendered)

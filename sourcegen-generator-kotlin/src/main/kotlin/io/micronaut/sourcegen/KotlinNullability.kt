@@ -217,7 +217,7 @@ private fun holdsNullLiteral(expression: ExpressionDef): Boolean = when (val val
  * where Kotlin needs a value, as it is where it takes `null`.
  */
 internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: MethodDef?, expression: ExpressionDef, scope: KotlinRenderScope? = null): Boolean {
-    if (expression.type().isPrimitive) {
+    if (isPrimitiveType(expression.type())) {
         return false
     }
     var value = expression
@@ -249,15 +249,15 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
 
 /** Whether a value can be null, by its type or the one of a result, or though Kotlin does not know of it. */
 internal fun KotlinWriteContext.canBeNull(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?, scope: KotlinRenderScope): Boolean =
-    !value.type().isPrimitive && (canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+    !isPrimitiveType(value.type()) && (canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
         || anyResult(value) { it.type().isNullable || isOfPlatformType(withoutUnwrittenCasts(it), objectDef)
-            || it is Cast && !it.type.isPrimitive && canBeNull(it.expressionDef, methodDef, objectDef, scope) })
+            || it is Cast && !isPrimitiveType(it.type) && canBeNull(it.expressionDef, methodDef, objectDef, scope) })
 
 /**
  * Whether a value can be null though Kotlin does not type it as nullable: a result or a field of a compiled class, and an
  * element of an array.
  */
-internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !value.type().isPrimitive && when (value) {
+internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !isPrimitiveType(value.type()) && when (value) {
     is InvokeInstanceMethod -> !value.method.isConstructor && generationScope.definitionOf(ownerOf(objectDef, value.instance.type()), objectDef) == null
     is InvokeStaticMethod -> generationScope.definitionOf(value.classDef, objectDef) == null
     is VariableDef.Field -> value.declaringType != TypeDef.THIS
@@ -522,7 +522,7 @@ internal fun resultsOf(value: ExpressionDef): List<ExpressionDef> = when (value)
 
 /** Whether a value is a conditional or a switch that results in `null`, also in a nested one. */
 internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCasts(value).let { conditional ->
-    !conditional.type().isPrimitive && resultsOf(conditional).any(::canBeNullLiteral)
+    !isPrimitiveType(conditional.type()) && resultsOf(conditional).any(::canBeNullLiteral)
 }
 
 /** Whether the receiver of a method reference can be null, by its type or by one of its results. */
@@ -575,7 +575,7 @@ internal fun isInert(value: ExpressionDef): Boolean = when (value) {
     // An instance of another type is cast to the one that declares the field
     is VariableDef.Field -> isInert(value.instance) && (value.instance is VariableDef.This || value.instance.type() == value.declaringType)
     // A cast of a primitive converts it, or boxes it where the type is one of its box
-    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || value.expressionDef.type().isPrimitive && !castCanFail(value))
+    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || isPrimitiveType(value.expressionDef.type()) && !castCanFail(value))
     else -> false
 }
 

@@ -152,8 +152,8 @@ internal fun KotlinWriteContext.renderExpressionCode(
     is And -> renderAnd(objectDef, methodDef, scope, expressionDef)
     is Or -> renderOr(objectDef, methodDef, scope, expressionDef)
     // The null of a box is unboxed to a primitive, which throws
-    is IfElse -> renderIfElse(objectDef, methodDef, scope, expressionDef, acceptsNull && !expressionDef.type.isPrimitive, takesNullable && !expressionDef.type.isPrimitive)
-    is Switch -> renderSwitchExpression(objectDef, methodDef, scope, expressionDef, takesNullable && !expressionDef.type.isPrimitive)
+    is IfElse -> renderIfElse(objectDef, methodDef, scope, expressionDef, acceptsNull && !isPrimitiveType(expressionDef.type), takesNullable && !isPrimitiveType(expressionDef.type))
+    is Switch -> renderSwitchExpression(objectDef, methodDef, scope, expressionDef, takesNullable && !isPrimitiveType(expressionDef.type))
     is SwitchYieldCase -> renderSwitchYieldCase(objectDef, methodDef, scope, expressionDef, false)
     is IsNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, true)
     is IsNotNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, false)
@@ -233,7 +233,7 @@ private fun KotlinWriteContext.renderReceiver(
 /** Whether what a method is called on can be null, or what a cast of it is of: nothing tells for the result of a Java method. */
 private fun KotlinWriteContext.canBeNullReceiver(objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope, instance: ExpressionDef): Boolean {
     val operand = unwrapCasts(instance)
-    return (isNullableReceiver(instance) || canBeNull(operand, methodDef, objectDef, scope)) && !operand.type().isPrimitive && !isKnownNotNull(operand, scope)
+    return (isNullableReceiver(instance) || canBeNull(operand, methodDef, objectDef, scope)) && !isPrimitiveType(operand.type()) && !isKnownNotNull(operand, scope)
 }
 
 /**
@@ -633,7 +633,7 @@ private fun KotlinWriteContext.renderConditionalBranch(
         return renderBranchCast(objectDef, methodDef, scope, branch, type, takesNullable)
     }
     val converted = KotlinConversions.coerce(branch, type)
-    val rendered = if (type.isPrimitive) renderResult(objectDef, methodDef, scope, converted, type, false)
+    val rendered = if (targetType is TypeDef.Primitive) renderResult(objectDef, methodDef, scope, converted, type, false)
         else renderExpressionCode(objectDef, methodDef, scope, converted, type, acceptsNull, takesNullable)
     return typedResult(objectDef, methodDef, scope, converted, rendered, type, acceptsNull,
         retypesIntegerLiterals(listOf(branch, otherBranch), type, methodDef, objectDef, scope))
@@ -713,7 +713,7 @@ internal fun KotlinWriteContext.renderResult(
     type: TypeDef,
     takesNullable: Boolean
 ): CodeBlock = when {
-    !type.isPrimitive -> renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
+    !isPrimitiveType(type) -> renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
     result != null && canBeNull(result, methodDef, objectDef, scope) -> {
         val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = true)
         CodeBlock.of("%L!!", if (requiresMethodCallTargetParentheses(result)) addParentheses(rendered) else rendered)
@@ -790,7 +790,7 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     val rest: List<StatementDef> = flatten.subList(0, flatten.size - 1)
     val caseScope = scope.nested(null)
     caseScope.returnType = expressionDef.type
-    caseScope.yieldsNullable = takesNullable && !expressionDef.type.isPrimitive && yieldedBy(expressionDef).any { canBeNull(it, methodDef, objectDef, caseScope) }
+    caseScope.yieldsNullable = takesNullable && !isPrimitiveType(expressionDef.type) && yieldedBy(expressionDef).any { canBeNull(it, methodDef, objectDef, caseScope) }
     if (!yieldsFromLambda(expressionDef)) {
         // Qualified: a member function named run would be resolved first
         builder.add(if (asCase) "{\n" else "kotlin.run {\n")

@@ -22,6 +22,7 @@ import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.KotlinCompileAssertions.writeBody
+import io.micronaut.sourcegen.model.AnnotationDef
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.ExpressionDef
@@ -117,11 +118,18 @@ class NullResultTest {
             .build { _, (flag, box) -> ofPrimitiveCase(flag, box.returning()).returning() }
         assertEquals("public open fun run(flag: Boolean, box: Int?): Any {", render(ClassDef.builder("test.PrimitiveCase").addMethod(method).build())
             .lines().map { it.trim() }.first { it.contains("fun run") })
-        // A null is one of the results
+        // A null is one of the results, also of a type that has an annotation
         for ((name, composition) in compositions) {
-            assertEquals(NullPointerException::class.java, outcomeOf {
-                run("PrimitiveNull", 5, TypeDef.OBJECT) { flag, _ -> composition(flag, nullValue(), constant(5), TypeDef.Primitive.INT) }
-            }, name)
+            for (type in listOf(TypeDef.Primitive.INT, TypeDef.Primitive.INT.annotated(AnnotationDef.builder(Deprecated::class.java).build()))) {
+                for (first in listOf<(ExpressionDef) -> ExpressionDef>({ nullValue() }, { it })) {
+                    assertEquals(NullPointerException::class.java, outcomeOf {
+                        run("PrimitiveNull", null, TypeDef.OBJECT) { flag, box -> composition(flag, first(box), constant(5), type) }
+                    }, name)
+                    assertEquals(NullPointerException::class.java, outcomeOf {
+                        run("PrimitiveNullTaken", null) { flag, box -> callsThatTakeNull().getValue("isNull")(composition(flag, first(box), constant(5), type)) }
+                    }, name)
+                }
+            }
             for ((integer, expected) in mapOf(5 to 5, null to NullPointerException::class.java)) {
                 assertEquals(expected, outcomeOf { run("PrimitiveNested", integer, TypeDef.OBJECT) { flag, box ->
                     composition(flag, either(box.isNull, nullValue(), box, INTEGER), constant(6), TypeDef.Primitive.INT)
