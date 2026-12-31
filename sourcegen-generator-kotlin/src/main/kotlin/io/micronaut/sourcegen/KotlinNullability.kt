@@ -469,7 +469,7 @@ internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
     isNullLiteral(value) || resultsOf(withoutUnwrittenCasts(value)).any(::canBeNullLiteral)
 
 /** A value without the casts to the type it already has, which are not written. */
-private fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
+internal fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
     var operand = value
     while (operand is Cast && operand.type == operand.expressionDef.type()) {
         operand = operand.expressionDef
