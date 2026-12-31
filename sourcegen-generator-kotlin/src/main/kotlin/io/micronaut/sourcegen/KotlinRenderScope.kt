@@ -138,6 +138,50 @@ internal class KotlinRenderScope private constructor(
         return false
     }
 
+    private var notNull: Set<String> = emptySet()
+
+    /**
+     * Renders what a condition leads to, where it tells that variables are not null. What is recorded in it holds no longer after it.
+     *
+     * @param names  The names of the variables
+     * @param render Renders it
+     * @return What is rendered
+     */
+    fun <T> whereNotNull(names: Set<String>, render: () -> T): T {
+        val outer = notNull
+        notNull = outer + names
+        try {
+            return render()
+        } finally {
+            notNull = outer
+        }
+    }
+
+    /**
+     * Records that parameters and locals are not null in the statements that follow.
+     *
+     * @param names The names
+     */
+    fun markNotNull(names: Set<String>) {
+        notNull = notNull + names
+    }
+
+    /**
+     * @param name The name of a parameter or a local
+     * @return Whether a condition tells that it is not null here
+     */
+    fun isNotNull(name: String): Boolean {
+        var scope: KotlinRenderScope? = this
+        while (scope != null) {
+            if (scope.notNull.contains(name)) {
+                return true
+            }
+            // Another variable of the name hides it
+            scope = if (scope.taken.contains(name)) null else scope.parent
+        }
+        return false
+    }
+
     init {
         owner?.parameters?.forEach { taken.add(it.name) }
     }

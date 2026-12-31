@@ -658,7 +658,7 @@ private fun KotlinWriteContext.refusesNull(argument: Argument, result: Expressio
 }
 
 /** The class and the method a value is the result of. */
-private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTypeDef?, MethodDef>? = when (value) {
+internal fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTypeDef?, MethodDef>? = when (value) {
     is InvokeInstanceMethod -> ownerOf(objectDef, value.instance.type()) to value.method
     is InvokeStaticMethod -> value.classDef to value.method
     else -> null
@@ -670,7 +670,7 @@ private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTyp
  *
  * @param nullable Whether the model says that the result can be null
  */
-private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
+internal fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
     val (owner, method) = calleeOf(result, objectDef) ?: return false
     return nullable && (returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup()))
         || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method)
@@ -787,7 +787,7 @@ internal fun smartCastKey(value: ExpressionDef): String? = stableName(value) ?: 
 /**
  * The name of a parameter or a local, which Kotlin smart casts, or `null` for another value.
  */
-private fun stableName(value: ExpressionDef): String? = when (val operand = withoutUnwrittenCasts(value)) {
+internal fun stableName(value: ExpressionDef): String? = when (val operand = withoutUnwrittenCasts(value)) {
     is VariableDef.MethodParameter -> operand.name
     is VariableDef.Local -> operand.name
     else -> null

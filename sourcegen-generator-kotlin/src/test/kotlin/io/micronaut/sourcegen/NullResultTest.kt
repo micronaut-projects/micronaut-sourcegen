@@ -15,8 +15,11 @@
  */
 package io.micronaut.sourcegen
 
+import io.micronaut.inject.ast.ClassElement
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
+import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
 import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
+import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.KotlinCompileAssertions.writeBody
 import io.micronaut.sourcegen.model.ClassDef
@@ -27,15 +30,19 @@ import io.micronaut.sourcegen.model.ExpressionDef.nullValue
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
+import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import java.io.InputStream
+import java.io.PrintStream
 import java.time.Duration
 import java.util.Collections
 import java.util.Objects
 import java.util.Optional
+import java.util.function.Consumer
 import java.util.function.IntSupplier
 import javax.lang.model.element.Modifier
 
@@ -92,6 +99,25 @@ class NullResultTest {
                 val isNull = callsThatTakeNull().getValue("isNull")
                 assertEquals(false, run("Primitive", 5) { flag, box -> isNull(value(flag, box)) }, "$name $call")
                 assertEquals(NullPointerException::class.java, outcomeOf { run("Primitive", null) { flag, box -> isNull(value(flag, box)) } }, "$name $call")
+            }
+        }
+        // The case has a type of its own
+        for (yielding in listOf<(ExpressionDef, ExpressionDef) -> StatementDef>({ _, box -> box.returning() }, { flag, box -> StatementDef.multi(flag.isTrue.doIf(box.returning()), constant(6).returning()) })) {
+            for ((integer, expected) in mapOf(5 to false, null to NullPointerException::class.java)) {
+                assertEquals(expected, outcomeOf { run("PrimitiveCase", integer) { flag, box ->
+                    callsThatTakeNull().getValue("isNull")(flag.asExpressionSwitch(TypeDef.OBJECT,
+                        mapOf(ExpressionDef.trueValue() to ExpressionDef.SwitchYieldCase(TypeDef.Primitive.INT, yielding(flag, box))), constant("a")))
+                } })
+            }
+        }
+        // The model says that the box can be null
+        for ((name, composition) in compositions) {
+            for ((integer, expected) in mapOf(5 to false, null to NullPointerException::class.java)) {
+                assertEquals(expected, outcomeOf {
+                    runMethod("test.PrimitiveOfNullable", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.Primitive.BOOLEAN, INTEGER.makeNullable()), true, integer) { _, (flag, box) ->
+                        callsThatTakeNull().getValue("isNull")(composition(flag, box, constant(5), TypeDef.Primitive.INT)).returning()
+                    }
+                }, name)
             }
         }
     }
@@ -159,8 +185,8 @@ class NullResultTest {
         for ((element, thrown) in mapOf(receiver.argument to NullPointerException::class.java, Unit to ClassCastException::class.java)) {
             val elements = listOf(element).iterator()
             val outcome = outcomeOf {
-                runMethod("test.Late", TypeDef.OBJECT, listOf(INTEGER, STRING_TYPE.makeNullable(), STRINGS.makeNullable(), RAW_LIST, ITERATOR), null, null, null, null, elements) { _, (integer, string, list, raw, iterator) ->
-                    receiver.call(Receivers(integer, string, list, raw), iterator.invoke("next", TypeDef.OBJECT)).returning()
+                runMethod("test.Late", TypeDef.OBJECT, listOf(INTEGER, STRING_TYPE.makeNullable(), STRINGS.makeNullable(), STRING_ARRAY, ITERATOR), null, null, null, arrayOf<String?>(null), elements) { _, (integer, string, list, array, iterator) ->
+                    receiver.call(Receivers(integer, string, list, array), iterator.invoke("next", TypeDef.OBJECT)).returning()
                 }
             }
             assertEquals(thrown, outcome)
@@ -172,9 +198,9 @@ class NullResultTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("receivers")
     fun receiverThatIsNotNullIsCalled(receiver: Receiver) {
-        val outcome = runMethod("test.Called", TypeDef.OBJECT, listOf(INTEGER, STRING_TYPE.makeNullable(), STRINGS.makeNullable(), RAW_LIST, ITERATOR),
-            5, "a", ArrayList<String>(), ArrayList(listOf("element")), listOf(receiver.argument).iterator()) { _, (integer, string, list, raw, iterator) ->
-            receiver.call(Receivers(integer, string, list, raw), iterator.invoke("next", TypeDef.OBJECT)).returning()
+        val outcome = runMethod("test.Called", TypeDef.OBJECT, listOf(INTEGER, STRING_TYPE.makeNullable(), STRINGS.makeNullable(), STRING_ARRAY, ITERATOR),
+            5, "a", ArrayList<String>(), arrayOf("a"), listOf(receiver.argument).iterator()) { _, (integer, string, list, array, iterator) ->
+            receiver.call(Receivers(integer, string, list, array), iterator.invoke("next", TypeDef.OBJECT)).returning()
         }
         assertEquals(receiver.result, outcome)
     }
@@ -187,17 +213,117 @@ class NullResultTest {
                 string.invoke("concat", listOf(TypeDef.STRING), TypeDef.STRING, listOf(value)).returning()
             } }, "$argument")
         }
+        val strings = STRING_TYPE.array()
+        for ((argument, thrown) in mapOf<Any, Any>(arrayOf("b") to NullPointerException::class.java, arrayOf<Any>("b") to ClassCastException::class.java)) {
+            assertEquals(thrown, outcomeOf { runMethod("test.ArrayNarrowed", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT.makeNullable(), TypeDef.OBJECT.array()), null, argument) { _, (taker, value) ->
+                taker.cast(ClassTypeDef.of(JavaResults.Taker::class.java)).invoke("take", listOf(strings), TypeDef.Primitive.BOOLEAN, listOf(value)).returning()
+            } }, "$argument")
+        }
+        assertEquals(ClassCastException::class.java, outcomeOf { runMethod("test.InstanceCast", STRING_TYPE, listOf(STRING_TYPE.makeNullable(), TypeDef.OBJECT), null, 5) { _, (string, value) ->
+            string.invoke("concat", TypeDef.STRING, VariableDef.Field(value, ClassTypeDef.of(JavaResults.Held::class.java), "text", TypeDef.STRING)).returning()
+        } })
+        assertEquals(ClassCastException::class.java, outcomeOf { runMethod("test.PrimitiveCast", STRING_TYPE, listOf(STRING_TYPE.makeNullable()), null) { _, (string) ->
+            string.invoke("concat", TypeDef.STRING, constant(5).cast(TypeDef.STRING)).returning()
+        } })
+        assertEquals(ArithmeticException::class.java, outcomeOf { runMethod("test.NumberConverted", STRING_TYPE, listOf(STRING_TYPE.makeNullable(), NUMBER), null, JavaResults.NoNumber()) { _, (string, value) ->
+            string.invoke("substring", listOf(TypeDef.Primitive.INT), TypeDef.STRING, listOf(value)).returning()
+        } })
+        for ((argument, thrown) in mapOf<Any, Any>(ByteArray(1) to NullPointerException::class.java, 5 to ClassCastException::class.java)) {
+            assertEquals(thrown, outcomeOf { runMethod("test.ArrayCast", TypeDef.Primitive.INT, listOf(TypeDef.OBJECT.makeNullable(), TypeDef.OBJECT), null, argument) { _, (stream, value) ->
+                stream.cast(TypeDef.of(InputStream::class.java)).invoke("read", listOf(TypeDef.Primitive.BYTE.array()), TypeDef.Primitive.INT, listOf(value)).returning()
+            } }, "$argument")
+        }
     }
 
-    /** A variable the function checks is not null where it is called, as Kotlin knows. */
+    /** A variable that is checked for null is called as it is where Kotlin knows that it is not null, and only there. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("checks")
+    fun checkedReceiverIsCalledAsItIsWhereItIsNotNull(check: Check) {
+        val method = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.INT).addParameter("text", STRING_TYPE.makeNullable())
+            .addParameter("flag", TypeDef.Primitive.BOOLEAN).addParameter("iterator", ITERATOR).build { _, (text, flag, iterator) ->
+                val call = { on: ExpressionDef ->
+                    on.invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING)))
+                }
+                if (check.ofLocal) text.newLocal("local") { local -> check.of(local, flag, call(local)) } else check.of(text, flag, call(text))
+            }
+        val definition = ClassDef.builder("test.Checked").addModifiers(Modifier.PUBLIC).addMethod(method).build()
+        for ((value, expected) in mapOf("a" to -1, null to check.ofNull)) {
+            assertEquals(expected, outcomeOf { invokeRun(definition, value, true, listOf("b").iterator()) }, "$value")
+        }
+        assertEquals(check.isKnown, render(definition).contains("text.compareTo("))
+    }
+
+    /** Kotlin infers the arguments of a raw collection, which nothing names. */
     @Test
-    fun checkedReceiverIsCalledAsItIs() {
-        val definition = ClassDef.builder("test.Checked").addMethod(MethodDef.builder("run").returns(TypeDef.Primitive.INT)
-            .addParameter("value", STRING_TYPE.makeNullable()).addParameter("iterator", ITERATOR).build { _, (value, iterator) ->
-            StatementDef.multi(value.isNull.doIf(constant(0).returning()),
-                value.invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING))).returning())
-        }).build()
-        assertEquals("return `value`.compareTo(iterator.next() as String)", KotlinCompileAssertions.render(definition).lines().map { it.trim() }.last { it.startsWith("return") })
+    fun rawCollectionIsCast() {
+        val list = TypeDef.of(List::class.java).makeNullable()
+        val receivers = listOf<(ExpressionDef) -> ExpressionDef>({ it }, { either(it.isNull, it, it, list) }, { either(it.isNull, nullValue(), it, list) })
+        for (receiver in receivers) {
+            val indices = listOf(1, 1).iterator()
+            val outcomes = listOf(listOf("a", "b"), null).map { elements ->
+                outcomeOf {
+                    runMethod("test.Raw", TypeDef.STRING, listOf(list, ITERATOR), elements?.let { ArrayList(it) }, indices) { _, (raw, iterator) ->
+                        TypeDef.STRING.invokeStatic("valueOf", listOf(TypeDef.OBJECT), TypeDef.STRING, receiver(raw).invoke("remove", listOf(TypeDef.Primitive.INT),
+                            TypeDef.OBJECT, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(INTEGER).cast(TypeDef.Primitive.INT)))).returning()
+                    }
+                }
+            }
+            assertEquals(listOf("b", NullPointerException::class.java), outcomes)
+            assertEquals(false, indices.hasNext())
+        }
+        assertEquals(true, runMethod("test.RawResult", TypeDef.Primitive.BOOLEAN, listOf(ITERATOR), listOf("a").iterator()) { _, (iterator) ->
+            ClassTypeDef.of(JavaResults::class.java).invokeStatic("strings", TypeDef.of(List::class.java))
+                .invoke("add", listOf(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING))).returning()
+        })
+        // The type of a class element, of whose class nothing is loaded
+        assertEquals("(JavaResults.strings() as MutableList).clear()", writeBody(TypeDef.VOID) { _, _ ->
+            ClassTypeDef.of(JavaResults::class.java).invokeStatic("strings", ClassTypeDef.of(ClassElement.of(List::class.java))).invoke("clear", TypeDef.VOID)
+        })
+    }
+
+    /** Kotlin knows the type arguments of a result whose type the model has none of, as it does those of a conditional of it. */
+    @Test
+    fun typeArgumentsOfAReceiverAreInferred() {
+        val consumer = TypeDef.of(Consumer::class.java)
+        for ((flag, expected) in mapOf(true to null, false to NullPointerException::class.java)) {
+            val elements = listOf("a").iterator()
+            assertEquals(expected, outcomeOf { runMethod("test.Inferred", TypeDef.VOID, listOf(TypeDef.Primitive.BOOLEAN, ITERATOR), flag, elements) { _, (value, iterator) ->
+                either(value, ClassTypeDef.of(JavaResults::class.java).invokeStatic("consumer", consumer), nullValue(), consumer)
+                    .invoke("accept", listOf(TypeDef.OBJECT), TypeDef.VOID, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING)))
+            } })
+            assertEquals(false, elements.hasNext())
+        }
+    }
+
+    /** A field of a class generated apart from this one, of which nothing is known, is a nullable property. */
+    @Test
+    fun fieldOfAnotherClassIsNullable() {
+        val other = ClassTypeDef.of("test.Other")
+        val definition = ClassDef.builder("test.Apart").addMethod(MethodDef.builder("run").returns(TypeDef.Primitive.INT).addParameter("other", other)
+            .addParameter("iterator", ITERATOR).build { _, (value, iterator) ->
+                value.field("text", TypeDef.STRING).invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING))).returning()
+            }).build()
+        KotlinCompileAssertions.assertCompiles(render(definition), "package test\nclass Other { var text: String? = null }")
+    }
+
+    /** The null of a field of a Java class passes a cast, as the one of a result does. */
+    @Test
+    fun castFieldOfAJavaClassIsNull() {
+        val elements = listOf("a").iterator()
+        assertEquals(NullPointerException::class.java, outcomeOf { runMethod("test.CastField", STRING_TYPE, listOf(ITERATOR), elements) { _, (iterator) ->
+            ClassTypeDef.of(JavaResults::class.java).getStaticField("NOTHING", TypeDef.OBJECT).cast(TypeDef.STRING)
+                .invoke("concat", TypeDef.STRING, iterator.invoke("next", TypeDef.OBJECT).cast(TypeDef.STRING)).returning()
+        } })
+        assertEquals(false, elements.hasNext())
+    }
+
+    /** A static field of a Java class is called as it is. */
+    @Test
+    fun staticFieldOfAJavaClassIsCalledAsItIs() {
+        assertEquals("System.`out`.println(`value`.next())", writeBody(TypeDef.VOID, ITERATOR) { _, (iterator) ->
+            ClassTypeDef.of(System::class.java).getStaticField("out", TypeDef.of(PrintStream::class.java))
+                .invoke("println", listOf(TypeDef.OBJECT), TypeDef.VOID, listOf(iterator.invoke("next", TypeDef.OBJECT)))
+        })
     }
 
     /** The bound of a variable says whether it takes null. */
@@ -231,8 +357,19 @@ class NullResultTest {
         override fun toString(): String = name
     }
 
+    /** Statements with a call on a value they check for null, or on a local of it. */
+    class Check(
+        private val name: String,
+        val isKnown: Boolean,
+        val ofNull: Any,
+        val ofLocal: Boolean = false,
+        val of: (VariableDef, ExpressionDef, ExpressionDef) -> StatementDef
+    ) {
+        override fun toString(): String = name
+    }
+
     /** What methods are called on: null, or not. */
-    class Receivers(val integer: ExpressionDef, val string: ExpressionDef, val list: ExpressionDef, val raw: ExpressionDef)
+    class Receivers(val integer: ExpressionDef, val string: ExpressionDef, val list: ExpressionDef, val array: ExpressionDef)
 
     /** A call of a method with an element, and its result for a receiver that is not null. */
     class Receiver(private val name: String, val argument: Any, val result: Any, val call: (Receivers, ExpressionDef) -> ExpressionDef) {
@@ -244,7 +381,7 @@ class NullResultTest {
         private val INTEGER = ClassTypeDef.of(Int::class.javaObjectType)
         private val STRING_TYPE = ClassTypeDef.of(String::class.java)
         private val NUMBER = TypeDef.of(Number::class.java)
-        private val RAW_LIST = TypeDef.of(List::class.java).makeNullable()
+        private val STRING_ARRAY = STRING_TYPE.makeNullable().array()
         private val STRINGS = TypeDef.parameterized(List::class.java, String::class.java)
         private val ITERATOR = TypeDef.of(Iterator::class.java)
 
@@ -301,6 +438,46 @@ class NullResultTest {
             )
         }
 
+        /** The result of a method of a compiled class, which is null where the box is. */
+        private fun javaResult(name: String, on: Receivers, type: TypeDef = TypeDef.STRING) =
+            ClassTypeDef.of(JavaResults::class.java).invokeStatic(name, listOf(TypeDef.Primitive.BOOLEAN), type, on.integer.isNonNull)
+
+        /** Statements that check a value for null before a call on it: the call is on a value that is known not to be null, or need not be. */
+        @JvmStatic
+        fun checks(): List<Check> {
+            val zero = constant(0).returning()
+            return listOf(
+                Check("return for a null", true, 0) { value, _, call -> StatementDef.multi(value.isNull.doIf(zero), call.returning()) },
+                Check("branch for no null", true, 0) { value, _, call -> value.isNonNull.doIfElse(call.returning(), zero) },
+                Check("other branch for a null", true, 0) { value, _, call -> value.isNull.doIfElse(zero, call.returning()) },
+                Check("loop for no null", true, 0) { value, _, call -> StatementDef.multi(value.isNonNull.whileLoop(call.returning()), zero) },
+                Check("return of a branch that is not for a null", true, 0) { value, _, call ->
+                    StatementDef.multi(value.isNonNull.doIfElse(StatementDef.multi(), zero), call.returning())
+                },
+                Check("conditional", true, 0) { value, _, call -> value.isNonNull.doIfElse(call, constant(0)).returning() },
+                Check("conditional of a condition that is false", true, 0) { value, _, call -> value.isNonNull.isFalse.doIfElse(constant(0), call).returning() },
+                Check("and", true, 0) { value, _, call -> value.isNonNull.and(call.equalsStructurally(constant(-1))).doIfElse(constant(-1), constant(0)).returning() },
+                Check("or", true, 0) { value, _, call -> value.isNull.or(call.equalsStructurally(constant(0))).doIfElse(constant(0), constant(-1)).returning() },
+                Check("two conditions", true, 0) { value, flag, call -> flag.isTrue.and(value.isNonNull).doIfElse(call.returning(), zero) },
+                Check("branch that need not run", false, NullPointerException::class.java) { value, flag, call ->
+                    StatementDef.multi(flag.isFalse.doIf(value.isNull.doIf(zero)), call.returning())
+                },
+                Check("case that need not run", false, NullPointerException::class.java) { value, flag, call ->
+                    StatementDef.multi(flag.asStatementSwitch(TypeDef.Primitive.BOOLEAN, mapOf(ExpressionDef.falseValue() to value.isNull.doIf(zero)), StatementDef.multi()), call.returning())
+                },
+                Check("branch for a null", false, NullPointerException::class.java) { value, _, call -> value.isNull.doIfElse(call.returning(), constant(-1).returning()) },
+                Check("one of two conditions", false, NullPointerException::class.java) { value, flag, call ->
+                    flag.isTrue.or(value.isNonNull).doIfElse(call.returning(), zero)
+                },
+                Check("check after the call", false, NullPointerException::class.java) { value, _, call ->
+                    call.newLocal("result") { result -> StatementDef.multi(value.isNull.doIf(zero), result.returning()) }
+                },
+                Check("local that is assigned again", false, NullPointerException::class.java, ofLocal = true) { value, flag, call ->
+                    StatementDef.multi(value.isNonNull.doIf(StatementDef.multi((value as VariableDef.Local).assign(flag.isTrue.doIfElse(value, nullValue())))), call.returning())
+                },
+            )
+        }
+
         @JvmStatic
         fun receivers() = listOf(
             Receiver("nullable string", "b", "ab") { on, element -> on.string.invoke("concat", TypeDef.STRING, element.cast(TypeDef.STRING)) },
@@ -320,11 +497,33 @@ class NullResultTest {
             Receiver("switch that results in null", "b", "ab") { on, element ->
                 switched(on.integer.isNull, nullValue(), constant("a"), TypeDef.STRING).invoke("concat", TypeDef.STRING, element.cast(TypeDef.STRING))
             },
+            Receiver("conditional of a cast result of a Java method", "b", -1) { on, element ->
+                either(on.integer.isNull, javaResult("platform", on, TypeDef.OBJECT).cast(TypeDef.STRING), constant("a"), TypeDef.STRING)
+                    .invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(element.cast(TypeDef.STRING)))
+            },
             Receiver("box", 5, 0) { on, element -> on.integer.invoke("compareTo", listOf(INTEGER), TypeDef.Primitive.INT, listOf(element.cast(INTEGER))) },
+            Receiver("box of a Java method", 5, 0) { on, element ->
+                javaResult("box", on, INTEGER).invoke("compareTo", listOf(INTEGER), TypeDef.Primitive.INT, listOf(element.cast(INTEGER)))
+            },
             Receiver("equality of a box", 5, true) { on, element -> on.integer.invoke("equals", listOf(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(element.cast(INTEGER))) },
-            Receiver("raw list", 0, "element") { on, element ->
-                STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.OBJECT), STRING_TYPE,
-                    on.raw.invoke("remove", listOf(TypeDef.Primitive.INT), TypeDef.OBJECT, listOf(element.cast(INTEGER).cast(TypeDef.Primitive.INT))))
+            Receiver("nullable element of an array", "b", -1) { on, element ->
+                on.array.arrayElement(0).invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(element.cast(TypeDef.STRING)))
+            },
+            Receiver("element of an array", "b", "ab") { on, element ->
+                on.array.arrayElement(0).invoke("concat", TypeDef.STRING, element.cast(TypeDef.STRING))
+            },
+            Receiver("result of a Java method", "b", "textb") { on, element ->
+                javaResult("platform", on).invoke("concat", TypeDef.STRING, element.cast(TypeDef.STRING))
+            },
+            Receiver("result of a Java method that Kotlin compares", "u", -1) { on, element ->
+                javaResult("platform", on).invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(element.cast(TypeDef.STRING)))
+            },
+            Receiver("result of a Java method that is annotated", "u", -1) { on, element ->
+                javaResult("annotatedForCompiler", on).invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(element.cast(TypeDef.STRING)))
+            },
+            Receiver("cast result of a Java method", "u", -1) { on, element ->
+                javaResult("platform", on, TypeDef.OBJECT).cast(TypeDef.STRING)
+                    .invoke("compareTo", listOf(TypeDef.STRING), TypeDef.Primitive.INT, listOf(element.cast(TypeDef.STRING)))
             },
             Receiver("list", "b", true) { on, element -> on.list.invoke("add", listOf(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(element.cast(TypeDef.STRING))) }
         )

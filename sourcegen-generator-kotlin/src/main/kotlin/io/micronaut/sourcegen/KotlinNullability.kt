@@ -169,6 +169,19 @@ internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: M
 internal fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> =
     nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
 
+/** The locals the statements of a function assign after they are declared, those of its lambdas and cases among them. */
+internal fun KotlinWriteContext.assignedLocals(method: MethodDef): Set<String> = assignedLocalsCache.getOrPut(method) {
+    val assigned = HashSet<String>()
+    method.statements.forEach { body ->
+        forEachStatement(body) { statement ->
+            if (statement is Assign) {
+                assigned.add(statement.variable.name)
+            }
+        }
+    }
+    assigned
+}
+
 private fun KotlinWriteContext.computeNullableLocals(method: MethodDef): Set<String> {
     val result = LinkedHashSet<String>()
     method.statements.forEach { body ->
@@ -512,44 +525,54 @@ internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCast
 /** Whether the receiver of a method reference can be null, by its type or by one of its results. */
 internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.type().isNullable || resultsInNull(instance)
 
-/**
- * Whether Kotlin may know that a variable typed as nullable is not null where it is read: a local by what it is assigned, and
- * a parameter or a field that the function checks or casts somewhere.
- */
-internal fun KotlinWriteContext.mayBeSmartCastToNotNull(value: ExpressionDef): Boolean {
-    val key = smartCastKey(value) ?: return false
-    var checked = withoutUnwrittenCasts(value) is VariableDef.Local
-    enclosingFunctions.flatMap { it.statements }.forEach { statement ->
-        forEachExpression(statement) { expression -> checked = checked || checkedBy(expression).any { smartCastKey(it) == key } }
+/** Whether Kotlin knows that a value is not null where it is written: a parameter or a local that is assigned once, by a condition. */
+internal fun KotlinWriteContext.isKnownNotNull(value: ExpressionDef, scope: KotlinRenderScope): Boolean {
+    val name = stableName(value) ?: return false
+    return scope.isNotNull(name) && enclosingFunctions.none { name in assignedLocals(it) }
+}
+
+/** The parameters and locals that are not null where a condition has the outcome. The casts of one, and of what it checks, are not written. */
+internal fun notNullWhen(condition: ExpressionDef, outcome: Boolean): Set<String> = when (condition) {
+    is Cast -> notNullWhen(condition.expressionDef, outcome)
+    is IsNull -> if (outcome) emptySet() else setOfNotNull(stableName(unwrapCasts(condition.expression)))
+    is IsNotNull -> if (outcome) setOfNotNull(stableName(unwrapCasts(condition.expression))) else emptySet()
+    is And -> if (outcome) notNullWhen(condition.left, true) + notNullWhen(condition.right, true) else emptySet()
+    is Or -> if (outcome) emptySet() else notNullWhen(condition.left, false) + notNullWhen(condition.right, false)
+    is IsTrue -> notNullWhen(condition.expression, outcome)
+    is IsFalse -> notNullWhen(condition.expression, !outcome)
+    else -> emptySet()
+}
+
+/** The parameters and locals that are not null after a statement, as it does not complete where they are. */
+internal fun notNullAfter(statement: StatementDef): Set<String> = when (statement) {
+    is StatementDef.If -> if (Completion.KOTLIN.cannotCompleteNormally(statement.statement)) notNullWhen(statement.condition, false) else emptySet()
+    is StatementDef.IfElse -> when {
+        Completion.KOTLIN.cannotCompleteNormally(statement.statement) -> notNullWhen(statement.condition, false)
+        Completion.KOTLIN.cannotCompleteNormally(statement.elseStatement) -> notNullWhen(statement.condition, true)
+        else -> emptySet()
     }
-    return checked
+    else -> emptySet()
 }
 
-/** The values a condition or a cast tells the nullness of. */
-private fun checkedBy(expression: ExpressionDef): List<ExpressionDef> = when (expression) {
-    is IsNull -> listOf(expression.expression)
-    is IsNotNull -> listOf(expression.expression)
-    is InstanceOf -> listOf(expression.expression)
-    is Cast -> listOf(expression.expressionDef)
-    is EqualsReferentially -> listOf(expression.instance, expression.other)
-    is NotEqualsReferentially -> listOf(expression.instance, expression.other)
-    else -> emptyList()
-}
-
-/** Whether evaluating an argument has no effect and does not fail, nor its cast to the type of a parameter that does not take it. */
+/** Whether evaluating an argument has no effect and does not fail, nor may a cast to the type of the parameter. */
 internal fun isInertArgument(call: InvokeInstanceMethod, index: Int): Boolean {
     val value = call.values[index]
+    val type = value.type()
     val parameter = call.method.parameters.getOrNull(index)?.type
-    val isCast = parameter != null && (requiresImplicitCast(parameter, value.type()) || value.type() is TypeDef.TypeVariable && parameter != TypeDef.OBJECT)
+    val isCast = parameter != null && parameter != TypeDef.OBJECT
+        && (type == TypeDef.OBJECT || type is TypeDef.TypeVariable || type is TypeDef.Array && type != parameter || narrowsSupertypeConstant(parameter, value)
+        // The method of a Number, which a class of its own overrides
+        || parameter.isPrimitive && primitiveOf(type) == null)
     return isInert(value) && (!isCast || isNullLiteral(value))
 }
 
 /** Whether evaluating a value has no effect and does not fail, but for a `null`: nothing tells when it is evaluated. */
 internal fun isInert(value: ExpressionDef): Boolean = when (value) {
     is Constant, is VariableDef.This, is VariableDef.Super, is VariableDef.Local, is VariableDef.MethodParameter, is Lambda -> true
-    is VariableDef.Field -> isInert(value.instance)
-    // A cast of a primitive converts it, or boxes it
-    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || value.expressionDef.type().isPrimitive)
+    // An instance of another type is cast to the one that declares the field
+    is VariableDef.Field -> isInert(value.instance) && (value.instance is VariableDef.This || value.instance.type() == value.declaringType)
+    // A cast of a primitive converts it, or boxes it where the type is one of its box
+    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || value.expressionDef.type().isPrimitive && !castCanFail(value))
     else -> false
 }
 
