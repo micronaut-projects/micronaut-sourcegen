@@ -36,9 +36,9 @@ private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
 /**
  * Whether a parameter takes `null`, or `null` where nothing tells: one of a compiled Kotlin function that is not known to
- * be declared nullable, as its metadata cannot be read everywhere, one declared as a type variable, which Kotlin infers
- * from the value or the receiver fixes, one of a method a generated definition inherits, and one of a Java class that is
- * not compiled yet or has annotations that only its file tells.
+ * be declared nullable, as its metadata cannot be read everywhere, one a compiled method declares as a type variable, which
+ * Kotlin infers from the value or the receiver fixes, one of a method a generated definition inherits, and one of a Java
+ * class that is not compiled yet or has annotations that only its file tells.
  */
 internal fun KotlinWriteContext.takesNullOrUnknown(
     owner: ClassTypeDef?,
@@ -52,9 +52,9 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     return when {
         parameterTypes[index].isPrimitive -> false
         parameterTypes[index].isNullable || declaredType?.isNullable == true -> true
-        declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
             ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) }
+        declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
         KotlinJavaMappings.isKotlinMember(owner, methodName) || isKotlinClass(owner, generationScope.typeLookup()) ->
             if (declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())) true else null
         else -> annotationsAllowNull(owner, methodName, parameterTypes, index)

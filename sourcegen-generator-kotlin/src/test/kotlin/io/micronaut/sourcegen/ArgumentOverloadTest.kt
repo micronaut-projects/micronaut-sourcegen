@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.net.URLClassLoader
@@ -230,13 +231,14 @@ class ArgumentOverloadTest {
         }
     }
 
-    /** A variable that is declared nullable takes null, which its overload would get without the cast. */
-    @Test
-    fun nullIsPassedToANullableVariableOfAGeneratedMethod() {
+    /** A generated method that takes a variable is called, not its overload, and one that is declared nullable takes null. */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun conditionalSelectsTheVariableOfAGeneratedMethod(nullable: Boolean) {
         val variable = TypeDef.variable("T")
-        val definition = ClassDef.builder("test.NullableVariable").addModifiers(Modifier.PUBLIC)
+        val definition = ClassDef.builder("test.Variable$nullable").addModifiers(Modifier.PUBLIC)
             .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
-                .addParameter("value", variable.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("variable").returning() })
+                .addParameter("value", if (nullable) variable.makeNullable() else variable).returns(STRING_TYPE).build { _, _ -> constant("variable").returning() })
             .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
                 .addParameter("value", STRING_TYPE.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("String").returning() })
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(STRING_TYPE)
@@ -244,7 +246,7 @@ class ArgumentOverloadTest {
             .build()
         compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
-            for (flag in listOf(true, false)) {
+            for (flag in setOf(true, !nullable)) {
                 assertEquals("variable", cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag), "$flag")
             }
         }
