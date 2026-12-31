@@ -21,8 +21,9 @@ import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
 import io.micronaut.sourcegen.model.TypeOperations
+import java.lang.classfile.Annotation
+import java.lang.classfile.AnnotationValue
 import java.lang.reflect.AnnotatedElement
-import java.lang.reflect.AnnotatedType
 import java.lang.reflect.Executable
 
 /*
@@ -96,7 +97,7 @@ internal fun executablesOf(type: Class<*>, methodName: String?): List<Executable
     if (methodName == null || methodName == MethodDef.CONSTRUCTOR) type.declaredConstructors.toList()
     else (type.declaredMethods.toList() + type.methods).filter { it.name == methodName }
 
-/** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where they cannot all be read. */
+/** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where the settings of the Kotlin compiler say so. */
 private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
     val type = loadedClass(owner ?: return null, generationScope.typeLookup()) ?: return null
     return try {
@@ -125,8 +126,7 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
 
 /** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
 internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
-    val nullness = (executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations { executable.annotatedParameterTypes.getOrNull(index) })
-        .mapNotNull(::nullnessOf) + compilerAnnotationsOfParameter(executable, index).mapNotNull(::nullnessOf)
+    val nullness = annotationsOfParameter(executable, index).mapNotNull { nullnessOf(it, executable) }
     return knownNullness(nullness) ?: when {
         isNullMarked(executable) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
@@ -140,8 +140,7 @@ internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: Me
     val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
     return try {
         compiledExecutable(type, method.name, method.parameters.map { it.type })?.let { executable ->
-            knownNullness((executable.annotations.toList() + typeAnnotations { executable.annotatedReturnType }).mapNotNull(::nullnessOf)
-                + compilerAnnotationsOfResult(executable).mapNotNull(::nullnessOf))
+            knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable) })
         } == true
     } catch (e: LinkageError) {
         // A type of a signature is not there
@@ -161,30 +160,30 @@ private class Nullness(val allowsNull: Boolean, val known: Boolean)
 private fun knownNullness(nullness: List<Nullness>): Boolean? =
     nullness.filter { it.known }.let { known -> if (known.isEmpty()) null else known.all { it.allowsNull } }
 
-/** What an annotation of the name says, or `null` where it is another one. */
-private fun nullnessOf(annotation: String): Nullness? = when (annotation.substringAfterLast('.').substringAfterLast('$')) {
-    in NULLABLE -> true
-    in NOT_NULL -> false
-    else -> null
-}?.let { Nullness(it, annotation.substringBeforeLast('.', "") in KOTLIN_NULLNESS_PACKAGES) }
-
-private fun nullnessOf(annotation: Annotation): Nullness? {
-    val type = annotation.annotationClass.java
-    val nullness = nullnessOf(type.name)
-    return when {
-        nullness == null || nullness.allowsNull -> nullness
-        // The `@NotNull` of a validated value says nothing of its type
-        type.annotations.any { it.annotationClass.simpleName == "Constraint" } -> null
-        // `@Nonnull(when = When.MAYBE)`
-        else -> Nullness(type.declaredMethods.any { it.name == "when" && it.trySetAccessible() && it.invoke(annotation).toString() != "ALWAYS" }, nullness.known)
+/** What an annotation of a method or a parameter says, or `null` where it is another one. */
+private fun nullnessOf(annotation: Annotation, executable: Executable): Nullness? {
+    val name = nameOf(annotation)
+    val allowsNull = when (name.substringAfterLast('.').substringAfterLast('$')) {
+        in NULLABLE -> true
+        in NOT_NULL -> allowsNullWhen(annotation.elements().firstOrNull { it.name().equalsString("when") }?.value())
+        else -> null
     }
+    // The `@NotNull` of a validated value says nothing of its type
+    return allowsNull?.takeUnless { !it && isConstraint(name, executable.declaringClass.classLoader) }
+        ?.let { Nullness(it, name.substringBeforeLast('.', "") in KOTLIN_NULLNESS_PACKAGES) }
 }
 
-private fun typeAnnotations(type: () -> AnnotatedType?): List<Annotation> = try {
-    type()?.annotations.orEmpty().toList()
-} catch (e: TypeNotPresentException) {
-    // A type of the generic signature is not there
-    emptyList()
+/** What the `when` of a `@Nonnull` says, which is not null where it has none. */
+private fun allowsNullWhen(value: AnnotationValue?): Boolean? = when ((value as? AnnotationValue.OfEnum)?.constantName()?.stringValue()) {
+    null, "ALWAYS" -> false
+    "UNKNOWN" -> null
+    else -> true
+}
+
+private fun isConstraint(annotation: String, loader: ClassLoader?): Boolean = try {
+    Class.forName(annotation, false, loader).annotations.any { it.annotationClass.simpleName == "Constraint" }
+} catch (e: ClassNotFoundException) {
+    false
 }
 
 /** Whether the closest of the method, its classes, its package and its module that says so is null-marked. */
