@@ -270,6 +270,10 @@ class ArgumentOverloadTest {
                 .addParameter("value", TypeDef.variable("T", TypeDef.OBJECT)).returns(TypeDef.OBJECT).build { _, (value) -> value.returning() })
             .addMethod(MethodDef.builder("consume").addModifiers(Modifier.PUBLIC)
                 .addParameter("value", TypeDef.OBJECT).returns(TypeDef.OBJECT).build { _, (value) -> value.returning() })
+        val objects = TypeDef.parameterized(AtomicReference::class.java, Any::class.java)
+        definitionBuilder.addMethod(MethodDef.builder("fixed").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+            .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), variable)).returns(TypeDef.OBJECT)
+            .build { _, _ -> constant("text").returning() })
         val consumers = mapOf<String, (VariableDef.This, ExpressionDef) -> ExpressionDef>(
             "generated" to { self, value -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(value)) },
             "compiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
@@ -277,6 +281,10 @@ class ArgumentOverloadTest {
             "boundedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("bounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
             "boundedGenerated" to { self, value -> self.invoke("bounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(value)) },
             "unboundedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("unbounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
+            "fixed" to { self, value -> self.invoke("fixed", listOf(TypeDef.OBJECT, objects), TypeDef.OBJECT,
+                listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("other", objects))) },
+            "fixedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, objects), TypeDef.STRING, value,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("other", objects)) },
             "equality" to { _, value -> STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING,
                 constant("text").invoke("equals", listOf(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(value))) }
         )
@@ -290,8 +298,9 @@ class ArgumentOverloadTest {
             val cls = loader.loadClass(definition.name)
             fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
             assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
-            for (name in listOf("generated", "compiled", "boundedCompiled", "boundedGenerated")) {
-                assertEquals(listOf("text", NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
+            for ((name, result) in mapOf("generated" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
+                "fixed" to "text", "fixedCompiled" to "variable")) {
+                assertEquals(listOf(result, NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
             }
             for (name in listOf("nullable", "unboundedCompiled")) {
                 assertEquals(listOf("text", "null"), listOf(outcome(name, true), outcome(name, false)), name)
@@ -364,6 +373,10 @@ class ArgumentOverloadTest {
         assertEquals("variable", taken("Nested") { _, field ->
             ClassTypeDef.of(Generics::class.java).invokeStatic("inner", listOf(TypeDef.OBJECT, nested), STRING_TYPE, field,
                 ClassTypeDef.of(Generics::class.java).invokeStatic("nested", nested))
+        })
+        val subclass = ClassTypeDef.of(Sequences::class.java)
+        assertEquals("variable", taken("Subclass") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("strict", listOf(TypeDef.OBJECT, sequences), STRING_TYPE, field, subclass.instantiate())
         })
         assertEquals("variables", taken("TwoVariables") { _, field ->
             ClassTypeDef.of(Generics::class.java).invokeStatic("two", listOf(TypeDef.OBJECT, sequences, TypeDef.OBJECT), STRING_TYPE, field,
@@ -582,6 +595,8 @@ class ArgumentOverloadTest {
         fun text(): String = out.toString()
     }
 
+    class Sequences : AtomicReference<CharSequence>("other")
+
     class Generics {
         companion object {
             @JvmStatic fun accept(value: Any?): String = value.toString()
@@ -601,6 +616,8 @@ class ArgumentOverloadTest {
             @JvmStatic fun <T> listed(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
             @JvmStatic fun listed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: List<String>): String = "CharSequence"
             @JvmStatic fun consume(value: Any): Any = value
+            @JvmStatic fun <T> strict(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
+            @JvmStatic fun strict(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<String>): String = "String"
             @JvmStatic fun <T : Any> bounded(value: T): Any = value
             @JvmStatic fun <T> unbounded(value: T): Any = value.toString()
             @JvmStatic fun nested(): AtomicReference<AtomicReference<CharSequence>> = AtomicReference(reference())
