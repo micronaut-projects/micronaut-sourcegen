@@ -656,13 +656,13 @@ private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTyp
 }
 
 /**
- * Whether Kotlin types a result the model says can be null as nullable, or may: the one of a Java method that has no annotation
- * is of a platform type, which is passed as it is.
+ * Whether Kotlin types a result the model says can be null as nullable: the one of a Java method that has no annotation is of
+ * a platform type, which is passed as it is.
  */
 private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, objectDef: ObjectDef?): Boolean {
     val (owner, method) = calleeOf(result, objectDef) ?: return false
     return returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup())
-        || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method) != false
+        || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method)
 }
 
 /** Whether a value is the result of a generated method that returns a variable it declares. */

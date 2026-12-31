@@ -32,13 +32,19 @@ public final class JavaResults {
         return flag ? "text" : null;
     }
 
-    /** In a file of its own, which names no annotation. */
-    public static final class Unannotated {
+    public static String platform(boolean flag) {
+        return flag ? "text" : null;
+    }
 
-        private Unannotated() {
+    /** Methods of a class whose results are not null where nothing says otherwise. */
+    @org.jspecify.annotations.NullMarked
+    public static final class Marked {
+
+        private Marked() {
         }
 
-        public static String platform(boolean flag) {
+        @org.jetbrains.annotations.Nullable
+        public static String annotatedForCompiler(boolean flag) {
             return flag ? "text" : null;
         }
     }

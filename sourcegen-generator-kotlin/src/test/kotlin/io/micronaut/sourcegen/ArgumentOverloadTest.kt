@@ -313,8 +313,8 @@ class ArgumentOverloadTest {
                     listOf(either(flag, constant("text"), nullValue())))).returning() })
         }
         val results = mapOf("maybe" to "generated", "maybeBounded" to "boundedCompiled", "maybeFixed" to "fixed").mapValues { (_, consumer) -> Triple(consumer, Generics::class.java, "maybe") } +
-            listOf("annotated", "annotatedForCompiler").associateWith { Triple("fixed", JavaResults::class.java, it) } +
-            ("platform" to Triple("fixed", JavaResults.Unannotated::class.java, "platform"))
+            listOf("annotated", "annotatedForCompiler", "platform").associateWith { Triple("fixed", JavaResults::class.java, it) } +
+            ("marked" to Triple("fixed", JavaResults.Marked::class.java, "annotatedForCompiler"))
         for ((name, result) in results) {
             val (consumer, owner, method) = result
             definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
@@ -327,7 +327,7 @@ class ArgumentOverloadTest {
             fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
             assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
             for ((name, result) in mapOf("generated" to "text", "maybe" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
-                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "annotated" to "text", "annotatedForCompiler" to "text",
+                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "annotated" to "text", "annotatedForCompiler" to "text", "marked" to "text",
                 "fixedCompiled" to "variable")) {
                 assertEquals(listOf(result, NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
             }
@@ -547,6 +547,8 @@ class ArgumentOverloadTest {
                 void known(@org.jspecify.annotations.NonNull Object value);
                 void other(@NonNull Object value);
                 void validated(@NotNull Object value);
+                void compiler(@org.jetbrains.annotations.NotNull Object value);
+                void unannotated(Object value);
                 void nullable(@Nullable Object value);
                 @org.jspecify.annotations.NullMarked void marked(@NonNull Object value);
                 @org.jspecify.annotations.NullMarked void markedNullable(@Nullable Object value);
@@ -554,7 +556,7 @@ class ArgumentOverloadTest {
             }""")
         withCompiledJava(sources) { _, loader ->
             val methods = loader.loadClass("Annotated").methods.associate { it.name to annotationsAllowNull(it, 0) }
-            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "nullable" to true, "marked" to false,
+            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "compiler" to false, "unannotated" to true, "nullable" to true, "marked" to false,
                 "markedNullable" to false, "knownNullable" to true), methods)
         }
     }
