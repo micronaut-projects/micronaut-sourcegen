@@ -191,6 +191,9 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
 
     val castType: TypeDef? = castTypes?.first()
 
+    /** Whether the parameter is a variable of several bounds, which no type a value is cast to stands for. */
+    val severalBounds: Boolean = castTypes != null && castTypes.count { it != TypeDef.OBJECT } > 1
+
     /** What the parameter is, beneath the annotations of its type. */
     val parameterKind: TypeDef? = parameterType?.let { TypeHierarchy.unwrap(it) }
 
@@ -300,7 +303,7 @@ private fun KotlinWriteContext.intersectionArrayArgument(argument: Argument): Co
 
 /** Every bound is cast to, whatever an earlier cast made of the value. */
 private fun KotlinWriteContext.smartCastToBoundsArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castTypes == null || smartCast == null || castTypes.count { it != TypeDef.OBJECT } <= 1) {
+    if (parameterType == null || castTypes == null || smartCast == null || !severalBounds) {
         return null
     }
     val name = renderExpressionCode(objectDef, methodDef, scope, value)
@@ -323,7 +326,7 @@ private fun KotlinWriteContext.smartCastSpreadArgument(argument: Argument): Code
  * model calls - an element of varargs as their component, and a variable of the invoked method as its bound.
  */
 private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castType == null || !selectsBySmartCast) {
+    if (parameterType == null || castType == null || !selectsBySmartCast || severalBounds) {
         return null
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
@@ -379,11 +382,12 @@ private fun resultsInSmartCast(value: ExpressionDef, scope: KotlinRenderScope): 
 
 /**
  * An integer literal is cast to its own type where Kotlin infers a variable of the invoked method from it and from a
- * number of another type: the 5 of `List.of(5, 6L)` would be a Long.
+ * number of another type: the 5 of `List.of(5, 6L)` would be a Long. One whose type does not satisfy the bounds of the
+ * variable is cast to them.
  */
 private fun KotlinWriteContext.retypedLiteralArgument(argument: Argument): CodeBlock? = with(argument) {
     val variable = call.inferredVariable(index)
-    if (variable == null || passed !== value || !isIntegerLiteral(value) && (value as? Constant)?.value !is Int
+    if (variable == null || passed !== value || !satisfiesBounds(argument) || !isIntegerLiteral(value) && (value as? Constant)?.value !is Int
         || call.values.indices.none { call.inferredVariable(it) == variable && retypesIntegerLiterals(call.values[it], methodDef, objectDef, scope) }) {
         return null
     }
@@ -391,15 +395,20 @@ private fun KotlinWriteContext.retypedLiteralArgument(argument: Argument): CodeB
     pinnedOverloadArgument(argument) ?: CodeBlock.of(AS_FORMAT, operand, asType(type, objectDef, methodDef))
 }
 
+/** Whether the type of the value satisfies every bound of the variable it is inferred as. */
+private fun KotlinWriteContext.satisfiesBounds(argument: Argument): Boolean = with(argument) {
+    castTypes.orEmpty().all { it == TypeDef.OBJECT || satisfiesBound(it, valueType, objectDef, methodDef) }
+}
+
 /** A value inferred as a variable of the invoked method has to satisfy every bound. */
 private fun KotlinWriteContext.inferredVariableArgument(argument: Argument): CodeBlock? = with(argument) {
     if (castTypes == null || vararg || parameterKind !is TypeDef.TypeVariable || fixedVariable) {
         return null
     }
-    if (castTypes.any { it != TypeDef.OBJECT && !satisfiesBound(it, valueType, objectDef, methodDef) }) {
-        renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
-    } else {
+    if (satisfiesBounds(argument)) {
         renderExpressionCode(objectDef, methodDef, scope, value)
+    } else {
+        renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
     }
 }
 

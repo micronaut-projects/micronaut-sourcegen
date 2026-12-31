@@ -124,6 +124,27 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The bounds of a variable of the invoked method are cast to as before: an `Any` is no `Number`, and one bound is not both. */
+    @Test
+    fun argumentIsCastToTheBoundsOfAVariable() {
+        val numbers = ClassTypeDef.of(Generics::class.java).let { owner ->
+            runMethod("test.BoundedLiteral", TypeDef.STRING, listOf()) { _, _ ->
+                owner.invokeStatic(Generics::class.java.getMethod("numbers", Number::class.java, Number::class.java),
+                    ExpressionDef.Constant(TypeDef.OBJECT, 5), SIX).returning()
+            }
+        }
+        assertEquals("Integer Long", numbers)
+        val sequence = ClassTypeDef.of(CharSequence::class.java)
+        val variable = TypeDef.variable("T", sequence, TypeDef.of(java.io.Serializable::class.java))
+        val both = MethodDef.builder("both").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(variable)
+            .addParameter("value", variable).returns(TypeDef.STRING).build()
+        assertEquals("text", runWithField(TypeDef.OBJECT, "text") { field ->
+            StatementDef.multi(
+                field.instanceOf(sequence).isFalse.doIf(constant("no text").returning()),
+                ClassTypeDef.of(Generics::class.java).invokeStatic(both, field).returning())
+        })
+    }
+
     /** Runs the method of a class with a final field of the type, which holds the value. */
     private fun runWithField(type: TypeDef, value: Any, body: (VariableDef) -> StatementDef): Any? {
         val field = FieldDef.builder("held", type).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()
@@ -163,6 +184,13 @@ class ArgumentOverloadTest {
      */
     class Elements(val name: String, val other: Class<*>, val values: (ExpressionDef) -> List<ExpressionDef>) {
         override fun toString(): String = name
+    }
+
+    class Generics {
+        companion object {
+            @JvmStatic fun <T : Number> numbers(first: T, second: T): String = "${first.javaClass.simpleName} ${second.javaClass.simpleName}"
+            @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
+        }
     }
 
     companion object {
