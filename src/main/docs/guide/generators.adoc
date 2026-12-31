@@ -27,6 +27,21 @@ NOTE: A source generator runs inside the compiler as a `TypeElementVisitor` and 
 
 TIP: To see more examples take a look at some of the existing implementations like https://github.com/micronaut-projects/micronaut-sourcegen/blob/master/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/BuilderAnnotationVisitor.java[BuilderAnnotationVisitor] that powers the ann:sourcegen.annotations.Builder[] annotation.
 
+== Constants
+
+A constant of the model has the value of its type, whatever the class of the value it is created with. A number or a
+character is converted when the constant is created, as a Java cast converts it, so that every generator writes the same
+value. `TypeDef.Primitive.INT.constant('a')` is the `Integer` `97` and `TypeDef.Primitive.BYTE.constant(300)` is the `Byte`
+`44`. Code that reads an `ExpressionDef.Constant` back from a model should expect the converted value: the `value()` of the
+first one is `97`, not the `Character` `'a'`. See api:sourcegen.model.ExpressionDef[].
+
+== Annotated array elements in Kotlin
+
+The Kotlin generator writes an array of a primitive as the Kotlin type for it: a `byte[]` is a `ByteArray`. Such a type has no
+element type an annotation could be written on, so the annotations of a primitive element are left out: an array of
+`@A byte` is a `ByteArray` without the `@A`. The elements of every other array keep their annotations: an array of
+`@A String` is an `Array<@A String>`.
+
 == JDK bytecode backend
 
 The `sourcegen-generator-bytecode-jdk` annotation-processor backend uses the JDK 25 toolchain and

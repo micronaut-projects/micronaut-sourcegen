@@ -17,8 +17,8 @@ package io.micronaut.sourcegen.bytecode.expression;
 
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
+import io.micronaut.sourcegen.bytecode.core.ConcatRecipe;
 import io.micronaut.sourcegen.model.ExpressionDef;
-import io.micronaut.sourcegen.model.ExpressionDef.Constant;
 import io.micronaut.sourcegen.model.ExpressionDef.StringConcatenation;
 import io.micronaut.sourcegen.model.TypeDef;
 import org.objectweb.asm.Handle;
@@ -37,35 +37,22 @@ final class StringConcatenationExpressionWriter extends AbstractStatementAwareEx
             "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;" +
             "Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)" +
             "Ljava/lang/invoke/CallSite;";
-    private static final char ARG_CODE = '\u0001';
-    private final List<ExpressionDef> concatParts;
+    private final ConcatRecipe recipe;
 
     public StringConcatenationExpressionWriter(StringConcatenation concat) {
-        List<ExpressionDef> concatStrings = new ArrayList<>();
-        flattenConcat(concat, concatStrings);
-        this.concatParts = concatStrings;
+        this.recipe = ConcatRecipe.of(concat);
     }
 
     @Override
     public void write(GeneratorAdapter generatorAdapter, MethodContext context) {
-        // Write the parameters
-        StringBuilder stringExpression = new StringBuilder();
-        int numDynamicParts = 0;
-        for (ExpressionDef value : concatParts) {
-            if (isCompileTimeConstant(value)) {
-                stringExpression.append(((Constant) value).value());
-            } else {
-                ++numDynamicParts;
-                stringExpression.append(ARG_CODE);
-                // Written as its own type: the descriptor below declares that type, and the concat factory
-                // accepts a primitive directly, which keeps it off the heap
-                ExpressionWriter.writeExpression(generatorAdapter, context, value);
-            }
-        }
-
-        if (numDynamicParts == 0) {
-            generatorAdapter.push(stringExpression.toString());
+        if (recipe.arguments().isEmpty()) {
+            generatorAdapter.push(recipe.recipe());
             return;
+        }
+        for (ExpressionDef argument : recipe.arguments()) {
+            // Written as its own type: the descriptor below declares that type, and the concat factory
+            // accepts a primitive directly, which keeps it off the heap
+            ExpressionWriter.writeExpression(generatorAdapter, context, argument);
         }
 
         // Call to StringConcatFactory.makeConcatWithConstants
@@ -76,44 +63,22 @@ final class StringConcatenationExpressionWriter extends AbstractStatementAwareEx
             MAKE_CONCAT_METHOD_DESCRIPTOR,
             false
         );
+        List<Object> bootstrapArguments = new ArrayList<>();
+        bootstrapArguments.add(recipe.recipe());
+        bootstrapArguments.addAll(recipe.constants());
         generatorAdapter.visitInvokeDynamicInsn(
             MAKE_CONCAT_DYNAMIC_METHOD,
-            createDynamicMethodDescriptor(concatParts, context),
+            createDynamicMethodDescriptor(recipe.arguments(), context),
             bootstrapMethodHandle,
-            stringExpression.toString()
+            bootstrapArguments.toArray()
         );
         popValueIfNeeded(generatorAdapter, TypeDef.STRING);
     }
 
-    private static boolean isCompileTimeConstant(ExpressionDef expression) {
-        return expression instanceof Constant
-                && (expression.type().isPrimitive() || expression.type().equals(TypeDef.STRING));
-    }
-
-    /**
-     * Flatten concat.
-     * @param concat The concat expression
-     * @param result The result to store flattened expressions to
-     */
-    private static void flattenConcat(StringConcatenation concat, List<ExpressionDef> result) {
-        if (concat.left() instanceof StringConcatenation left) {
-            flattenConcat(left, result);
-        } else {
-            result.add(concat.left());
-        }
-        if (concat.right() instanceof StringConcatenation right) {
-            flattenConcat(right, result);
-        } else {
-            result.add(concat.right());
-        }
-    }
-
-    String createDynamicMethodDescriptor(List<ExpressionDef> concatParts, MethodContext context) {
+    private static String createDynamicMethodDescriptor(List<ExpressionDef> arguments, MethodContext context) {
         StringBuilder dynamicDescriptor = new StringBuilder("(");
-        for (ExpressionDef part : concatParts) {
-            if (!isCompileTimeConstant(part)) {
-                dynamicDescriptor.append(TypeUtils.getScopedType(part.type(), context));
-            }
+        for (ExpressionDef argument : arguments) {
+            dynamicDescriptor.append(TypeUtils.getScopedType(argument.type(), context));
         }
         dynamicDescriptor.append(")");
         dynamicDescriptor.append(TypeUtils.getType(TypeDef.STRING).getDescriptor());

@@ -19,6 +19,7 @@ import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.TypeHierarchy;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.GeneratorAdapter;
 
@@ -34,7 +35,7 @@ final class ConstantExpressionWriter implements ExpressionWriter {
 
     @Override
     public void write(GeneratorAdapter generatorAdapter, MethodContext context) {
-        TypeDef type = constant.type();
+        TypeDef type = TypeHierarchy.unwrap(constant.type());
         Object value = constant.value();
         if (value == null) {
             generatorAdapter.push((String) null);

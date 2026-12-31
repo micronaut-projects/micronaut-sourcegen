@@ -55,5 +55,11 @@ dependencyResolutionManagement {
             url = uri(providers.gradleProperty("mavenCentralMirrorUrl").get())
         }
         mavenCentral()
+        maven {
+            url = uri("https://www.jetbrains.com/intellij-repository/releases/")
+            content {
+                includeGroup("com.jetbrains.intellij.java")
+            }
+        }
     }
 }

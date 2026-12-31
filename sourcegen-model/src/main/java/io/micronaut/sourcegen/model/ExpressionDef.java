@@ -1069,10 +1069,12 @@ public sealed interface ExpressionDef
     }
 
     /**
-     * The constant expression.
+     * The constant expression. The type wins over the class of the value: a number or a character of a numeric primitive,
+     * or of the box of one, is converted to it as the JVM converts it. The value of an {@code int} constant of {@code 'a'}
+     * is 97, that of a {@code byte} constant of 300 is 44.
      *
      * @param type  The type
-     * @param value The value
+     * @param value The value, converted to the type where both are numeric
      * @author Denis Stepanov
      * @since 1.0
      */
@@ -1083,6 +1085,7 @@ public sealed interface ExpressionDef
 
         public Constant {
             ModelChecks.requireConstant(type, value);
+            value = ConstantValues.convert(type, value);
         }
 
         @Override

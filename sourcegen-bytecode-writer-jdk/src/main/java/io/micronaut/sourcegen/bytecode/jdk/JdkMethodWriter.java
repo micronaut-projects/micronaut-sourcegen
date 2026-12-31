@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen.bytecode.jdk;
 
+import io.micronaut.sourcegen.bytecode.core.ConcatRecipe;
 import io.micronaut.sourcegen.bytecode.core.EnclosingScope;
 import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.bytecode.core.Conversions;
@@ -44,6 +45,7 @@ import java.lang.classfile.MethodBuilder;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.TypeKind;
 import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DynamicCallSiteDesc;
@@ -1472,23 +1474,15 @@ final class JdkMethodWriter {
     }
 
     private void writeConcat(ExpressionDef.StringConcatenation concat) {
-        List<ExpressionDef> parts = new ArrayList<>();
-        flattenConcat(concat, parts);
-        List<ExpressionDef> dynamic = parts.stream().filter(part -> !(part instanceof ExpressionDef.Constant constant
-            && (constant.type().isPrimitive() || constant.type().equals(TypeDef.STRING)))).toList();
-        StringBuilder template = new StringBuilder();
-        for (ExpressionDef part : parts) {
-            if (dynamic.contains(part)) {
-                template.append('\u0001');
-                writeExpression(part);
-            } else {
-                template.append(((ExpressionDef.Constant) part).value());
-            }
-        }
-        if (dynamic.isEmpty()) {
-            code.ldc(code.constantPool().stringEntry(template.toString()));
+        ConcatRecipe recipe = ConcatRecipe.of(concat);
+        if (recipe.arguments().isEmpty()) {
+            code.ldc(code.constantPool().stringEntry(recipe.recipe()));
             return;
         }
+        recipe.arguments().forEach(this::writeExpression);
+        List<ConstantDesc> bootstrapArguments = new ArrayList<>();
+        bootstrapArguments.add(recipe.recipe());
+        bootstrapArguments.addAll(recipe.constants());
         ClassDesc factory = ClassDesc.of("java.lang.invoke.StringConcatFactory");
         MethodTypeDesc bootstrapType = MethodTypeDesc.of(ConstantDescs.CD_CallSite,
             ConstantDescs.CD_MethodHandles_Lookup, ConstantDescs.CD_String, ConstantDescs.CD_MethodType,
@@ -1496,17 +1490,9 @@ final class JdkMethodWriter {
         DirectMethodHandleDesc bootstrap = MethodHandleDesc.ofMethod(DirectMethodHandleDesc.Kind.STATIC,
             factory, "makeConcatWithConstants", bootstrapType);
         DynamicCallSiteDesc callSite = DynamicCallSiteDesc.of(bootstrap, "makeConcatWithConstants",
-            MethodTypeDesc.of(ConstantDescs.CD_String, dynamic.stream().map(part -> classDesc(part.type())).toList()), template.toString());
+            MethodTypeDesc.of(ConstantDescs.CD_String, recipe.arguments().stream().map(argument -> classDesc(argument.type())).toList()),
+            bootstrapArguments.toArray(ConstantDesc[]::new));
         code.invokedynamic(callSite);
-    }
-
-    private static void flattenConcat(ExpressionDef expression, List<ExpressionDef> parts) {
-        if (expression instanceof ExpressionDef.StringConcatenation concat) {
-            flattenConcat(concat.left(), parts);
-            flattenConcat(concat.right(), parts);
-        } else {
-            parts.add(expression);
-        }
     }
 
     // The model permits a Super variable only in the static helper context; the non-static branch
