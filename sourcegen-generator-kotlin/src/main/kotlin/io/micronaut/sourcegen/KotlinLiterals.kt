@@ -170,8 +170,7 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
     }
     // The class of an Int is the one of the primitive, unless asked for the one of the box
     return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
-        if (literalType is ClassTypeDef && literalType !is ClassTypeDef.Parameterized && TypeHierarchy.enclosingOf(literalType) == null) asClassName(literalType)
-        else asType(literal, null))
+        if (literalType is ClassTypeDef) asClassName(literalType) else asType(literal, null))
 }
 
 /**
