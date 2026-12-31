@@ -1,0 +1,355 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.sourcegen.javapoet.write;
+
+import io.micronaut.sourcegen.model.ClassDef;
+import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.ExpressionDef;
+import io.micronaut.sourcegen.model.ExpressionDef.ComparisonOperation.OpType;
+import io.micronaut.sourcegen.model.MethodDef;
+import io.micronaut.sourcegen.model.StatementDef;
+import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import javax.lang.model.element.Modifier;
+import java.io.IOException;
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Stream;
+
+import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.assertCompiles;
+import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.assertSource;
+import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.run;
+import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.single;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+
+/**
+ * Constants the model types as a supertype of their value: the bytecode has a reference of that type, where the
+ * literal {@code 5} of the source is an {@code int}. Each program is compiled and run.
+ */
+public class SupertypeConstantWriteTest {
+
+    private static final ClassTypeDef OVERLOADS = ClassTypeDef.of(Overloads.class);
+
+    static Stream<Arguments> overloads() {
+        return Stream.of(
+            arguments(Object.class, 5, "Object"), arguments(Object.class, -5, "Object"), arguments(Object.class, 6L, "Object"),
+            arguments(Object.class, 2.5, "Object"), arguments(Object.class, 'c', "Object"), arguments(Object.class, true, "Object"),
+            arguments(Object.class, (byte) 3, "Object"), arguments(Object.class, 1.5F, "Object"),
+            arguments(Object.class, "abc", "Object"), arguments(Object.class, "a\nb", "Object"),
+            arguments(Object.class, String.class, "Object"), arguments(Object.class, new String[] {"a"}, "Object"),
+            arguments(Object.class, Thread.State.NEW, "Object"),
+            arguments(Number.class, 5, "Number"), arguments(Number.class, -0.0, "Number"), arguments(Number.class, 6L, "Number"),
+            arguments(Integer.class, 5, "Integer"), arguments(int.class, 5, "int"), arguments(String.class, "abc", "String"),
+            arguments(CharSequence.class, "abc", "CharSequence")
+        );
+    }
+
+    @ParameterizedTest(name = "a {0} constant of {1} selects the overload that takes a {2}")
+    @MethodSource("overloads")
+    void constantSelectsTheOverloadOfItsType(Class<?> type, Object value, String selected) throws Exception {
+        var constant = new ExpressionDef.Constant(TypeDef.of(type), value);
+        var pick = MethodDef.of(Overloads.class.getMethod("pick", type));
+        assertEquals(selected, run(single("ConstantOverload", String.class, List.of(),
+            (self, p) -> OVERLOADS.invokeStatic(pick, constant).returning())));
+        assertEquals(selected, run(single("ConditionalOverload", String.class, List.of(TypeDef.Primitive.BOOLEAN),
+            (self, p) -> OVERLOADS.invokeStatic(pick, p.getFirst().ifTrue(constant, constant)).returning()), true));
+    }
+
+    private static final Map<String, Object> RESULTS = results();
+
+    private static Map<String, Object> results() {
+        var results = new LinkedHashMap<String, Object>();
+        for (Object value : new Object[] {5, 6L, 2.5, 'c', (byte) 3, true, "abc"}) {
+            results.put(value.getClass().getSimpleName(), value);
+        }
+        return results;
+    }
+
+    static Stream<Arguments> conditionals() {
+        List<Arguments> arguments = new ArrayList<>();
+        for (Class<?> type : List.of(Object.class, Comparable.class, Serializable.class)) {
+            for (Object left : RESULTS.values()) {
+                for (Object right : RESULTS.values()) {
+                    arguments.add(arguments(type, left, right));
+                }
+            }
+        }
+        return arguments.stream();
+    }
+
+    @ParameterizedTest(name = "a conditional or a switch of a {0} between {1} and {2}")
+    @MethodSource("conditionals")
+    void resultsAreNotPromoted(Class<?> type, Object left, Object right) throws Exception {
+        var a = new ExpressionDef.Constant(TypeDef.of(type), left);
+        var b = new ExpressionDef.Constant(TypeDef.of(type), right);
+        var def = ClassDef.builder("test.Results").addModifiers(Modifier.PUBLIC);
+        def.addMethod(call(p -> new ExpressionDef.IfElse(p.isTrue(), a, b, TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN));
+        def.addMethod(call(p -> p.asExpressionSwitch(TypeDef.OBJECT, Map.of(ExpressionDef.constant(1), a), b), TypeDef.Primitive.INT));
+        def.addMethod(call(p -> p.asExpressionSwitch(TypeDef.OBJECT, Map.of(ExpressionDef.constant("a"),
+            new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, a.returning())), b), TypeDef.STRING));
+        var results = def.build();
+        try (var loader = JavaCompileAssertions.compile(results)) {
+            var cls = loader.loadClass(results.getName());
+            var instance = cls.getConstructor().newInstance();
+            for (var input : List.of(new Object[] {boolean.class, true, false}, new Object[] {int.class, 1, 2},
+                new Object[] {String.class, "a", "b"})) {
+                var call = cls.getMethod("call", (Class<?>) input[0]);
+                assertEquals(left, call.invoke(instance, input[1]));
+                assertEquals(right, call.invoke(instance, input[2]));
+            }
+        }
+    }
+
+    private static MethodDef call(Function<VariableDef, ExpressionDef> value, TypeDef parameter) {
+        return MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(Object.class).addParameter("p", parameter)
+            .build((self, p) -> value.apply(p.getFirst()).returning());
+    }
+
+    static Stream<Arguments> castResults() {
+        ExpressionDef five = new ExpressionDef.Constant(TypeDef.OBJECT, 5);
+        Function<VariableDef, ExpressionDef> constant = p -> five;
+        Function<VariableDef, ExpressionDef> parameter = p -> p;
+        return Stream.of(
+            arguments("constant cast to long", constant, List.of(TypeDef.Primitive.LONG), 5L),
+            arguments("constant cast to Integer", constant, List.of(TypeDef.of(Integer.class)), 5),
+            arguments("constant cast to long and to Object", constant, List.of(TypeDef.Primitive.LONG, TypeDef.OBJECT), 5),
+            arguments("parameter cast to long", parameter, List.of(TypeDef.Primitive.LONG), 5L),
+            arguments("parameter cast to double", parameter, List.of(TypeDef.Primitive.DOUBLE), 5.0),
+            arguments("parameter cast to long and to Object", parameter, List.of(TypeDef.Primitive.LONG, TypeDef.OBJECT), 5)
+        );
+    }
+
+    @ParameterizedTest(name = "a {0} beside another number")
+    @MethodSource("castResults")
+    void castResultIsNotPromoted(String name, Function<VariableDef, ExpressionDef> value, List<TypeDef> casts, Object expected) throws Exception {
+        // `flag ? (Object) ((Number) value).longValue() : (Object) 9`
+        var def = single("CastResult", Object.class, List.of(TypeDef.Primitive.BOOLEAN, TypeDef.OBJECT), (self, p) -> {
+            ExpressionDef cast = value.apply(p.get(1));
+            for (TypeDef type : casts) {
+                cast = cast.cast(type);
+            }
+            return new ExpressionDef.IfElse(p.getFirst().isTrue(), cast, new ExpressionDef.Constant(TypeDef.OBJECT, 9), TypeDef.OBJECT).returning();
+        });
+        assertEquals(expected, run(def, true, 5));
+        assertEquals(9, run(def, false, 5));
+    }
+
+    @ParameterizedTest(name = "a {0} conditional of boxes keeps a null")
+    @ValueSource(classes = {Object.class, Integer.class})
+    void nullBoxIsNotUnboxed(Class<?> type) throws Exception {
+        // Java types a conditional of an `Integer` and an `int` as an `int`
+        var def = single("NullBox", Object.class, List.of(TypeDef.Primitive.BOOLEAN, TypeDef.of(Integer.class)),
+            (self, p) -> new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1),
+                new ExpressionDef.Constant(TypeDef.of(type), 5), TypeDef.of(type)).returning());
+        assertNull(run(def, true, null));
+        assertEquals(5, run(def, false, null));
+    }
+
+    @ParameterizedTest(name = "members of a conditional between {1} and {2} of a {0}")
+    @MethodSource("conditionals")
+    void conditionalHasMembers(Class<?> type, Object left, Object right) throws Exception {
+        ClassTypeDef model = ClassTypeDef.of(type);
+        Function<VariableDef, ExpressionDef> value = flag -> flag.ifTrue(new ExpressionDef.Constant(model, left),
+            new ExpressionDef.Constant(model, right));
+        var def = ClassDef.builder("test.Members").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(String.class).addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .build((self, p) -> value.apply(p.getFirst()).invokeGetClass().invoke("getSimpleName", TypeDef.STRING)
+                    .stringConcat(value.apply(p.getFirst()).invoke("toString", TypeDef.STRING))
+                    .stringConcat(value.apply(p.getFirst()).isNull()).returning()))
+            .addMethod(MethodDef.builder("hash").addModifiers(Modifier.PUBLIC).returns(int.class).addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .build((self, p) -> value.apply(p.getFirst()).invokeHashCode().returning())).build();
+        try (var loader = JavaCompileAssertions.compile(def)) {
+            var cls = loader.loadClass(def.getName());
+            var instance = cls.getConstructor().newInstance();
+            for (boolean flag : new boolean[] {true, false}) {
+                Object expected = flag ? left : right;
+                assertEquals(expected.getClass().getSimpleName() + expected + false, cls.getMethod("call", boolean.class).invoke(instance, flag));
+                assertEquals(expected.hashCode(), cls.getMethod("hash", boolean.class).invoke(instance, flag));
+            }
+        }
+    }
+
+    static Stream<Arguments> comparisons() {
+        return conditionals().filter(arguments -> arguments.get()[0] == Object.class);
+    }
+
+    @ParameterizedTest(name = "{1} compared with {2}")
+    @MethodSource("comparisons")
+    void constantsAreComparedAsReferences(Class<?> type, Object left, Object right) throws Exception {
+        var a = new ExpressionDef.Constant(TypeDef.of(type), left);
+        var b = new ExpressionDef.Constant(TypeDef.of(type), right);
+        boolean cached = left.equals(right) && !(left instanceof Double);
+        assertEquals(cached, run(single("Compared", boolean.class, List.of(),
+            (self, p) -> a.compare(OpType.EQUAL_TO, b).returning())));
+        assertEquals(cached, run(single("ComparedConditional", boolean.class, List.of(TypeDef.Primitive.BOOLEAN),
+            (self, p) -> p.getFirst().ifTrue(a, a).compare(OpType.EQUAL_TO, p.getFirst().ifTrue(b, b)).returning()), true));
+        assertEquals(left instanceof Integer, run(single("InstanceOf", boolean.class, List.of(),
+            (self, p) -> a.instanceOf(ClassTypeDef.of(Integer.class)).returning())));
+    }
+
+    static Stream<Arguments> conversions() {
+        return Stream.of(
+            // An Object that holds another box is no box of the type, and no String a Number
+            arguments(Object.class, 6L, Integer.class, ClassCastException.class),
+            arguments(Object.class, 'c', Number.class, ClassCastException.class),
+            arguments(Object.class, "abc", Number.class, ClassCastException.class),
+            arguments(Object.class, "abc", int.class, ClassCastException.class),
+            arguments(Object.class, 'c', long.class, ClassCastException.class),
+            arguments(Object.class, true, long.class, ClassCastException.class),
+            // A number is converted as the box would be
+            arguments(Object.class, 5, Integer.class, 5), arguments(Object.class, 5, long.class, 5L),
+            arguments(Object.class, 2.5, int.class, 2), arguments(Number.class, -6L, int.class, -6),
+            arguments(Integer.class, 5, Long.class, 5L), arguments(Character.class, 'c', int.class, 99),
+            arguments(Object.class, 5, Comparable.class, 5)
+        );
+    }
+
+    @ParameterizedTest(name = "a {0} constant of {1} cast to {2}")
+    @MethodSource("conversions")
+    void constantIsCastAsItsType(Class<?> type, Object value, Class<?> target, Object expected) throws Exception {
+        var constant = new ExpressionDef.Constant(TypeDef.of(type), value);
+        var definitions = List.of(
+            single("Cast", target, List.of(), (self, p) -> constant.cast(TypeDef.of(target)).returning()),
+            single("Returned", target, List.of(), (self, p) -> constant.returning()),
+            single("Conditional", target, List.of(),
+                (self, p) -> ExpressionDef.constant(1).compare(OpType.EQUAL_TO, ExpressionDef.constant(1)).ifTrue(constant, constant).returning()));
+        for (var definition : definitions) {
+            if (expected instanceof Class<?> error) {
+                assertThrows(error.asSubclass(Throwable.class), () -> run(definition), definition.getName());
+            } else {
+                assertEquals(expected, run(definition), definition.getName());
+            }
+        }
+    }
+
+    @Test
+    void constantIsBoxedBeforeItIsCastToAVariable() throws Exception {
+        var t = TypeDef.variable("T");
+        for (Object value : new Object[] {5, "abc"}) {
+            for (TypeDef type : List.of(TypeDef.OBJECT, t)) {
+                var constant = new ExpressionDef.Constant(type, value);
+                var get = MethodDef.builder("get").addModifiers(Modifier.PUBLIC).returns(t).build((self, p) -> constant.returning());
+                var call = MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(Object.class).addParameter("p0", TypeDef.Primitive.BOOLEAN)
+                    .build((self, p) -> p.getFirst().ifTrue(constant, constant).cast(t).returning());
+                assertEquals(value, run(ClassDef.builder("test.VariableConstant").addModifiers(Modifier.PUBLIC).addTypeVariable(t)
+                    .addMethod(get).addMethod(call).build(), true));
+            }
+        }
+    }
+
+    @Test
+    void constantIsWrittenAsItIsWhereNoCastIsNeeded() throws IOException {
+        var def = ClassDef.builder("test.Plain")
+            .addMethod(MethodDef.builder("call").returns(Object.class).addParameter("flag", TypeDef.Primitive.BOOLEAN).build((self, p) ->
+                StatementDef.multi(
+                    self.invoke("take", TypeDef.VOID, new ExpressionDef.Constant(TypeDef.OBJECT, 5)),
+                    new ExpressionDef.Constant(TypeDef.of(Number.class), 5).newLocal("number"),
+                    p.getFirst().ifTrue(new ExpressionDef.Constant(TypeDef.OBJECT, 5), new ExpressionDef.Constant(TypeDef.OBJECT, 7)).returning())))
+            .addMethod(MethodDef.builder("take").addParameter("value", Object.class).returns(TypeDef.VOID)
+                .build((self, p) -> StatementDef.multi()))
+            .build();
+        assertCompiles(assertSource(def, """
+            package test;
+
+            import java.lang.Number;
+            import java.lang.Object;
+
+            class Plain {
+              Object call(boolean flag) {
+                this.take(5);
+                Number number = 5;
+                return flag ? 5 : 7;
+              }
+
+              void take(Object value) {
+              }
+            }
+            """));
+    }
+
+    /** Overloads that tell which one a call selects. */
+    public static final class Overloads {
+
+        private Overloads() {
+        }
+
+        public static String pick(int value) {
+            return "int";
+        }
+
+        public static String pick(long value) {
+            return "long";
+        }
+
+        public static String pick(double value) {
+            return "double";
+        }
+
+        public static String pick(char value) {
+            return "char";
+        }
+
+        public static String pick(boolean value) {
+            return "boolean";
+        }
+
+        public static String pick(Integer value) {
+            return "Integer";
+        }
+
+        public static String pick(Number value) {
+            return "Number";
+        }
+
+        public static String pick(String value) {
+            return "String";
+        }
+
+        public static String pick(CharSequence value) {
+            return "CharSequence";
+        }
+
+        public static String pick(Class<?> value) {
+            return "Class";
+        }
+
+        public static String pick(Enum<?> value) {
+            return "Enum";
+        }
+
+        public static String pick(String[] value) {
+            return "String[]" + Arrays.toString(value);
+        }
+
+        public static String pick(Object value) {
+            return "Object";
+        }
+    }
+}

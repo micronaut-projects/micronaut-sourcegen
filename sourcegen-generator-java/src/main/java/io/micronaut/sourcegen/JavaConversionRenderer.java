@@ -384,7 +384,7 @@ final class JavaConversionRenderer {
         List<ExpressionDef> returned = new ArrayList<>();
         implementation.getStatements().forEach(statement -> returnedValues(statement, returned));
         return returned.stream().anyMatch(expression -> !JavaCasts.isNullLiteral(expression)
-            && conversionRules.requiresImplicitInvocationCast(result, conversionRules.sourceTypeOf(expression, implementation, objectDef)));
+            && conversionRules.requiresImplicitInvocationCast(result, conversionRules.convertedTypeOf(expression, implementation, objectDef)));
     }
 
     private static Map<String, TypeDef> retypedParameters(java.lang.reflect.Method method, Map<String, TypeDef> arguments,
@@ -555,7 +555,7 @@ final class JavaConversionRenderer {
         for (int i = 0; i < values.size(); i++) {
             if (i != index && TypeHierarchy.unwrap(parameterTypes.get(i)) instanceof TypeDef.TypeVariable other
                 && other.name().equals(variable.name())) {
-                TypeDef type = conversionRules.sourceTypeOf(values.get(i), enclosingMethod, objectDef);
+                TypeDef type = conversionRules.convertedTypeOf(values.get(i), enclosingMethod, objectDef);
                 if (type instanceof ClassTypeDef && !TypeDef.OBJECT.equals(type)) {
                     return type;
                 }
@@ -581,7 +581,7 @@ final class JavaConversionRenderer {
         if (isNullLiteral(value)) {
             return null;
         }
-        TypeDef source = TypeHierarchy.unwrap(conversionRules.sourceTypeOf(value, methodDef, objectDef));
+        TypeDef source = TypeHierarchy.unwrap(numberTypeOf(value, methodDef, objectDef));
         TypeDef to = TypeHierarchy.unwrap(target);
         TypeDef.Primitive sourcePrimitive = source instanceof TypeDef.Primitive p ? p : JavaTypes.unboxedOf(source);
         TypeDef.Primitive targetPrimitive = to instanceof TypeDef.Primitive p ? p : JavaTypes.unboxedOf(to);
@@ -618,6 +618,15 @@ final class JavaConversionRenderer {
     }
 
     /**
+     * The type a value is converted to a number from: that of the model for a conditional, which Java types by its
+     * results - the bytecode converts an {@code Object} that holds a {@code Character} as no number.
+     */
+    private TypeDef numberTypeOf(ExpressionDef value, @Nullable MethodDef methodDef, @Nullable ObjectDef objectDef) {
+        return value instanceof ExpressionDef.IfElse || value instanceof ExpressionDef.Switch
+            ? value.type() : conversionRules.convertedTypeOf(value, methodDef, objectDef);
+    }
+
+    /**
      * Whether a primitive is a number or a char.
      */
     private static boolean isNumeric(TypeDef.Primitive primitive) {
@@ -634,17 +643,19 @@ final class JavaConversionRenderer {
                                     RenderScope scope,
                                     TypeDef target,
                                     ExpressionDef value) {
-        TypeDef type = TypeHierarchy.unwrap(conversionRules.sourceTypeOf(value, methodDef, objectDef));
+        TypeDef type = TypeHierarchy.unwrap(numberTypeOf(value, methodDef, objectDef));
         if (!(TypeHierarchy.unwrap(target) instanceof TypeDef.Primitive primitive) || type instanceof TypeDef.Primitive
             || isNullLiteral(value) || primitive.equals(TypeDef.Primitive.BOOLEAN) || primitive.equals(TypeDef.Primitive.CHAR)
             || primitive.equals(JavaTypes.unboxedOf(type))) {
             return null;
         }
-        if (JavaLiterals.isBoxedValue(value)) {
-            // A boxed constant is written as its literal, which is converted as the box would be: `(long) 5`
-            CodeBlock literal = expressions.renderExpression(objectDef, methodDef, scope, value);
+        if (conversionRules.sourceTypeOf(value, methodDef, objectDef) instanceof TypeDef.Primitive held && isNumeric(held)
+            && (!held.equals(TypeDef.Primitive.CHAR) || held.equals(JavaTypes.unboxedOf(type)))) {
+            // A boxed constant is written as its literal, and a conditional of two is a primitive as well, which is
+            // converted as the box would be: `(long) 5`
+            CodeBlock unboxed = expressions.renderExpression(objectDef, methodDef, scope, value);
             return CodeBlock.of(CAST, types.asType(primitive, objectDef, methodDef),
-                JavaPrecedence.of(value) < JavaPrecedence.POSTFIX ? expressions.addParentheses(literal) : literal);
+                JavaPrecedence.of(value) < JavaPrecedence.POSTFIX ? expressions.addParentheses(unboxed) : unboxed);
         }
         CodeBlock operand = expressions.renderCastOperand(objectDef, methodDef, scope, value);
         if (TypeDef.Primitive.CHAR.equals(JavaTypes.unboxedOf(type))) {

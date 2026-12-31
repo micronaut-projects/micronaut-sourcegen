@@ -21,12 +21,14 @@ import io.micronaut.sourcegen.model.ExpressionDef.ComparisonOperation.OpType;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 
 import java.lang.reflect.Method;
 import java.net.URLDecoder;
 import java.util.List;
-import java.util.function.BooleanSupplier;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 import static io.micronaut.sourcegen.bytecode.jdk.DiffModels.*;
 import static io.micronaut.sourcegen.model.ExpressionDef.constant;
@@ -34,7 +36,8 @@ import static io.micronaut.sourcegen.model.ExpressionDef.constant;
 /**
  * Models of the shapes the Java source generator wrote differently from the other backends: a conditional folded
  * before its conversion, a lambda of a loop condition capturing a local the loop assigns, a reference to a method
- * throwing a checked exception, and a float constant beyond the float range.
+ * throwing a checked exception, a float constant beyond the float range, and a constant typed as a supertype of its
+ * value, whose literal has the type of the value.
  */
 final class DiffJavaReview {
 
@@ -46,6 +49,7 @@ final class DiffJavaReview {
         loopConditionCapture(m);
         throwingReference(m);
         floatOverflow(m);
+        supertypeConstants(m);
     }
 
     private static void conditionals(DiffModels m) {
@@ -82,5 +86,26 @@ final class DiffJavaReview {
     private static void floatOverflow(DiffModels m) {
         m.add("java review float constant beyond the float range", FLOAT, List.of(), (self, p) ->
             new ExpressionDef.Constant(TypeDef.Primitive.FLOAT, -1e300).returning());
+    }
+
+    /**
+     * Constants typed as an {@code Object} or a {@code Number}, which Java promotes with the other result of a
+     * conditional, and whose literals have no members.
+     */
+    private static void supertypeConstants(DiffModels m) {
+        for (Ty type : List.of(OBJECT, NUMBER)) {
+            ExpressionDef five = new ExpressionDef.Constant(type.def(), 5);
+            for (Object other : List.of(7, 2.5)) {
+                String id = "java review " + type + " constants 5 and " + other;
+                Function<VariableDef, ExpressionDef> value = flag -> flag.ifTrue(five, new ExpressionDef.Constant(type.def(), other));
+                m.add(id + " returned", OBJECT, List.of(BOOLEAN), (self, p) -> value.apply(p.get(0)).returning());
+                m.add(id + " hashCode", INT, List.of(BOOLEAN), (self, p) -> value.apply(p.get(0)).invokeHashCode().returning());
+                m.add(id + " instanceof", BOOLEAN, List.of(BOOLEAN), (self, p) ->
+                    value.apply(p.get(0)).instanceOf(ClassTypeDef.of(Integer.class)).returning());
+                m.add(id + " compared", BOOLEAN, List.of(BOOLEAN), (self, p) ->
+                    value.apply(p.get(0)).compare(OpType.EQUAL_TO, five).returning());
+                m.add(id + " as long", LONG, List.of(BOOLEAN), (self, p) -> value.apply(p.get(0)).cast(TypeDef.Primitive.LONG).returning());
+            }
+        }
     }
 }

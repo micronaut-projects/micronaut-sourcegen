@@ -557,11 +557,7 @@ final class JavaStatementRenderer {
         }
         TypeDef yieldType = scope.yieldType();
         if (yieldType != null) {
-            // A return nested in a block of a switch expression - in a try, a loop - yields its result, converted to
-            // the type of the switch where Java would promote the results as numbers
-            return CodeBlock.concat(CodeBlock.of("yield "), scope.yieldsConverted()
-                ? expressions.renderExpression(objectDef, methodDef, scope, returned.cast(yieldType))
-                : expressions.renderStored(objectDef, methodDef, scope, yieldType, returned));
+            return CodeBlock.concat(CodeBlock.of("yield "), renderYielded(objectDef, methodDef, scope, yieldType, returned));
         }
         if (returned.type().equals(TypeDef.VOID)) {
             // Returning a void invocation is a plain call in source
@@ -570,6 +566,21 @@ final class JavaStatementRenderer {
         return CodeBlock.concat(CodeBlock.of("return "), methodDef == null
             ? expressions.renderExpression(objectDef, null, scope, returned)
             : expressions.renderToTarget(objectDef, methodDef, scope, methodDef.getReturnType(), returned, JavaExpressionRenderer.Target.RETURNED));
+    }
+
+    /**
+     * A return nested in a block of a switch expression - in a try, a loop - yields its result, converted to the type
+     * of the switch where Java would promote the results as numbers. A literal is left as it is where it is of the type.
+     */
+    private CodeBlock renderYielded(@Nullable ObjectDef objectDef, @Nullable MethodDef methodDef, RenderScope scope,
+                                    TypeDef yieldType, ExpressionDef returned) {
+        if (scope.yieldsConverted()) {
+            return expressions.renderAsReference(objectDef, methodDef, scope, yieldType, returned);
+        }
+        if (conversionRules.isUnboxedInSource(returned, methodDef, objectDef)) {
+            return expressions.renderConvertedBranch(objectDef, methodDef, scope, yieldType, returned);
+        }
+        return expressions.renderStored(objectDef, methodDef, scope, yieldType, returned);
     }
 
     /**

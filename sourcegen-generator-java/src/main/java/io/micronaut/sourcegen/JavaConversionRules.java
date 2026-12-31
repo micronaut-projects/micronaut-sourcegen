@@ -38,6 +38,7 @@ import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -79,7 +80,7 @@ final class JavaConversionRules {
      * also where an override narrowed the `Object value` of the model to a `String value`.
      */
     boolean widensFirst(ExpressionDef value, TypeDef other, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
-        TypeDef sourceType = sourceTypeOf(value, enclosingMethod, objectDef);
+        TypeDef sourceType = referenceTypeOf(value, enclosingMethod, objectDef);
         if (isNullLiteral(value) || isPlaceholder(sourceType) || isPlaceholder(other)) {
             // `this` and `super` are of the definition being written, which no class loader has
             return false;
@@ -109,7 +110,7 @@ final class JavaConversionRules {
         if (widensFirst(value, target, enclosingMethod, objectDef)) {
             return true;
         }
-        TypeDef sourceType = sourceTypeOf(value, enclosingMethod, objectDef);
+        TypeDef sourceType = referenceTypeOf(value, enclosingMethod, objectDef);
         if (isNullLiteral(value) || isPlaceholder(sourceType) || isPlaceholder(target)) {
             return false;
         }
@@ -143,11 +144,11 @@ final class JavaConversionRules {
      * @return true if the value is written as an Object
      */
     boolean comparesThroughObject(ExpressionDef value, ExpressionDef other, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
-        TypeDef otherType = sourceTypeOf(other, enclosingMethod, objectDef);
+        TypeDef otherType = referenceTypeOf(other, enclosingMethod, objectDef);
         if (widensFirst(value, otherType, enclosingMethod, objectDef)) {
             return true;
         }
-        TypeDef valueType = sourceTypeOf(value, enclosingMethod, objectDef);
+        TypeDef valueType = referenceTypeOf(value, enclosingMethod, objectDef);
         return !valueType.isPrimitive() && !otherType.isPrimitive() && (valueType.isArray() || otherType.isArray())
             && castsThroughObject(value, otherType, enclosingMethod, objectDef);
     }
@@ -202,19 +203,22 @@ final class JavaConversionRules {
                                         @Nullable ObjectDef objectDef) {
         if (value instanceof ExpressionDef.Cast cast) {
             // A cast to the type the value already has in the model is not written, and leaves the value its type
-            return cast.type().equals(cast.expressionDef().type()) && !writesCastToOwnType(cast, collapseNestedCasts(cast.expressionDef()))
-                ? sourceTypeOf(cast.expressionDef(), enclosingMethod, objectDef) : cast.type();
+            ExpressionDef operand = collapseNestedCasts(cast.expressionDef());
+            return cast.type().equals(operand.type()) && !writesCastToOwnType(cast, operand)
+                ? sourceTypeOf(operand, enclosingMethod, objectDef) : cast.type();
+        }
+        if (value instanceof ExpressionDef.Constant constant) {
+            return JavaLiterals.sourceType(constant);
         }
         TypeDef narrowed = narrowedType(value, enclosingMethod, objectDef);
         if (narrowed != null) {
             return narrowed;
         }
         if (value instanceof ExpressionDef.IfElse conditional) {
-            return branchesType(List.of(conditional.ifExpression(), conditional.elseExpression()), value,
-                enclosingMethod, objectDef);
+            return branchesType(conditional, enclosingMethod, objectDef);
         }
         if (value instanceof ExpressionDef.Switch switchExpression) {
-            return switchType(switchExpression, enclosingMethod, objectDef);
+            return branchesType(switchExpression, enclosingMethod, objectDef);
         }
         if ((value instanceof ExpressionDef.NewArrayOfSize || value instanceof ExpressionDef.NewArrayInitialized)
             && value.type() instanceof TypeDef.Array array && TypeHierarchy.unwrap(array.componentType()) instanceof TypeDef.TypeVariable) {
@@ -223,6 +227,47 @@ final class JavaConversionRules {
             return TypeDef.array(creationComponent(array, objectDef, enclosingMethod), array.dimensions());
         }
         return value.type();
+    }
+
+    /**
+     * Whether Java types a value as a primitive that the model has as a reference: the literal of a boxed constant,
+     * and a conditional of two. It is boxed where the source needs the reference: {@code ((Object) (flag ? 5 :
+     * 7)).getClass()}.
+     */
+    boolean isUnboxedInSource(ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        return !value.type().isPrimitive() && sourceTypeOf(value, enclosingMethod, objectDef) instanceof TypeDef.Primitive;
+    }
+
+    /**
+     * The type a value has in the source as a reference: the box of a primitive the model has as one, see
+     * {@link #isUnboxedInSource}.
+     */
+    private TypeDef referenceTypeOf(ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        TypeDef sourceType = sourceTypeOf(value, enclosingMethod, objectDef);
+        return !value.type().isPrimitive() && sourceType instanceof TypeDef.Primitive primitive ? primitive.wrapperType() : sourceType;
+    }
+
+    /**
+     * The type a value is converted from: the one it has in the source, but the one of the model for a literal, which
+     * the bytecode converts as what the constant is typed as - an {@code Object} that holds a {@code 5} is no
+     * {@code Long}, where an {@code Integer} is converted to one - and for a conditional whose results have no type
+     * in common.
+     */
+    TypeDef convertedTypeOf(ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        if (value instanceof ExpressionDef.Constant || resultTypes(resultsOf(value), enclosingMethod, objectDef).stream().distinct().count() > 1) {
+            return value.type();
+        }
+        TypeDef sourceType = sourceTypeOf(value, enclosingMethod, objectDef);
+        return sourceType instanceof TypeDef.Primitive && !value.type().isPrimitive() ? value.type() : sourceType;
+    }
+
+    /**
+     * The casts a value is written with as a reference of a type, the outer first, where Java types it otherwise: a
+     * primitive is boxed before it is cast to a variable.
+     */
+    List<List<TypeDef>> referenceCasts(TypeDef type, TypeDef sourceType, @Nullable ObjectDef objectDef, @Nullable MethodDef methodDef) {
+        List<List<TypeDef>> casts = returnCasts(type, sourceType, sourceType, objectDef, methodDef);
+        return casts.isEmpty() ? List.of(List.of(type)) : casts;
     }
 
     /**
@@ -247,16 +292,6 @@ final class JavaConversionRules {
             return declaredParameterType(parameter, enclosingMethod);
         }
         return null;
-    }
-
-    private TypeDef switchType(ExpressionDef.Switch switchExpression,
-                               @Nullable MethodDef enclosingMethod,
-                               @Nullable ObjectDef objectDef) {
-        List<ExpressionDef> results = new ArrayList<>(switchExpression.cases().values());
-        if (switchExpression.defaultCase() != null) {
-            results.add(switchExpression.defaultCase());
-        }
-        return branchesType(results, switchExpression, enclosingMethod, objectDef);
     }
 
     /**
@@ -306,24 +341,33 @@ final class JavaConversionRules {
      * agree. Where they do not, Java types the expression by what they have in common, which need not be the type
      * of the model; one that differs from it is returned, which says that the source type differs.
      */
-    private TypeDef branchesType(List<ExpressionDef> results,
-                                        ExpressionDef expression,
-                                        @Nullable MethodDef enclosingMethod,
-                                        @Nullable ObjectDef objectDef) {
+    private TypeDef branchesType(ExpressionDef expression,
+                                 @Nullable MethodDef enclosingMethod,
+                                 @Nullable ObjectDef objectDef) {
         TypeDef modelType = expression.type();
-        if (promotesResults(expression, enclosingMethod, objectDef)) {
+        List<ExpressionDef> results = resultsOf(expression);
+        List<TypeDef> types = resultTypes(results, enclosingMethod, objectDef);
+        // Beside a `null`, or a result of another type, a primitive is boxed
+        boolean boxed = types.size() < results.size();
+        if (!modelType.isPrimitive() && !boxed && promotes(types)) {
             // Each result is converted to the type of the model
             return modelType;
         }
-        List<TypeDef> types = results.stream()
+        List<TypeDef> distinct = types.stream().distinct().toList();
+        TypeDef type = distinct.size() == 1 ? distinct.get(0)
+            : distinct.stream().filter(result -> !result.equals(modelType)).findFirst().orElse(modelType);
+        boxed |= distinct.size() > 1;
+        return boxed && type instanceof TypeDef.Primitive primitive && !modelType.isPrimitive() ? primitive.wrapperType() : type;
+    }
+
+    /**
+     * The type each result of a conditional or a switch expression has in the source, without those that are `null`.
+     */
+    private List<TypeDef> resultTypes(List<ExpressionDef> results, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        return results.stream()
             .filter(result -> !isNullLiteral(result))
             .map(result -> sourceTypeOf(result, enclosingMethod, objectDef))
-            .distinct()
             .toList();
-        if (types.size() == 1) {
-            return types.get(0);
-        }
-        return types.stream().filter(type -> !type.equals(modelType)).findFirst().orElse(modelType);
     }
 
     /**
@@ -343,15 +387,20 @@ final class JavaConversionRules {
             return false;
         }
         List<ExpressionDef> results = resultsOf(expression);
+        List<TypeDef> types = resultTypes(results, enclosingMethod, objectDef);
+        return types.size() == results.size() && promotes(types);
+    }
+
+    /**
+     * Whether Java promotes results of these types, see {@link #promotesResults}.
+     */
+    private static boolean promotes(List<TypeDef> types) {
         boolean numeric = true;
         boolean bool = true;
         boolean boxed = false;
-        java.util.Set<TypeDef> primitives = new java.util.HashSet<>();
-        for (ExpressionDef result : results) {
-            if (isNullLiteral(result)) {
-                return false;
-            }
-            TypeDef source = TypeHierarchy.unwrap(sourceTypeOf(result, enclosingMethod, objectDef));
+        Set<TypeDef> primitives = new HashSet<>();
+        for (TypeDef type : types) {
+            TypeDef source = TypeHierarchy.unwrap(type);
             TypeDef.Primitive primitive = source instanceof TypeDef.Primitive p ? p : unboxedOf(source);
             if (primitive == null || primitive.equals(TypeDef.VOID)) {
                 return false;
@@ -362,7 +411,7 @@ final class JavaConversionRules {
             numeric &= !isBoolean;
             bool &= isBoolean;
         }
-        return !results.isEmpty() && (numeric || bool) && (boxed || primitives.size() > 1);
+        return !types.isEmpty() && (numeric || bool) && (boxed || primitives.size() > 1);
     }
 
     /**
@@ -855,7 +904,7 @@ final class JavaConversionRules {
         if (TypeDef.VOID.equals(returnType)) {
             return List.of();
         }
-        valueType = primitiveOfSource(returnType, valueType, sourceType);
+        valueType = literalOfVariable(returnType, valueType, sourceType) ? sourceType : primitiveOfSource(returnType, valueType, sourceType);
         if (TypeHierarchy.unwrap(valueType) instanceof TypeDef.Array array && TypeHierarchy.unwrap(sourceType) instanceof TypeDef.Array created
             && array.dimensions() == created.dimensions() && TypeHierarchy.unwrap(array.componentType()) instanceof TypeDef.TypeVariable
             && !created.componentType().equals(array.componentType())) {
@@ -881,6 +930,16 @@ final class JavaConversionRules {
             return List.of(List.of(TypeOperations.raw(returnType)));
         }
         return List.of();
+    }
+
+    /**
+     * Whether a value converted to a variable is a literal the model types as a reference: {@code 5} and {@code "text"}
+     * are no {@code T}, also where the constant is typed as one.
+     */
+    private static boolean literalOfVariable(TypeDef target, TypeDef valueType, TypeDef sourceType) {
+        return TypeHierarchy.unwrap(target) instanceof TypeDef.TypeVariable
+            && (sourceType instanceof TypeDef.Primitive
+            || TypeHierarchy.unwrap(valueType) instanceof TypeDef.TypeVariable && !(TypeHierarchy.unwrap(sourceType) instanceof TypeDef.TypeVariable));
     }
 
     /**

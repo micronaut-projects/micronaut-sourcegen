@@ -58,6 +58,19 @@ final class JavaCasts {
     }
 
     /**
+     * Whether a value is a cast that converts it to a primitive or to the box of one: it is written where the value is
+     * converted further, {@code (Object) (long) value}, where of a chain of casts only the last one is.
+     *
+     * @param value The value
+     * @return true if the cast is written
+     */
+    static boolean convertsValue(ExpressionDef value) {
+        return value instanceof ExpressionDef.Cast cast
+            && TypeDef.Primitive.unboxIfPossible(cast.type()) instanceof TypeDef.Primitive primitive
+            && !primitive.equals(collapseNestedCasts(cast.expressionDef()).type());
+    }
+
+    /**
      * Whether the source drops a cast of the model: one of {@code null}, one to the type the value has, and one to
      * {@code Object} where a reference is all the context needs.
      *

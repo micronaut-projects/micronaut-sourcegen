@@ -148,7 +148,7 @@ final class JavaGenerics {
                 || TypeHierarchy.containsVariableOtherThan(expected, Set.of())) {
                 continue;
             }
-            TypeDef source = conversions.sourceTypeOf(argument, methodDef, objectDef);
+            TypeDef source = conversions.convertedTypeOf(argument, methodDef, objectDef);
             TypeDef boxed = source instanceof TypeDef.Primitive primitive ? primitive.wrapperType() : source;
             if (conversions.requiresImplicitInvocationCast(expected, boxed) || conversions.requiresRawCast(expected, boxed)) {
                 return true;

@@ -117,6 +117,35 @@ final class JavaLiterals {
     }
 
     /**
+     * The type the source gives the literal of a constant, where the model can type the constant as another one: the
+     * literal {@code 5} is an {@code int}, of a constant typed as an {@code Integer}, a {@code Number} or an
+     * {@code Object} too.
+     *
+     * @param constant The constant
+     * @return The type of the literal
+     */
+    static TypeDef sourceType(ExpressionDef.Constant constant) {
+        TypeDef type = constant.type();
+        Object value = constant.value();
+        if (value == null || type instanceof TypeDef.Primitive
+            || (type instanceof ClassTypeDef generated && generated.isEnum() && !(value instanceof Enum<?>))) {
+            // A constant of a generated enum is named by its value
+            return type;
+        }
+        TypeDef.Primitive primitive = literalPrimitive(constant);
+        if (primitive != null) {
+            return primitive;
+        }
+        TypeDef literal = switch (value) {
+            case String _ -> TypeDef.STRING;
+            case TypeDef _, Class<?> _ -> TypeDef.CLASS;
+            case Enum<?> anEnum -> TypeDef.of(anEnum.getDeclaringClass());
+            default -> value.getClass().isArray() ? TypeDef.of(value.getClass()) : type;
+        };
+        return JavaTypes.sameErasure(type, literal) ? type : literal;
+    }
+
+    /**
      * The primitive a constant is written as a literal of: the one or the box the model types it as, else the one of
      * the box its value is.
      *
