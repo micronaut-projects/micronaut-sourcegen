@@ -370,12 +370,12 @@ private fun KotlinWriteContext.selectedAs(
     (if (bare) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
 }
 
-/** Whether a cast after the value applies to a part of it: to the 2 of `1 + 2`, also in the last branch of a conditional. */
-private fun castSplits(value: ExpressionDef): Boolean = when (value) {
-    is IfElse -> castSplits(value.elseExpression)
-    is Switch -> false
-    else -> requiresCastOperandParentheses(unwrapCasts(value))
-}
+/** The part of a value a cast after it applies to: the last branch of a conditional. */
+private fun lastResult(value: ExpressionDef): ExpressionDef = if (value is IfElse) lastResult(value.elseExpression) else value
+
+/** Whether a cast after the value applies to a part of its last result: to the 2 of `1 + 2`. */
+private fun castSplits(value: ExpressionDef): Boolean =
+    lastResult(value).let { it !is Switch && requiresCastOperandParentheses(unwrapCasts(it)) }
 
 private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
     value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
@@ -403,7 +403,8 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
         return null
     }
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
-    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope) || mayRefuseNull(argument))) {
+    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))
+        || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))) {
         return null
     }
     val (operand, type) = selectedAs(argument, if (smartCast) castType!! else modeledType(argument))

@@ -256,11 +256,16 @@ class ArgumentOverloadTest {
     @Test
     fun nullBesideACheckedParameterIsPassedOn() {
         val single = Collections::class.java.getMethod("singletonList", Any::class.java)
-        val result = runMethod("test.NullBesideAChecked", TypeDef.of(List::class.java), listOf(TypeDef.OBJECT), "text") { _, (value) ->
-            StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(nullValue().returning()),
-                ClassTypeDef.of(Collections::class.java).invokeStatic(single, either(value.instanceOf(STRING_TYPE), nullValue(), value)).returning())
+        val conditionals = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "First" to { either(constant(true), nullValue(), it) },
+            "Last" to { either(constant(false), it.cast(TypeDef.OBJECT), nullValue()) })
+        for ((name, conditional) in conditionals) {
+            val result = runMethod("test.NullBesideAChecked$name", TypeDef.of(List::class.java), listOf(TypeDef.OBJECT), "text") { _, (value) ->
+                StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(nullValue().returning()),
+                    ClassTypeDef.of(Collections::class.java).invokeStatic(single, conditional(value)).returning())
+            }
+            assertEquals(listOf(null), result, name)
         }
-        assertEquals(listOf(null), result)
     }
 
     /** Nothing is known of a class that is not compiled yet, whose method may take null: each definition is written alone. */
