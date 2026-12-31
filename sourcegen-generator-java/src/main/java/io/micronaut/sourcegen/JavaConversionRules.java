@@ -504,7 +504,8 @@ final class JavaConversionRules {
      * boxed: {@code flag ? 1 : 2L} of an {@code Object} is an {@code Integer} or a {@code Long}, not a {@code long},
      * and a {@code null} Integer is no NPE. Results of one primitive type alone box as they do.</p>
      * <p>One of a primitive type is a box for Java where each result is one, or one is {@code null}, which would not be
-     * unboxed where a reference is expected.</p>
+     * unboxed where a reference is expected. A switch is one where any result is: Java types it as what it is returned
+     * or passed as.</p>
      *
      * @param expression      The conditional or the switch expression
      * @param enclosingMethod The method being written
@@ -514,9 +515,11 @@ final class JavaConversionRules {
     boolean convertsResults(ExpressionDef expression, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
         List<TypeDef> types = resultTypes(expression, enclosingMethod, objectDef);
         boolean withNull = types.size() < resultsOf(expression).size();
-        return expression.type() instanceof TypeDef.Primitive primitive
-            ? withNull || !types.isEmpty() && types.stream().allMatch(primitive.wrapperType()::equals)
-            : !withNull && promotes(types);
+        if (!(expression.type() instanceof TypeDef.Primitive primitive)) {
+            return !withNull && promotes(types);
+        }
+        return withNull || (expression instanceof ExpressionDef.Switch ? types.stream().anyMatch(primitive.wrapperType()::equals)
+            : types.stream().allMatch(primitive.wrapperType()::equals));
     }
 
     /**

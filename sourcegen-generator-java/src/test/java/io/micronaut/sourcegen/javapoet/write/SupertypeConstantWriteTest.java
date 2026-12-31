@@ -426,7 +426,8 @@ public class SupertypeConstantWriteTest {
     @ParameterizedTest(name = "a null of an int conditional {0}")
     @MethodSource("uses")
     void nullOfAPrimitiveIsUnboxed(String name, Function<ExpressionDef, StatementDef> use, Object expected) throws Exception {
-        // Java types a conditional of two boxes, or of an `int` and a `null`, as an Integer that can be null
+        // Java types a conditional of two boxes, or of an `int` and a `null`, as an Integer that can be null, and a switch as
+        // what it is returned or passed as
         TypeDef type = TypeDef.Primitive.INT;
         List<Function<List<VariableDef.MethodParameter>, ExpressionDef>> values = List.of(
             p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1), p.get(1), type),
@@ -434,7 +435,11 @@ public class SupertypeConstantWriteTest {
             p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), ExpressionDef.nullValue(), p.get(1), type),
             p -> new ExpressionDef.IfElse(p.getFirst().isTrue(),
                 new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1), p.get(1), type), p.get(1), type),
+            p -> new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1), ExpressionDef.constant(65), type),
             p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), p.get(1)), p.get(1)),
+            p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), p.get(1)), ExpressionDef.constant(65)),
+            p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1),
+                new ExpressionDef.SwitchYieldCase(type, p.get(1).returning())), ExpressionDef.constant(65)),
             p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), ExpressionDef.nullValue()), ExpressionDef.constant(65)),
             p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1), new ExpressionDef.SwitchYieldCase(type, p.get(1).returning())), p.get(1)),
             p -> p.get(2).asExpressionSwitch(type, Map.of(ExpressionDef.constant(1),
