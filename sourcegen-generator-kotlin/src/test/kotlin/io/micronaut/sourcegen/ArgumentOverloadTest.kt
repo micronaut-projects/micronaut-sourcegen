@@ -315,6 +315,14 @@ class ArgumentOverloadTest {
         val results = mapOf("maybe" to "generated", "maybeBounded" to "boundedCompiled", "maybeFixed" to "fixed").mapValues { (_, consumer) -> Triple(consumer, Generics::class.java, "maybe") } +
             listOf("annotated", "annotatedForCompiler", "platform").associateWith { Triple("fixed", JavaResults::class.java, it) } +
             ("marked" to Triple("fixed", JavaResults.Marked::class.java, "annotatedForCompiler"))
+        // The model of a reflected method does not say that its result can be null
+        for ((name, result) in mapOf("reflected" to ("fixed" to JavaResults::class.java.getMethod("annotatedForCompiler", Boolean::class.java)),
+            "reflectedKotlin" to ("fixed" to Generics::class.java.getMethod("maybe", Boolean::class.java)),
+            "reflectedNotNull" to ("generated" to JavaResults::class.java.getMethod("annotated", Boolean::class.java)))) {
+            val (consumer, method) = result
+            definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
+                .build { self, (flag) -> consumers.getValue(consumer)(self, ClassTypeDef.of(method.declaringClass).invokeStatic(method, flag)).returning() })
+        }
         for ((name, result) in results) {
             val (consumer, owner, method) = result
             definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
@@ -327,7 +335,7 @@ class ArgumentOverloadTest {
             fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
             assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
             for ((name, result) in mapOf("generated" to "text", "maybe" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
-                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "annotated" to "text", "annotatedForCompiler" to "text", "marked" to "text",
+                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "annotated" to "text", "annotatedForCompiler" to "text", "marked" to "text", "reflected" to "text", "reflectedKotlin" to "text", "reflectedNotNull" to "text",
                 "fixedCompiled" to "variable")) {
                 assertEquals(listOf(result, NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
             }

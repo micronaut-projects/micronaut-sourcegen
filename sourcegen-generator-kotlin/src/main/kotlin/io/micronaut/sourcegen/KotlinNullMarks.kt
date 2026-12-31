@@ -135,7 +135,10 @@ internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? 
     }
 }
 
-/** Whether Kotlin types the result of a compiled Java method as nullable. It is of a platform type where nothing says so. */
+/**
+ * Whether Kotlin types the result of a compiled method as nullable, by its annotations. The one of a Java method is of a platform
+ * type where nothing says so, and a Kotlin function has the annotation too.
+ */
 internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: MethodDef): Boolean {
     val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
     return try {

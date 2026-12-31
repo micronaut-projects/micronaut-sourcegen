@@ -633,12 +633,14 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
  * of the invoked method takes null but for its bounds and the type another argument gives it.
  */
 private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
-    if (vararg || !valueType.isNullable || result !is InvokeInstanceMethod && result !is InvokeStaticMethod) {
+    // The model need not say what an annotation of a compiled method does
+    val typedNullable = isTypedNullable(result, valueType.isNullable, objectDef)
+    if (vararg || calleeOf(result, objectDef) == null || !valueType.isNullable && !typedNullable) {
         return rendered
     }
     val variable = call.inferredVariable(index)
     val fixed = variable != null && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
-        && isTypedNullable(result, objectDef)
+        && typedNullable
     val refused = when (takesNull(argument)) {
         true -> false
         false -> variable == null || fixed || isBoundedVariable(variable, call)
@@ -656,12 +658,14 @@ private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTyp
 }
 
 /**
- * Whether Kotlin types a result the model says can be null as nullable: the one of a Java method that has no annotation is of
- * a platform type, which is passed as it is.
+ * Whether Kotlin types a result as nullable: the one of a compiled method that is annotated so, also where the model does not
+ * know of it. The one of a Java method that has no annotation is of a platform type, which is passed as it is.
+ *
+ * @param nullable Whether the model says that the result can be null
  */
-private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, objectDef: ObjectDef?): Boolean {
+private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
     val (owner, method) = calleeOf(result, objectDef) ?: return false
-    return returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup())
+    return nullable && (returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup()))
         || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method)
 }
 
