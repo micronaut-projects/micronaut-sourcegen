@@ -336,6 +336,11 @@ class ArgumentOverloadTest {
             ClassTypeDef.of(Generics::class.java).invokeStatic("covariant", listOf(TypeDef.OBJECT, strings), STRING_TYPE, field,
                 ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))
         })
+        assertEquals("variable", runMethod("test.CovariantParameter", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
+            StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                ClassTypeDef.of(Generics::class.java).invokeStatic("listed", listOf(TypeDef.OBJECT, strings), STRING_TYPE, value,
+                    ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings)).returning())
+        })
         for ((type, name) in mapOf(CharSequence::class.java to "reference", Any::class.java to "other")) {
             val reference = TypeDef.parameterized(AtomicReference::class.java, type)
             assertEquals("variable", taken("Fixed${type.simpleName}") { _, field ->
@@ -556,6 +561,8 @@ class ArgumentOverloadTest {
             @JvmStatic fun strings(): List<String> = listOf("other")
             @JvmStatic fun <T> covariant(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
             @JvmStatic fun covariant(@Suppress("unused") value: CharSequence, @Suppress("unused") other: Collection<Int>): String = "CharSequence"
+            @JvmStatic fun <T> listed(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
+            @JvmStatic fun listed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: List<String>): String = "CharSequence"
             @JvmStatic fun other(): AtomicReference<Any> = AtomicReference("other")
             @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
             @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"

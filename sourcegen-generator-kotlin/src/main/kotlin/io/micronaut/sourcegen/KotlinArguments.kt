@@ -91,7 +91,8 @@ private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef
     }
     call.values.indices.mapNotNull { other -> fixedType(call.declaredTypes!![other], call.values[other].type(), variable) }.distinct().singleOrNull()
         // One of a covariant type does not fix it: a `List<String>` is a `List<CharSequence>`
-        ?.takeIf { it == TypeDef.OBJECT || satisfiesBound(it, valueType, objectDef, methodDef) }
+        ?.takeIf { type -> type == TypeDef.OBJECT || call.values.indices.none { other ->
+            call.inferredVariable(other) == variable && !satisfiesBound(type, call.values[other].type(), objectDef, methodDef) } }
 }
 
 /** The type argument the type of a value has where the declared one names the variable: the `String` of a `List<String>`. */
@@ -384,7 +385,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
-    } ?: castType else if (smartCast == null || fixesVariable(call.declaredTypes.orEmpty(), call.inferredVariable(index))) modeledType(argument) else castType
+    } ?: castType else if (smartCast == null || explicitTypeArgument(argument) != null) modeledType(argument) else castType
     val (operand, type) = selectedAs(argument, passedType)
     CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(type))
 }
@@ -593,10 +594,14 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
                 // Asserted, as the results of every other conditional of several types are
                 && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
             takesNullable = false)
-        // The result of a call that can be null, where the parameter takes none
-        if (vararg || converted !is InvokeInstanceMethod && converted !is InvokeStaticMethod || !valueType.isNullable || takesNull(argument) != false) rendered
-            else CodeBlock.of("%L!!", rendered)
+        if (isRefusedResult(argument, converted)) CodeBlock.of("%L!!", rendered) else rendered
     }
+}
+
+/** Whether a value is the result of a call that can be null, and the parameter takes none. */
+private fun KotlinWriteContext.isRefusedResult(argument: Argument, converted: ExpressionDef): Boolean = with(argument) {
+    !vararg && valueType.isNullable && (converted is InvokeInstanceMethod || converted is InvokeStaticMethod)
+        && call.inferredVariable(index) == null && takesNull(argument) == false
 }
 
 /**
