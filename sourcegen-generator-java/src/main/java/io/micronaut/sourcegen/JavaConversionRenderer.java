@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.sourcegen.model.TypeOperations;
 import static io.micronaut.sourcegen.JavaTypes.ownerOf;
 import static io.micronaut.sourcegen.JavaCasts.isNullLiteral;
+import static io.micronaut.sourcegen.JavaConversionRules.isNumeric;
 import static io.micronaut.sourcegen.JavaPrecedence.requiresReceiverParentheses;
 import static io.micronaut.sourcegen.generator.OverloadRules.hasApplicableOverload;
 import static io.micronaut.sourcegen.generator.OverloadRules.pinsOverload;
@@ -581,12 +582,14 @@ final class JavaConversionRenderer {
         if (isNullLiteral(value)) {
             return null;
         }
-        TypeDef source = TypeHierarchy.unwrap(numberTypeOf(value, methodDef, objectDef));
+        TypeDef source = TypeHierarchy.unwrap(conversionRules.numberTypeOf(value, methodDef, objectDef));
         TypeDef to = TypeHierarchy.unwrap(target);
         TypeDef.Primitive sourcePrimitive = source instanceof TypeDef.Primitive p ? p : JavaTypes.unboxedOf(source);
         TypeDef.Primitive targetPrimitive = to instanceof TypeDef.Primitive p ? p : JavaTypes.unboxedOf(to);
+        // `flag ? (long) 5 : null` of a long is a Long for Java, which holds the null the bytecode does not unbox
+        boolean unboxes = value.type().isPrimitive() && !source.isPrimitive() && !to.isPrimitive();
         if (sourcePrimitive == null || targetPrimitive == null || !isNumeric(sourcePrimitive) || !isNumeric(targetPrimitive)
-            || sourcePrimitive.equals(targetPrimitive)) {
+            || sourcePrimitive.equals(targetPrimitive) && !unboxes) {
             return null;
         }
         if (to instanceof TypeDef.Primitive) {
@@ -605,11 +608,8 @@ final class JavaConversionRenderer {
                                       ExpressionDef value,
                                       TypeDef.Primitive sourcePrimitive,
                                       TypeDef.Primitive targetPrimitive) {
-        if (JavaLiterals.isBoxedValue(value)) {
-            // A boxed constant is written as its literal: `(char) 1000`
-            CodeBlock literal = expressions.renderExpression(objectDef, methodDef, scope, value);
-            return CodeBlock.of(CAST, types.asType(targetPrimitive, objectDef, methodDef),
-                JavaPrecedence.of(value) < JavaPrecedence.POSTFIX ? expressions.addParentheses(literal) : literal);
+        if (JavaLiterals.isBoxedValue(value) || isNumberInSource(value, value.type(), methodDef, objectDef)) {
+            return renderPrimitiveCast(objectDef, methodDef, scope, value, targetPrimitive);
         }
         // A number is no Character: the primitive it holds is converted to a char
         CodeBlock operand = expressions.renderCastOperand(objectDef, methodDef, scope, value);
@@ -618,19 +618,26 @@ final class JavaConversionRenderer {
     }
 
     /**
-     * The type a value is converted to a number from: that of the model for a conditional, which Java types by its
-     * results - the bytecode converts an {@code Object} that holds a {@code Character} as no number.
+     * Whether the source has a value of a reference type as the number that type boxes, or as any where it is no box: a
+     * boxed constant is written as its literal, and a conditional of two is a primitive as well.
      */
-    private TypeDef numberTypeOf(ExpressionDef value, @Nullable MethodDef methodDef, @Nullable ObjectDef objectDef) {
-        return value instanceof ExpressionDef.IfElse || value instanceof ExpressionDef.Switch
-            ? value.type() : conversionRules.convertedTypeOf(value, methodDef, objectDef);
+    private boolean isNumberInSource(ExpressionDef value, TypeDef type, @Nullable MethodDef methodDef, @Nullable ObjectDef objectDef) {
+        TypeDef.Primitive boxed = JavaTypes.unboxedOf(TypeHierarchy.unwrap(type));
+        return conversionRules.sourceTypeOf(value, methodDef, objectDef) instanceof TypeDef.Primitive held && isNumeric(held)
+            && (boxed == null ? !held.equals(TypeDef.Primitive.CHAR) : held.equals(boxed));
     }
 
     /**
-     * Whether a primitive is a number or a char.
+     * A number the source has as a primitive, converted as its box would be: {@code (long) 5}.
      */
-    private static boolean isNumeric(TypeDef.Primitive primitive) {
-        return !primitive.equals(TypeDef.Primitive.BOOLEAN) && !primitive.equals(TypeDef.VOID);
+    private CodeBlock renderPrimitiveCast(@Nullable ObjectDef objectDef,
+                                          @Nullable MethodDef methodDef,
+                                          RenderScope scope,
+                                          ExpressionDef value,
+                                          TypeDef.Primitive type) {
+        CodeBlock number = expressions.renderExpression(objectDef, methodDef, scope, value);
+        return CodeBlock.of(CAST, types.asType(type, objectDef, methodDef),
+            JavaPrecedence.of(value) < JavaPrecedence.POSTFIX ? expressions.addParentheses(number) : number);
     }
 
     /**
@@ -643,19 +650,14 @@ final class JavaConversionRenderer {
                                     RenderScope scope,
                                     TypeDef target,
                                     ExpressionDef value) {
-        TypeDef type = TypeHierarchy.unwrap(numberTypeOf(value, methodDef, objectDef));
+        TypeDef type = TypeHierarchy.unwrap(conversionRules.numberTypeOf(value, methodDef, objectDef));
         if (!(TypeHierarchy.unwrap(target) instanceof TypeDef.Primitive primitive) || type instanceof TypeDef.Primitive
             || isNullLiteral(value) || primitive.equals(TypeDef.Primitive.BOOLEAN) || primitive.equals(TypeDef.Primitive.CHAR)
             || primitive.equals(JavaTypes.unboxedOf(type))) {
             return null;
         }
-        if (conversionRules.sourceTypeOf(value, methodDef, objectDef) instanceof TypeDef.Primitive held && isNumeric(held)
-            && (!held.equals(TypeDef.Primitive.CHAR) || held.equals(JavaTypes.unboxedOf(type)))) {
-            // A boxed constant is written as its literal, and a conditional of two is a primitive as well, which is
-            // converted as the box would be: `(long) 5`
-            CodeBlock unboxed = expressions.renderExpression(objectDef, methodDef, scope, value);
-            return CodeBlock.of(CAST, types.asType(primitive, objectDef, methodDef),
-                JavaPrecedence.of(value) < JavaPrecedence.POSTFIX ? expressions.addParentheses(unboxed) : unboxed);
+        if (isNumberInSource(value, type, methodDef, objectDef)) {
+            return renderPrimitiveCast(objectDef, methodDef, scope, value, primitive);
         }
         CodeBlock operand = expressions.renderCastOperand(objectDef, methodDef, scope, value);
         if (TypeDef.Primitive.CHAR.equals(JavaTypes.unboxedOf(type))) {

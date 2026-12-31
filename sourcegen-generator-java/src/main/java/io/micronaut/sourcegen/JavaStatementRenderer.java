@@ -577,8 +577,13 @@ final class JavaStatementRenderer {
         if (scope.yieldsConverted()) {
             return expressions.renderAsReference(objectDef, methodDef, scope, yieldType, returned);
         }
-        if (conversionRules.isUnboxedInSource(returned, methodDef, objectDef)) {
+        if (conversionRules.isUnboxedInSource(returned, methodDef, objectDef)
+            || conversionRules.castsThroughObject(returned, yieldType, methodDef, objectDef)) {
             return expressions.renderConvertedBranch(objectDef, methodDef, scope, yieldType, returned);
+        }
+        if (yieldType.isPrimitive() && returned.type().isPrimitive() && !yieldType.equals(returned.type())) {
+            // As the result of a case without a block is
+            return expressions.renderExpression(objectDef, methodDef, scope, returned.cast(yieldType));
         }
         return expressions.renderStored(objectDef, methodDef, scope, yieldType, returned);
     }

@@ -254,7 +254,7 @@ final class JavaConversionRules {
      * in common.
      */
     TypeDef convertedTypeOf(ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
-        if (value instanceof ExpressionDef.Constant || resultTypes(resultsOf(value), enclosingMethod, objectDef).stream().distinct().count() > 1) {
+        if (value instanceof ExpressionDef.Constant || resultTypes(value, enclosingMethod, objectDef).stream().distinct().count() > 1) {
             return value.type();
         }
         TypeDef sourceType = sourceTypeOf(value, enclosingMethod, objectDef);
@@ -345,11 +345,15 @@ final class JavaConversionRules {
                                  @Nullable MethodDef enclosingMethod,
                                  @Nullable ObjectDef objectDef) {
         TypeDef modelType = expression.type();
-        List<ExpressionDef> results = resultsOf(expression);
-        List<TypeDef> types = resultTypes(results, enclosingMethod, objectDef);
+        List<TypeDef> types = resultTypes(expression, enclosingMethod, objectDef);
         // Beside a `null`, or a result of another type, a primitive is boxed
-        boolean boxed = types.size() < results.size();
-        if (!modelType.isPrimitive() && !boxed && promotes(types)) {
+        boolean boxed = types.size() < resultsOf(expression).size();
+        if (modelType instanceof TypeDef.Primitive primitive) {
+            // Each result is converted to the type of the model, but the box of it is left as it is
+            boolean unboxed = types.isEmpty() || !boxed && !types.stream().allMatch(primitive.wrapperType()::equals);
+            return unboxed ? modelType : primitive.wrapperType();
+        }
+        if (!boxed && promotes(types)) {
             // Each result is converted to the type of the model
             return modelType;
         }
@@ -357,17 +361,51 @@ final class JavaConversionRules {
         TypeDef type = distinct.size() == 1 ? distinct.get(0)
             : distinct.stream().filter(result -> !result.equals(modelType)).findFirst().orElse(modelType);
         boxed |= distinct.size() > 1;
-        return boxed && type instanceof TypeDef.Primitive primitive && !modelType.isPrimitive() ? primitive.wrapperType() : type;
+        return boxed && type instanceof TypeDef.Primitive primitive ? primitive.wrapperType() : type;
     }
 
     /**
-     * The type each result of a conditional or a switch expression has in the source, without those that are `null`.
+     * The type each result of a conditional or a switch expression has in the source, without those that are `null`. A
+     * cast that the conversion to the type of the expression replaces is not written: {@code (Object) 5} of a
+     * {@code Number} is {@code 5}. A number is converted to the box of another: {@code Long.valueOf((long) 5)}.
      */
-    private List<TypeDef> resultTypes(List<ExpressionDef> results, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
-        return results.stream()
+    private List<TypeDef> resultTypes(ExpressionDef expression, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        TypeDef type = expression.type();
+        return resultsOf(expression).stream()
             .filter(result -> !isNullLiteral(result))
-            .map(result -> sourceTypeOf(result, enclosingMethod, objectDef))
+            .map(result -> result instanceof ExpressionDef.Cast && !type.isPrimitive() && !result.type().isPrimitive()
+                && requiresImplicitInvocationCast(type, result.type()) ? result.cast(type) : result)
+            .map(result -> convertsToBox(type, result, enclosingMethod, objectDef) ? type : sourceTypeOf(result, enclosingMethod, objectDef))
             .toList();
+    }
+
+    /**
+     * Whether a value is a number that is converted to the box of another: a {@code long} of a {@code Double}.
+     */
+    private boolean convertsToBox(TypeDef type, ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        TypeDef.Primitive boxed = unboxedOf(TypeHierarchy.unwrap(type));
+        if (boxed == null || !isNumeric(boxed)) {
+            return false;
+        }
+        TypeDef source = TypeHierarchy.unwrap(numberTypeOf(value, enclosingMethod, objectDef));
+        TypeDef.Primitive number = source instanceof TypeDef.Primitive primitive ? primitive : unboxedOf(source);
+        return number != null && isNumeric(number) && !number.equals(boxed);
+    }
+
+    /**
+     * The type a value is converted to a number from: that of the model for a conditional, which Java types by its
+     * results - the bytecode converts an {@code Object} that holds a {@code Character} as no number.
+     */
+    TypeDef numberTypeOf(ExpressionDef value, @Nullable MethodDef enclosingMethod, @Nullable ObjectDef objectDef) {
+        return !value.type().isPrimitive() && (value instanceof ExpressionDef.IfElse || value instanceof ExpressionDef.Switch)
+            ? value.type() : convertedTypeOf(value, enclosingMethod, objectDef);
+    }
+
+    /**
+     * Whether a primitive is a number or a char.
+     */
+    static boolean isNumeric(TypeDef.Primitive primitive) {
+        return !primitive.equals(TypeDef.Primitive.BOOLEAN) && !primitive.equals(TypeDef.VOID);
     }
 
     /**
@@ -386,9 +424,8 @@ final class JavaConversionRules {
         if (expression.type().isPrimitive() || !(expression instanceof ExpressionDef.IfElse || expression instanceof ExpressionDef.Switch)) {
             return false;
         }
-        List<ExpressionDef> results = resultsOf(expression);
-        List<TypeDef> types = resultTypes(results, enclosingMethod, objectDef);
-        return types.size() == results.size() && promotes(types);
+        List<TypeDef> types = resultTypes(expression, enclosingMethod, objectDef);
+        return types.size() == resultsOf(expression).size() && promotes(types);
     }
 
     /**

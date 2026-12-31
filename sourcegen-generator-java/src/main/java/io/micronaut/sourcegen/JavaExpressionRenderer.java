@@ -654,6 +654,10 @@ final class JavaExpressionRenderer {
                                 RenderScope scope,
                                 TypeDef type,
                                 ExpressionDef value) {
+        CodeBlock number = conversions.renderNumericConversion(objectDef, methodDef, scope, type, value);
+        if (number != null) {
+            return number;
+        }
         ExpressionDef converted = value.cast(type);
         boolean ownCast = convertsValue(value) && !isNullLiteral(value);
         ExpressionDef operand = ownCast ? value : collapseNestedCasts(value);

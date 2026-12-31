@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -161,6 +162,24 @@ public class SupertypeConstantWriteTest {
         assertEquals(9, run(def, false, 5));
     }
 
+    @Test
+    void nestedResultIsNotPromoted() throws Exception {
+        TypeDef number = TypeDef.of(Number.class);
+        var five = new ExpressionDef.Constant(number, 5);
+        // The results of the inner conditional are written as `(long) 5`, beside the `int` 8 of the outer one
+        var nested = single("NestedLong", Object.class, List.of(TypeDef.Primitive.BOOLEAN), (self, p) ->
+            new ExpressionDef.IfElse(p.getFirst().isTrue(), new ExpressionDef.IfElse(p.getFirst().isTrue(), five, five, TypeDef.Primitive.LONG),
+                new ExpressionDef.Constant(number, 8), number).returning());
+        assertEquals(5L, run(nested, true));
+        assertEquals(8, run(nested, false));
+        // The cast to Object is not written where the result is a Number
+        var instance = single("CastToObject", boolean.class, List.of(TypeDef.Primitive.INT), (self, p) ->
+            p.getFirst().asExpressionSwitch(number, Map.of(ExpressionDef.constant(1), new ExpressionDef.Constant(number, 6L)), five.cast(TypeDef.OBJECT))
+                .instanceOf(ClassTypeDef.of(Long.class)).returning());
+        assertEquals(true, run(instance, 1));
+        assertEquals(false, run(instance, 2));
+    }
+
     @ParameterizedTest(name = "a {0} conditional of boxes keeps a null")
     @ValueSource(classes = {Object.class, Integer.class})
     void nullBoxIsNotUnboxed(Class<?> type) throws Exception {
@@ -247,6 +266,67 @@ public class SupertypeConstantWriteTest {
                 assertEquals(expected, run(definition), definition.getName());
             }
         }
+    }
+
+    static Stream<Arguments> boxedConditionals() {
+        Map<Class<?>, Object> converted = Map.of(char.class, 'A', Character.class, 'A', int.class, 65, Integer.class, 65,
+            long.class, 65L, Long.class, 65L, double.class, 65.0, byte.class, (byte) 65);
+        return Stream.of(Integer.class, Long.class, Character.class, Short.class, Double.class, Number.class, Object.class)
+            .flatMap(type -> converted.entrySet().stream().map(target -> {
+                // A Number or an Object holds the Integer, which is neither a Character nor a Long
+                boolean isChecked = type == Number.class || type == Object.class;
+                boolean fails = isChecked && Set.of(char.class, Character.class, Long.class).contains(target.getKey());
+                return arguments(type, target.getKey(), fails ? ClassCastException.class : target.getValue());
+            }));
+    }
+
+    @ParameterizedTest(name = "a conditional and a switch of ints typed as a {0} cast to {1}")
+    @MethodSource("boxedConditionals")
+    void conditionalOfPrimitivesIsConvertedAsItsType(Class<?> type, Class<?> target, Object expected) throws Exception {
+        var a = ExpressionDef.constant(65);
+        var b = ExpressionDef.constant(66);
+        var definitions = List.of(
+            single("BoxedConditional", Object.class, List.of(TypeDef.Primitive.INT), (self, p) ->
+                new ExpressionDef.IfElse(p.getFirst().compare(OpType.EQUAL_TO, ExpressionDef.constant(1)), a, b, TypeDef.of(type))
+                    .cast(TypeDef.of(target)).returning()),
+            single("BoxedSwitch", Object.class, List.of(TypeDef.Primitive.INT), (self, p) ->
+                p.getFirst().asExpressionSwitch(TypeDef.of(type), Map.of(ExpressionDef.constant(1), a), b)
+                    .cast(TypeDef.of(target)).returning()),
+            single("BoxedYield", Object.class, List.of(TypeDef.Primitive.INT), (self, p) ->
+                p.getFirst().asExpressionSwitch(TypeDef.of(type), Map.of(ExpressionDef.constant(1),
+                    new ExpressionDef.SwitchYieldCase(TypeDef.of(type), a.returning())), b)
+                    .cast(TypeDef.of(target)).returning()));
+        for (var definition : definitions) {
+            if (expected instanceof Class<?> error) {
+                assertThrows(error.asSubclass(Throwable.class), () -> run(definition, 1), definition.getName());
+            } else {
+                assertEquals(expected, run(definition, 1), definition.getName());
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "a conditional of boxes typed as an int cast to {0}")
+    @ValueSource(classes = {byte.class, char.class, long.class, Character.class, Integer.class, Long.class})
+    void conditionalOfBoxesIsUnboxed(Class<?> target) throws Exception {
+        // Java types the conditional as an Integer, which it casts to no other number
+        var boxes = single("Boxes", Object.class, List.of(TypeDef.Primitive.BOOLEAN, TypeDef.of(Integer.class)), (self, p) ->
+            new ExpressionDef.IfElse(p.getFirst().isTrue(), p.get(1), p.get(1), TypeDef.Primitive.INT).cast(TypeDef.of(target)).returning());
+        Object expected = Map.<Class<?>, Object>of(byte.class, (byte) 65, char.class, 'A', long.class, 65L,
+            Character.class, 'A', Integer.class, 65, Long.class, 65L).get(target);
+        assertEquals(expected, run(boxes, true, 65));
+        assertThrows(NullPointerException.class, () -> run(boxes, true, null));
+    }
+
+    @ParameterizedTest(name = "a result of a {0} yielded from a block of a long switch")
+    @ValueSource(classes = {int.class, char.class, short.class})
+    void yieldedResultIsConverted(Class<?> type) throws Exception {
+        // Beside the literal 7 of the other case, which is an int as well
+        var yielded = single("Yielded", Object.class, List.of(TypeDef.Primitive.INT, TypeDef.of(type)), (self, p) ->
+            p.getFirst().asExpressionSwitch(TypeDef.Primitive.LONG, Map.of(ExpressionDef.constant(1),
+                new ExpressionDef.SwitchYieldCase(TypeDef.Primitive.LONG, p.get(1).returning())), ExpressionDef.constant(7)).returning());
+        Object value = type == int.class ? (Object) 65 : type == char.class ? (Object) 'A' : (Object) (short) 65;
+        assertEquals(65L, run(yielded, 1, value));
+        assertEquals(7L, run(yielded, 2, value));
     }
 
     @Test
