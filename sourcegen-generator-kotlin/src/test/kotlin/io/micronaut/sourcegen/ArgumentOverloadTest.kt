@@ -186,6 +186,33 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The null of a Java method and of an element of an array is passed on, though Kotlin types neither as nullable. */
+    @Test
+    fun nullOfAPlatformTypeIsPassedOn() {
+        val parameter = listOf(TypeDef.OBJECT)
+        val results = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "Property" to { ClassTypeDef.of(System::class.java).invokeStatic("getProperty", listOf(STRING_TYPE), STRING_TYPE, constant("no such property")) },
+            "Element" to { it.arrayElement(0) })
+        for ((name, result) in results) {
+            val text = runMethod("test.PlatformNull$name", STRING_TYPE, listOf(TypeDef.OBJECT.array()), arrayOf<Any?>(null)) { _, (array) ->
+                STRING_TYPE.invokeStatic("valueOf", parameter, STRING_TYPE,
+                    ExpressionDef.IfElse(constant(true).isTrue, result(array), constant("value"), TypeDef.OBJECT)).returning()
+            }
+            assertEquals("null", text, name)
+        }
+    }
+
+    /** An integer beside a long is an `Integer` for a Kotlin function too, and its null is passed on. */
+    @Test
+    fun nullBesideALongIsPassedToAKotlinFunction() {
+        val pair = Generics::class.java.getMethod("pair", Any::class.java, Any::class.java)
+        for ((flag, expected) in mapOf(true to "Integer Long", false to "null Long")) {
+            assertEquals(expected, runMethod("test.NullBesideALong", STRING_TYPE, listOf(TypeDef.Primitive.BOOLEAN), flag) { _, (isFive) ->
+                ClassTypeDef.of(Generics::class.java).invokeStatic(pair, either(isFive, FIVE, nullValue()), SIX).returning()
+            })
+        }
+    }
+
     /** The types of a generic signature need not be there, as they are not to call the method. */
     @Test
     fun missingTypeOfASignatureTellsNothing() {
@@ -255,6 +282,7 @@ class ArgumentOverloadTest {
             @JvmStatic fun accept(value: Any?): String = value.toString()
             @JvmStatic fun overloaded(value: Any?): String = value.toString()
             @JvmStatic fun overloaded(value: Long): String = "Long $value"
+            @JvmStatic fun <T> pair(first: T, second: T): String = "${first?.javaClass?.simpleName} ${second?.javaClass?.simpleName}"
             @JvmStatic fun <T : Number> numbers(first: T, second: T): String = "${first.javaClass.simpleName} ${second.javaClass.simpleName}"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }

@@ -347,20 +347,24 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
 /**
  * The value and the type it is cast to for the overload it selects. Where the value can be null and the method takes it,
  * the type is nullable, and the value is written as it is and not asserted.
+ *
+ * @param unknownTakesNull Whether a parameter nothing is known of takes it
  */
 private fun KotlinWriteContext.selectedAs(
     argument: Argument,
     type: TypeDef,
-    name: TypeName = asType(type, argument.objectDef, argument.methodDef)
+    name: TypeName = asType(type, argument.objectDef, argument.methodDef),
+    unknownTakesNull: Boolean = false
 ): Pair<CodeBlock, TypeName> = with(argument) {
     // An element of varargs can be of a primitive, where the array takes null
-    val nullable = !type.isPrimitive && canBeNull(argument) && takesNull(argument) == true
+    val nullable = !type.isPrimitive && canBeNull(argument) && (takesNull(argument) ?: unknownTakesNull)
     castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)) to
         if (nullable) name.copy(nullable = true) else name
 }
 
 private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
     value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+        || anyResult(value) { isOfPlatformType(withoutUnwrittenCasts(it), objectDef) }
 }
 
 private fun KotlinWriteContext.takesNull(argument: Argument): Boolean? = with(argument) {
@@ -415,7 +419,8 @@ private fun KotlinWriteContext.retypedLiteralArgument(argument: Argument): CodeB
         || call.values.indices.none { call.inferredVariable(it) == variable && retypesIntegerLiterals(call.values[it], methodDef, objectDef, scope) }) {
         return null
     }
-    val (operand, type) = selectedAs(argument, value.type())
+    // A variable that takes no null does not take the conditional either
+    val (operand, type) = selectedAs(argument, value.type(), unknownTakesNull = true)
     pinnedOverloadArgument(argument) ?: CodeBlock.of(AS_FORMAT, operand, type)
 }
 

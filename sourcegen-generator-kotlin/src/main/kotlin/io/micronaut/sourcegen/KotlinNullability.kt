@@ -230,6 +230,20 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
     }
 }
 
+/**
+ * Whether a value can be null though Kotlin does not type it as nullable: a result or a field of a compiled class, and an
+ * element of an array.
+ */
+internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !value.type().isPrimitive && when (value) {
+    is InvokeInstanceMethod -> !value.method.isConstructor && generationScope.definitionOf(ownerOf(objectDef, value.instance.type()), objectDef) == null
+    is InvokeStaticMethod -> generationScope.definitionOf(value.classDef, objectDef) == null
+    is VariableDef.Field -> value.declaringType != TypeDef.THIS
+        && generationScope.definitionOf(TypeHierarchy.unwrap(value.declaringType) as? ClassTypeDef, objectDef) == null
+    is VariableDef.StaticField -> generationScope.definitionOf(value.ownerType, objectDef) == null
+    is ArrayElement -> true
+    else -> false
+}
+
 /** Whether a parameter is one of a wrapper that its function declares nullable. */
 internal fun KotlinWriteContext.isBoxedParameter(method: MethodDef?, name: String, scope: KotlinRenderScope?): Boolean {
     val owner = scope?.parameterOwner(name) ?: method ?: return false
