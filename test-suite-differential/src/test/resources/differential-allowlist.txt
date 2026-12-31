@@ -1,7 +1,7 @@
 # Known disagreements of the differential test (DifferentialHarnessTest), one per line:
 #   <verdicts> :: <case id>
 # The verdict of a backend is ok, differs (from javac, or, when javac rejects the model, from the
-# ASM writer), declined (the JDK writer leaves the class to the ASM writer), or the stage that
+# bytecode), declined (the JDK writer leaves the class to the ASM writer), or the stage that
 # failed: COMPILE, VERIFY, CRASH (the writer threw) or LOAD.
 # A disagreement that is not listed fails the test, and so does a listed case that now agrees or
 # disagrees in another way: remove or update its line. The build/differential-report.txt of a run
@@ -9,3 +9,38 @@
 # The cases are those of the default run: seed 1, about 1500 models sampled from the expression families (each
 # chosen by its description, so a model that stops being generated leaves the others in the sample) and the
 # random programs, and the whole statement family.
+
+# An array compared with a value that is no array: the bytecode calls an Arrays.equals(int[], Integer) that does not
+# exist and throws a NoSuchMethodError, and the sources call Arrays.equals and contentEquals, which take arrays only.
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: equalsStructurally int[] Double
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: notEqualsStructurally int[] String
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of long[][] equals String
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of long[][] equals Integer
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of long[][] equals Long
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of long[][] equals Float
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of long[][] equals Double
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[][] equals String
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[][] equals Integer
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[][] equals Long
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[][] equals Float
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[][] equals Double
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of Object[] equals String
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of Object[] equals Integer
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of Object[] equals Long
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of Object[] equals Float
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of Object[] equals Double
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[] equals String
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[] equals Integer
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[] equals Long
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[] equals Float
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: constant Object[] of String[] equals Double
+
+# An element of an array returned as an array of that element: no valid model, for which the bytecode throws a
+# ClassCastException. Kotlin has no cast of it to compile.
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: param array element int[]
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: param array element char[]
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: param array element String[]
+
+# The model names the test class DiffWriterParity, which is package-private: a public class cannot expose it in Kotlin,
+# nor can one of another package name it in Java.
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: varargs reference bound to a field reads it where it is created
