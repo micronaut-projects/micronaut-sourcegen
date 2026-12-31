@@ -162,11 +162,8 @@ private fun KotlinWriteContext.selectingType(
     if (isNullLiteral(value) || smartCastKey(value)?.let { scope.isSmartCast(it) } == true) {
         return null
     }
-    val results = resultsOf(withoutUnwrittenCasts(value))
-    if (results.none(::canBeNullLiteral)) {
-        return sourceTypeOf(value, methodDef, objectDef)
-    }
-    return results.filterNot(::isNullLiteral).map { selectingType(it, methodDef, objectDef, scope) }.distinct().singleOrNull()
+    return if (resultsInNull(value)) resultTypes(withoutUnwrittenCasts(value), methodDef, objectDef).singleOrNull()
+        else sourceTypeOf(value, methodDef, objectDef)
 }
 
 /**
@@ -340,7 +337,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
  * the type is nullable, and the value is written as it is and not asserted.
  */
 private fun KotlinWriteContext.selectedAs(argument: Argument, type: TypeDef): Pair<CodeBlock, TypeDef> = with(argument) {
-    val nullable = (value.type().isNullable || canBeNullLiteral(value)) && call.sameArityTypes != null
+    val nullable = (value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)) && call.sameArityTypes != null
         && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
     castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)) to
         if (nullable) type.makeNullable() else type

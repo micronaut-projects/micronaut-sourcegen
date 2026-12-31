@@ -182,6 +182,7 @@ class ArgumentOverloadTest {
                 val case = ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, StatementDef.multi(
                     it.flag.isTrue.doIf(nullValue().returning()), FIVE.returning()))
                 constant(1).asExpressionSwitch(TypeDef.OBJECT, mapOf(constant(1) to case), FIVE) },
+            argument("FieldOfALongConditionalOrNull") { either(it.flag, it.held, nullValue(), LONG) },
             argument("FieldItChecksOrNull") { either(it.held.instanceOf(LONG), it.held, nullValue()) },
             checked("CheckedField") { it.held },
             checked("CheckedFieldCastToObject") { it.held.cast(TypeDef.OBJECT) },

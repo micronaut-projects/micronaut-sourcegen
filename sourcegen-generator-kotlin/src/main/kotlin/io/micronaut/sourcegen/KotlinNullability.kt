@@ -429,17 +429,25 @@ private fun KotlinWriteContext.branchesType(
  */
 internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): TypeDef {
     val conditional = withoutUnwrittenCasts(value)
-    val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
-    if (results.isEmpty()) {
+    val types = resultTypes(conditional, methodDef, objectDef)
+    if (types.isEmpty()) {
         return sourceTypeOf(value, methodDef, objectDef)
     }
     val type = conditional.type()
-    if (conditional is IfElse && primitiveOf(type) != null) {
+    // A result of a switch that is no such number leaves the switch of a box wider than its type
+    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
+}
+
+/** The different types the results of a conditional or a switch are written as, without `null`: none of another value. */
+internal fun KotlinWriteContext.resultTypes(conditional: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): List<TypeDef> {
+    val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
+    val type = conditional.type()
+    if (conditional is IfElse && results.isNotEmpty() && primitiveOf(type) != null) {
         // Its branches are converted
-        return type
+        return listOf(type)
     }
     // Kotlin has one type for a primitive and its box
-    val types = results.map {
+    return results.map {
         val cast = when (conditional) {
             is IfElse -> castsBranch(it, TypeHierarchy.unwrap(type))
             is SwitchYieldCase -> yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
@@ -448,8 +456,6 @@ internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: 
         // Written converted: the int of a `Long` switch is a long
         if (cast || isTypedResult(it, type, methodDef, objectDef)) type else receiverTypeOf(KotlinConversions.coerce(it, type), methodDef, objectDef)
     }.distinctBy { primitiveOf(it) ?: TypeHierarchy.unwrap(it) }
-    // A result of a switch that is no such number leaves the switch of a box wider than its type
-    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
 }
 
 /** The results of a conditional or a switch expression, or of a case that yields; none of another value. */

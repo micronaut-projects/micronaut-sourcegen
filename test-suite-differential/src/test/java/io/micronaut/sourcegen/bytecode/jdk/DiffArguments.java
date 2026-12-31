@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 
 import static io.micronaut.sourcegen.model.ExpressionDef.constant;
@@ -116,6 +117,8 @@ final class DiffArguments {
                 Map.of(constant(1), new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, StatementDef.multi(
                     v.flag.isTrue().doIf(nullValue().returning()), result.apply(v).returning()))), result.apply(v)));
         });
+        arguments.put("Integer parameter it checks or itself", v -> new ExpressionDef.IfElse(
+            v.integer.instanceOf(ClassTypeDef.of(Integer.class)), v.integer, v.integer, INTEGER));
         return arguments;
     }
 
@@ -141,9 +144,11 @@ final class DiffArguments {
         return arguments;
     }
 
-    /** An argument of the methods and constructors that take an {@code Object} and have overloads that take the box. */
+    /** An argument of a method that takes an {@code Object}, and of the methods and a constructor that have overloads. */
     private static void overloads(DiffModels m, String name, List<Object[]> inputs, Context context, Expression argument) {
         List<TypeDef> object = List.of(TypeDef.OBJECT);
+        added(m, name + " to a method", TypeDef.OBJECT, inputs, context, v ->
+            ClassTypeDef.of(Objects.class).invokeStatic("toString", object, TypeDef.STRING, argument.apply(v)));
         added(m, name + " to a method overloaded for boxes", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.invokeStatic("boxes", object, TypeDef.STRING, argument.apply(v)));
         added(m, name + " to a method overloaded for primitives", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.invokeStatic("primitives", object, TypeDef.STRING, argument.apply(v)));
         added(m, name + " to a constructor", TypeDef.OBJECT, inputs, context, v -> OVERLOADS.instantiate(object, argument.apply(v)).invoke("constructor", TypeDef.STRING));
