@@ -89,7 +89,7 @@ final class DiffArguments {
             contexts(cls).forEach((context, body) -> checkedValues().forEach((name, argument) ->
                 overloads(m, name + ", " + context + " " + cls.getSimpleName(), INPUTS, body, argument)));
         }
-        fieldsOfOtherTypes(m);
+        numbersAndArrays(m);
         inferred(m);
     }
 
@@ -156,18 +156,24 @@ final class DiffArguments {
             .invoke("second", List.of(TypeDef.Primitive.INT, TypeDef.OBJECT), TypeDef.STRING, List.of(constant(1), argument.apply(v))));
     }
 
-    /** A checked field of a number that is converted to a primitive, and one of an array that is spread. */
-    private static void fieldsOfOtherTypes(DiffModels m) {
+    /** A checked number that is converted to a primitive, and a checked field of an array that is spread. */
+    private static void numbersAndArrays(DiffModels m) {
         TypeDef number = TypeDef.of(Number.class);
         List<TypeDef> aLong = List.of(TypeDef.Primitive.LONG);
         for (Class<?> cls : List.of(Integer.class, Long.class)) {
             contexts(cls).forEach((name, context) -> {
-                String id = "number field, " + name + " " + cls.getSimpleName();
-                added(m, id + " to an overload of a primitive", number, inputs(5, 6L), context, v ->
-                    OVERLOADS.invokeStatic("primitives", aLong, TypeDef.STRING, v.held));
-                added(m, id + " to a primitive", number, inputs(5, 6L), context, v -> ClassTypeDef.of(String.class).invokeStatic("valueOf", aLong,
-                    TypeDef.STRING, ClassTypeDef.of(Long.class).invokeStatic("signum", aLong, TypeDef.Primitive.INT, v.held)));
-                added(m, id + " to an overload of its type", number, inputs(5, 6L), context, v ->
+                Map<String, Expression> numbers = new LinkedHashMap<>();
+                numbers.put("number field", Values::held);
+                numbers.put("parameter", Values::value);
+                numbers.put("conditional of a number field", v -> new ExpressionDef.IfElse(v.flag.isTrue(), v.held, v.held, number));
+                numbers.forEach((argument, value) -> {
+                    String id = argument + ", " + name + " " + cls.getSimpleName();
+                    added(m, id + " to an overload of a primitive", number, inputs(5, 6L), context, v ->
+                        OVERLOADS.invokeStatic("primitives", aLong, TypeDef.STRING, value.apply(v)));
+                    added(m, id + " to a primitive", number, inputs(5, 6L), context, v -> ClassTypeDef.of(String.class).invokeStatic("valueOf",
+                        aLong, TypeDef.STRING, ClassTypeDef.of(Math.class).invokeStatic("abs", aLong, TypeDef.Primitive.LONG, value.apply(v))));
+                });
+                added(m, "number field, " + name + " " + cls.getSimpleName() + " to an overload of its type", number, inputs(5, 6L), context, v ->
                     OVERLOADS.invokeStatic("boxes", List.of(TypeDef.OBJECT), TypeDef.STRING, v.held));
             });
         }

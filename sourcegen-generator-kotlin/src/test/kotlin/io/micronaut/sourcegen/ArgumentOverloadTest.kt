@@ -109,6 +109,21 @@ class ArgumentOverloadTest {
         })
     }
 
+    /** A checked number is converted to a primitive, which selects the overload, and is no box of it. */
+    @Test
+    fun checkedParameterIsConvertedToAPrimitive() {
+        val long = TypeDef.Primitive.LONG
+        for ((name, type) in mapOf("Object" to TypeDef.OBJECT, "Number" to TypeDef.of(Number::class.java))) {
+            for ((cast, argument) in mapOf<String, (ExpressionDef) -> ExpressionDef>("" to { it }, "Cast" to { it.cast(type) })) {
+                assertEquals(5L, runMethod("test.Checked$name$cast", TypeDef.OBJECT, listOf(type), -5) { _, (value) ->
+                    value.cast(INTEGER).newLocal("before") {
+                        ClassTypeDef.of(Math::class.java).invokeStatic("abs", listOf(long), long, argument(value)).returning()
+                    }
+                })
+            }
+        }
+    }
+
     /** Runs the method of a class with a final field of the type, which holds the value. */
     private fun runWithField(type: TypeDef, value: Any, body: (VariableDef) -> StatementDef): Any? {
         val field = FieldDef.builder("held", type).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()

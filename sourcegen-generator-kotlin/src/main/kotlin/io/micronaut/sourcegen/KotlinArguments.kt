@@ -239,15 +239,16 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
         }
     }
 
-    /** Whether the value is passed as it is, to a parameter that is no primitive, which the value would be converted to. */
-    val passedAsReference: Boolean get() = passed === value && parameterKind !is TypeDef.Primitive
+    /** Whether the value is converted to the primitive of the parameter, which selects the overload. */
+    val convertsToPrimitive: Boolean get() = parameterKind is TypeDef.Primitive
+        && (passed !== value || primitiveConversion(parameterKind, sourceType) != null)
 
     /**
      * Whether an earlier check or cast smart cast the value, so that it has to be cast to select the overload the model
      * calls: a parameter, a local, or a field that nothing else casts, which Kotlin smart casts where it is a `val`.
      */
-    val selectsBySmartCast: Boolean get() = smartCast != null
-        || passedAsReference && smartCastKey(value)?.let { scope.isSmartCast(it) } == true
+    val selectsBySmartCast: Boolean get() = !convertsToPrimitive
+        && (smartCast != null || passed === value && smartCastKey(value)?.let { scope.isSmartCast(it) } == true)
 }
 
 /** The rules of an argument, in order: the first that writes it applies, and the last writes any. */
@@ -337,7 +338,9 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
  * the type is nullable, and the value is written as it is and not asserted.
  */
 private fun KotlinWriteContext.selectedAs(argument: Argument, type: TypeDef): Pair<CodeBlock, TypeDef> = with(argument) {
-    val nullable = (value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)) && call.sameArityTypes != null
+    // An element of varargs can be of a primitive, where the array takes null
+    val nullable = !type.isPrimitive && call.sameArityTypes != null
+        && (value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope))
         && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
     castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)) to
         if (nullable) type.makeNullable() else type
@@ -348,11 +351,11 @@ private fun KotlinWriteContext.selectedAs(argument: Argument, type: TypeDef): Pa
  * parameter keeps the overload the model calls. It can check them itself: `if (p is Long) p else null`.
  */
 private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || vararg || value !is IfElse && value !is Switch) {
+    if (parameterType == null || convertsToPrimitive || vararg || value !is IfElse && value !is Switch) {
         return null
     }
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
-    if (!smartCast && (!passedAsReference || !resultsInSmartCast(value, scope))) {
+    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))) {
         return null
     }
     val (operand, type) = selectedAs(argument, parameterType)
