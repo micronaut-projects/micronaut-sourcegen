@@ -482,6 +482,18 @@ private fun KotlinWriteContext.renderCast(
         // `null as String` always throws: the cast only names the type, as for an overload
         return CodeBlock.of("null as %T", asType(castType, objectDef, methodDef).copy(nullable = true))
     }
+    return renderReferenceCast(objectDef, methodDef, scope, exp, castType, rendered)
+}
+
+/** A reference written as a value of the type, which no conversion makes of it. */
+private fun KotlinWriteContext.renderReferenceCast(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    exp: ExpressionDef,
+    castType: TypeDef,
+    rendered: CodeBlock
+): CodeBlock {
     if (exp is Cast && KotlinConversions.unboxed(exp.type) == TypeHierarchy.unwrap(castType)) {
         // Cast to the box already
         return rendered
