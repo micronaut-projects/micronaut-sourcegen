@@ -42,8 +42,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static io.micronaut.sourcegen.JavaCasts.collapseNestedCasts;
 import static io.micronaut.sourcegen.JavaCasts.isNullLiteral;
@@ -520,8 +520,8 @@ final class JavaConversionRules {
             return !withNull && promotes(types);
         }
         // Also a nullable or an annotated box
-        Stream<TypeDef.Primitive> unboxed = types.stream().map(type -> unboxedOf(TypeHierarchy.unwrap(type)));
-        return withNull || (expression instanceof ExpressionDef.Switch ? unboxed.anyMatch(primitive::equals) : unboxed.allMatch(primitive::equals));
+        Predicate<TypeDef> boxed = type -> primitive.equals(unboxedOf(TypeHierarchy.unwrap(type)));
+        return withNull || (expression instanceof ExpressionDef.Switch ? types.stream().anyMatch(boxed) : types.stream().allMatch(boxed));
     }
 
     /**
