@@ -347,11 +347,15 @@ class ArgumentOverloadTest {
                 ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, field,
                     ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference))
             })
-            assertEquals("variable", runMethod("test.FixedParameter${type.simpleName}", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
-                StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
-                    ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, value,
-                        ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference)).returning())
-            })
+            val arguments = mapOf<String, (ExpressionDef) -> ExpressionDef>("Parameter" to { it },
+                "Conditional" to { either(it.instanceOf(STRING_TYPE), it, it, sequence) })
+            for ((kind, argument) in arguments) {
+                assertEquals("variable", runMethod("test.Fixed$kind${type.simpleName}", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
+                    StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                        ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, argument(value),
+                            ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference)).returning())
+                })
+            }
         }
     }
 

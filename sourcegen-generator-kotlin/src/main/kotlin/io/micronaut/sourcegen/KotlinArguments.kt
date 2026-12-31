@@ -463,7 +463,7 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
         || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))) {
         return null
     }
-    val (operand, type) = selectedAs(argument, if (smartCast) castType!! else modeledType(argument))
+    val (operand, type) = selectedAs(argument, if (smartCast && explicitTypeArgument(argument) == null) castType!! else modeledType(argument))
     CodeBlock.of(CAST_FORMAT, operand, type)
 }
 
