@@ -68,7 +68,12 @@ internal fun KotlinWriteContext.renderMethodArguments(
 ): CodeBlock {
     val arguments = argumentsOf(callOf(objectDef, methodDef, scope, owner, callMethod.name, callMethod, callMethod.parameters.map { it.type }, values))
     val builder = CodeBlock.builder()
-    arguments.firstNotNullOfOrNull { explicitTypeArgument(it) }?.let { builder.add("<%T>", asType(it, objectDef, methodDef)) }
+    arguments.firstNotNullOfOrNull { argument -> explicitTypeArgument(argument)?.let { argument to it } }?.let { (argument, type) ->
+        // The others are inferred
+        builder.add("<%L>", argument.call.declaredVariables(this).map { name ->
+            if (name == argument.call.inferredVariable(argument.index)) CodeBlock.of("%T", asType(type, objectDef, methodDef)) else CodeBlock.of("_")
+        }.joinToCode(", "))
+    }
     return builder.add("(").add(renderArguments(arguments)).add(")").build()
 }
 
@@ -86,7 +91,7 @@ private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeB
 private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef? = with(argument) {
     val variable = call.inferredVariable(index)
     if (variable == null || !selectsBySmartCast && !resultsInSmartCast(value, scope) || !satisfiesBounds(argument) || !overloadTakes(argument, valueType)
-        || !declaresOneVariable(call.owner, objectDef, call.methodName!!, call.sameArityTypes!!)) {
+        || variable !in call.declaredVariables(this@explicitTypeArgument)) {
         return null
     }
     call.values.indices.mapNotNull { other -> fixedType(call.declaredTypes!![other], call.values[other].type(), variable) }.distinct().singleOrNull()
@@ -94,6 +99,9 @@ private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef
         ?.takeIf { type -> type == TypeDef.OBJECT || call.values.indices.none { other ->
             call.inferredVariable(other) == variable && !satisfiesBound(type, call.values[other].type(), objectDef, methodDef) } }
 }
+
+private fun Call.declaredVariables(context: KotlinWriteContext): List<String> =
+    context.declaredVariables(owner, objectDef, methodName!!, sameArityTypes!!)
 
 /** The type argument the type of a value has where the declared one names the variable: the `String` of a `List<String>`. */
 private fun fixedType(declared: TypeDef, type: TypeDef, variable: String): TypeDef? {
@@ -291,7 +299,7 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
             // nullable would throw, but of constants, which are no null
             val parameterType = parameterType!!
             value.cast(if (call.generated || parameterType.isPrimitive || resultsInValues(value) || KotlinJavaMappings.isKotlinBuiltIn(call.owner)
-                || isKotlinClass(call.owner) && !declaresNullableParameter(call.owner, call.methodName, call.sameArityTypes!!, index)) parameterType
+                || isKotlinClass(call.owner) && declaresNullableParameter(call.owner, call.methodName, call.sameArityTypes!!, index) != true) parameterType
                 else parameterType.makeNullable())
         }
     }
@@ -392,12 +400,12 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
 
 /**
  * The type a value is passed as that Kotlin knows more of: the model's, of which a variable of the invoked method is
- * inferred, where no overload takes a value of it, or another parameter fixes the variable.
+ * inferred, where no overload takes a value of it, or the call names the type argument.
  */
 private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(argument) {
     val variable = call.inferredVariable(index)
     if (variable != null && satisfiesBounds(argument)
-        && (fixesVariable(call.declaredTypes.orEmpty(), variable) || !overloadTakes(argument, valueType))) valueType else castType!!
+        && (!overloadTakes(argument, valueType) || explicitTypeArgument(argument) != null)) valueType else castType!!
 }
 
 /** Whether another overload takes a value of the type as the argument. */
@@ -598,10 +606,14 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
     }
 }
 
-/** Whether a value is the result of a call that can be null, and the parameter takes none. */
+/**
+ * Whether a value is the result of a call that can be null, and the parameter takes none, or is one of a Kotlin function
+ * nothing is known of: it would not compile, where the one of a Java method takes both.
+ */
 private fun KotlinWriteContext.isRefusedResult(argument: Argument, converted: ExpressionDef): Boolean = with(argument) {
     !vararg && valueType.isNullable && (converted is InvokeInstanceMethod || converted is InvokeStaticMethod)
-        && call.inferredVariable(index) == null && takesNull(argument) == false
+        && call.inferredVariable(index) == null
+        && !(takesNull(argument) ?: !(KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup())))
 }
 
 /**

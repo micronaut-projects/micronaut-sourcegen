@@ -335,30 +335,39 @@ internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup
 }
 
 /**
- * Whether a parameter of a compiled Kotlin function or constructor is declared nullable. The metadata is read by kotlin-reflect
- * where the processor has it, which is looked up by name: it is no dependency of the generator.
+ * Whether a parameter of a compiled Kotlin function or constructor is declared nullable, or `null` where that is not known. The
+ * metadata is read by kotlin-reflect where the processor has it, which is looked up by name: it is no dependency of the
+ * generator. Whether one of a type variable is null depends on what it is inferred of. A method it inherits of a Java class
+ * says so by its annotations.
  */
-@Suppress("NO_REFLECTION_IN_CLASS_PATH")
 internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int,
-                                       lookup: TypeLookup = TypeLookup.reflective()): Boolean {
-    val name = owner?.name ?: return false
-    val type = lookup.loadClass(name) ?: return false
+                                       lookup: TypeLookup = TypeLookup.reflective()): Boolean? {
+    val name = owner?.name ?: return null
+    val type = lookup.loadClass(name) ?: return null
     return try {
         val erased = erasedNames(parameterTypes)
         val named = executablesOf(type, methodName).filter { it.parameterCount == erased.size }
         // The overload of the signature, or each where the signature is of none
         val candidates = named.filter { method -> method.parameterTypes.map { it.typeName } == erased }.ifEmpty { named }
-        candidates.isNotEmpty() && candidates.all { method ->
-            // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
-            val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
-                .getMethod("getKotlinFunction", method.javaClass)
-                .invoke(null, method) as? kotlin.reflect.KFunction<*>
-            val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
-            parameters != null && parameters.size == erased.size && parameters[index].type.isMarkedNullable
-        }
+        val nullable = candidates.map { method ->
+            if (method.declaringClass.isAnnotationPresent(Metadata::class.java)) declaresNullableParameter(method, index) else annotationsAllowNull(method, index)
+        }.distinct()
+        // Not nullable where one of several is not
+        if (false in nullable) false else nullable.singleOrNull()
     } catch (e: Throwable) {
-        false
+        null
     }
+}
+
+@Suppress("NO_REFLECTION_IN_CLASS_PATH")
+private fun declaresNullableParameter(method: java.lang.reflect.Executable, index: Int): Boolean? {
+    // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
+    val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
+        .getMethod("getKotlinFunction", method.javaClass)
+        .invoke(null, method) as? kotlin.reflect.KFunction<*>
+    val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
+    val type = parameters?.takeIf { it.size == method.parameterCount }?.get(index)?.type ?: return null
+    return if (type.isMarkedNullable) true else if (type.classifier is kotlin.reflect.KTypeParameter) null else false
 }
 
 /**

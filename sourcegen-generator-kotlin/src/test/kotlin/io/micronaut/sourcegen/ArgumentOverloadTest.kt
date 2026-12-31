@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
+import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
@@ -257,7 +258,7 @@ class ArgumentOverloadTest {
     @Test
     fun nullIsPassedThroughAGeneratedMethod() {
         val variable = TypeDef.variable("T")
-        val definition = ClassDef.builder("test.Identity").addModifiers(Modifier.PUBLIC)
+        val definitionBuilder = ClassDef.builder("test.Identity").addModifiers(Modifier.PUBLIC)
             .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
                 .addParameter("value", variable).returns(variable).build { _, (value) -> value.returning() })
             .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
@@ -267,17 +268,24 @@ class ArgumentOverloadTest {
                     listOf(either(flag, constant("text"), nullValue()))).returning() })
             .addMethod(MethodDef.builder("consume").addModifiers(Modifier.PUBLIC)
                 .addParameter("value", TypeDef.OBJECT).returns(TypeDef.OBJECT).build { _, (value) -> value.returning() })
-            .addMethod(MethodDef.builder("consumed").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
-                .build { self, _ -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(
-                    self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
-                        listOf(either(ExpressionDef.trueValue(), constant("text"), nullValue()))))).returning() })
-            .build()
+        val consumers = mapOf<String, (VariableDef.This, ExpressionDef) -> ExpressionDef>(
+            "generated" to { self, value -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(value)) },
+            "compiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
+            "nullable" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("accept", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) }
+        )
+        for ((name, consume) in consumers) {
+            definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
+                .build { self, (flag) -> consume(self, self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
+                    listOf(either(flag, constant("text"), nullValue())))).returning() })
+        }
+        val definition = definitionBuilder.build()
         compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
-            for ((flag, expected) in mapOf(true to "text", false to null)) {
-                assertEquals(expected, cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag))
+            fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
+            assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
+            for ((name, thrown) in mapOf("generated" to NullPointerException::class.java, "compiled" to NullPointerException::class.java, "nullable" to "null")) {
+                assertEquals(listOf("text", thrown), listOf(outcome(name, true), outcome(name, false)), name)
             }
-            assertEquals("text", cls.getMethod("consumed").invoke(cls.getConstructor().newInstance()))
         }
     }
 
@@ -335,6 +343,15 @@ class ArgumentOverloadTest {
         assertEquals("variable", taken("Covariant") { _, field ->
             ClassTypeDef.of(Generics::class.java).invokeStatic("covariant", listOf(TypeDef.OBJECT, strings), STRING_TYPE, field,
                 ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))
+        })
+        assertEquals("variable", taken("Listed") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("listed", listOf(TypeDef.OBJECT, strings), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))
+        })
+        val sequences = TypeDef.parameterized(AtomicReference::class.java, CharSequence::class.java)
+        assertEquals("variables", taken("TwoVariables") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("two", listOf(TypeDef.OBJECT, sequences, TypeDef.OBJECT), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("reference", sequences), constant("last"))
         })
         assertEquals("variable", runMethod("test.CovariantParameter", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
             StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
@@ -567,6 +584,9 @@ class ArgumentOverloadTest {
             @JvmStatic fun covariant(@Suppress("unused") value: CharSequence, @Suppress("unused") other: Collection<Int>): String = "CharSequence"
             @JvmStatic fun <T> listed(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
             @JvmStatic fun listed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: List<String>): String = "CharSequence"
+            @JvmStatic fun consume(value: Any): Any = value
+            @JvmStatic fun <R, T> two(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>, @Suppress("unused") last: R): String = "variables"
+            @JvmStatic fun two(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<CharSequence>, @Suppress("unused") last: Any): String = "CharSequence"
             @JvmStatic fun other(): AtomicReference<Any> = AtomicReference("other")
             @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
             @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"
