@@ -276,6 +276,35 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A checked field of a type that an overload takes is passed to the method of a variable, whether it is generated or compiled. */
+    @Test
+    fun checkedFieldSelectsTheMethodOfAVariable() {
+        val sequence = ClassTypeDef.of(CharSequence::class.java)
+        val held = FieldDef.builder("held", sequence).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()
+        fun taken(owner: String, call: (VariableDef.This, ExpressionDef) -> ExpressionDef): Any? {
+            val definition = ClassDef.builder("test.Checked$owner").addModifiers(Modifier.PUBLIC).addField(held)
+                .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("held", sequence)
+                    .build { self, (value) -> self.field(held).assign(value) })
+                .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.variable("T"))
+                    .addParameter("value", TypeDef.variable("T")).returns(STRING_TYPE).build { _, _ -> constant("variable").returning() })
+                .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                    .addParameter("value", sequence).returns(STRING_TYPE).build { _, _ -> constant("CharSequence").returning() })
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(STRING_TYPE).build { self, _ -> StatementDef.multi(
+                    self.field(held).instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                    call(self, self.field(held)).returning()) })
+                .build()
+            return compile(definition).use { loader ->
+                val cls = loader.loadClass(definition.name)
+                cls.getMethod("run").invoke(cls.getConstructor(CharSequence::class.java).newInstance("text"))
+            }
+        }
+        val parameter = listOf(TypeDef.OBJECT)
+        assertEquals("variable", taken("Generated") { self, field -> self.invoke("pick", parameter, STRING_TYPE, listOf(field)) })
+        assertEquals("variable", taken("Compiled") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("pick", parameter, STRING_TYPE, field)
+        })
+    }
+
     /** The method whose result is null is told from an overload that takes any value, where its parameter names the variable without its bound. */
     @Test
     fun resultOfAMethodOfABoundedVariableIsNullable() {
@@ -476,6 +505,8 @@ class ArgumentOverloadTest {
             @JvmStatic fun <T : Number> named(number: T, value: Any?): String = "Number $value"
             @JvmStatic fun named(number: Any, value: Any): String = "Any $value"
             @JvmStatic fun <T : Number> named(number: T, value: Long?): String = "Long $value"
+            @JvmStatic fun <T> pick(@Suppress("unused") value: T): String = "variable"
+            @JvmStatic fun pick(@Suppress("unused") value: CharSequence): String = "CharSequence"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
     }
