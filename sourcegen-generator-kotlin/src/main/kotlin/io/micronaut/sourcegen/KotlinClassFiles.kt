@@ -71,20 +71,13 @@ private fun methodOf(executable: Executable): MethodModel? {
         is Constructor<*> -> "<init>" to MethodType.methodType(Void.TYPE, executable.parameterTypes)
     }
     val descriptor = type.descriptorString()
-    return FILES.get(executable.declaringClass).model?.methods()
+    return fileOf(executable.declaringClass)?.methods()
         ?.firstOrNull { it.methodName().equalsString(name) && it.methodType().equalsString(descriptor) }
 }
 
-/** The file of a class, where it has one that can be read. */
-private class CompiledFile(val model: ClassModel?)
-
-private val FILES = object : ClassValue<CompiledFile>() {
-    override fun computeValue(type: Class<*>): CompiledFile {
-        val bytes = type.getResourceAsStream("/${type.name.replace('.', '/')}.class")?.use { it.readBytes() }
-        return CompiledFile(try {
-            bytes?.let { ClassFile.of().parse(it) }
-        } catch (e: IllegalArgumentException) {
-            null
-        })
-    }
+/** The file of a class, where it has one that can be read. It is read each time: a model is parsed as it is used, by one thread. */
+private fun fileOf(type: Class<*>): ClassModel? = try {
+    type.getResourceAsStream("/${type.name.replace('.', '/')}.class")?.use { ClassFile.of().parse(it.readBytes()) }
+} catch (e: IllegalArgumentException) {
+    null
 }

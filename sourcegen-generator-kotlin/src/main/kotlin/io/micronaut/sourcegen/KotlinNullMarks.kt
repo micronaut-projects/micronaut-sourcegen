@@ -30,15 +30,15 @@ import java.lang.reflect.Executable
  * Whether the parameters of a method take null, as Kotlin sees them.
  */
 
-private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull")
-private val NULLABLE = setOf("Nullable", "CheckForNull")
+private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull", "NonNullDecl", "NonNullType", "RecentlyNonNull")
+private val NULLABLE = setOf("Nullable", "CheckForNull", "PossiblyNull", "NullableDecl", "NullableType", "RecentlyNullable")
 
 /** The packages of the annotations Kotlin knows a nullable type and one that is not by, whatever its settings. */
 private val KOTLIN_NULLNESS_PACKAGES = setOf(
     "org.jspecify.annotations", "org.jetbrains.annotations", "javax.annotation", "jakarta.annotation", "lombok",
     "androidx.annotation", "android.annotation", "android.support.annotation", "com.android.annotations",
     "edu.umd.cs.findbugs.annotations", "io.reactivex.annotations", "io.reactivex.rxjava3.annotations",
-    "org.checkerframework.checker.nullness.qual", "org.eclipse.jdt.annotation", "io.vertx.codegen.annotations"
+    "org.checkerframework.checker.nullness.qual", "org.checkerframework.checker.nullness.compatqual", "org.eclipse.jdt.annotation", "io.vertx.codegen.annotations"
 )
 private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
