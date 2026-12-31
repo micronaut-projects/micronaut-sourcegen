@@ -38,9 +38,21 @@ public final class JavaResults {
 
     public static final Object NOTHING = null;
 
+    @org.jspecify.annotations.Nullable
+    public static StringBuilder missing;
+
     /** A class with a field. */
     public static class Held {
         public String text = "text";
+        @org.jspecify.annotations.Nullable
+        public StringBuilder annotated;
+        /** The annotation is not there at runtime. */
+        @org.jetbrains.annotations.Nullable
+        public StringBuilder annotatedForCompiler;
+    }
+
+    /** A class that inherits the fields. */
+    public static final class Holding extends Held {
     }
 
     /** A number that is no int. */

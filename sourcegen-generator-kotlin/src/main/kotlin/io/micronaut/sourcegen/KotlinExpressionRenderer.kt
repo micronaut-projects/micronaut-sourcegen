@@ -242,14 +242,14 @@ private fun KotlinWriteContext.canBeNullReceiver(objectDef: ObjectDef?, methodDe
  */
 private fun KotlinWriteContext.isOfUnknownNullness(objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope, value: ExpressionDef): Boolean {
     val nullable = value.type().isNullable
-    val owner = when (value) {
+    val (owner, typedNullable) = when (value) {
         is ArrayElement -> return !nullable
-        is VariableDef.Field -> value.declaringType
-        is VariableDef.StaticField -> value.ownerType
-        else -> calleeOf(value, objectDef)?.first
+        is VariableDef.Field -> value.declaringType to (nullable || isDeclaredNullable(value.declaringType as? ClassTypeDef, value.name))
+        is VariableDef.StaticField -> value.ownerType to (nullable || isDeclaredNullable(value.ownerType, value.name))
+        else -> calleeOf(value, objectDef)?.first to isTypedNullable(value, nullable, objectDef)
     }
     return owner != null && loadedClass(owner, generationScope.typeLookup()) != null && isOfPlatformType(value, objectDef)
-        && !isMaybeNull(objectDef, methodDef, value, scope) && !(if (value is VariableDef) nullable else isTypedNullable(value, nullable, objectDef))
+        && !isMaybeNull(objectDef, methodDef, value, scope) && !typedNullable
 }
 
 /**

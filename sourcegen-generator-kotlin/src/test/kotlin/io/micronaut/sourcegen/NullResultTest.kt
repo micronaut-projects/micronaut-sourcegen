@@ -385,6 +385,31 @@ class NullResultTest {
         assertEquals(false, elements.hasNext())
     }
 
+    /** The annotation of a field of a Java class says that it can be null, where the model does not. */
+    @Test
+    fun annotatedFieldOfAJavaClassIsNullable() {
+        val builder = ClassTypeDef.of(StringBuilder::class.java)
+        val fields = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "annotated" to { it.field("annotated", builder) },
+            "annotatedForCompiler" to { it.field("annotatedForCompiler", builder) },
+            "missing" to { ClassTypeDef.of(JavaResults::class.java).getStaticField("missing", builder) }
+        )
+        for (held in listOf(JavaResults.Held(), JavaResults.Holding())) {
+            for ((name, field) in fields) {
+                for ((text, expected) in mapOf("text" to "texta", null to NullPointerException::class.java)) {
+                    held.annotated = text?.let(::StringBuilder)
+                    held.annotatedForCompiler = held.annotated
+                    JavaResults.missing = held.annotated
+                    val elements = listOf("a").iterator()
+                    assertEquals(expected, outcomeOf { runMethod("test.AnnotatedField", STRING_TYPE, listOf(ClassTypeDef.of(held.javaClass), ITERATOR), held, elements) { _, (value, iterator) ->
+                        field(value).invoke("append", listOf(TypeDef.OBJECT), builder, listOf(iterator.invoke("next", TypeDef.OBJECT))).invoke("toString", STRING_TYPE).returning()
+                    } }, "$name $text")
+                    assertEquals(false, elements.hasNext())
+                }
+            }
+        }
+    }
+
     /** A static field of a Java class is called as it is. */
     @Test
     fun staticFieldOfAJavaClassIsCalledAsItIs() {

@@ -26,12 +26,13 @@ import java.lang.classfile.AnnotationValue
 import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
+import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.lang.reflect.TypeVariable
 import java.util.Optional
 
 /*
- * Whether the parameters of a method take null, as Kotlin sees them.
+ * Whether the parameters of a method take null, and its result or a field can be null, as Kotlin sees them.
  */
 
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull", "NonNullDecl", "NonNullType", "RecentlyNonNull")
@@ -192,6 +193,18 @@ internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: Me
     }
 }
 
+/** Whether an annotation that Kotlin knows says that a field of a compiled class can be null. */
+internal fun KotlinWriteContext.isDeclaredNullable(owner: ClassTypeDef?, fieldName: String): Boolean {
+    val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
+    return try {
+        val fields = generateSequence(type) { it.superclass }.flatMap { it.declaredFields.asSequence() } + type.fields
+        fields.firstOrNull { it.name == fieldName }?.let { field -> knownNullness(annotationsOfField(field).mapNotNull { nullnessOf(it, field) }) } == true
+    } catch (e: LinkageError) {
+        // The type of a field is not there
+        false
+    }
+}
+
 /**
  * What an annotation says of a value.
  *
@@ -204,8 +217,8 @@ private class Nullness(val allowsNull: Boolean, val known: Boolean)
 private fun knownNullness(nullness: List<Nullness>): Boolean? =
     nullness.filter { it.known }.let { known -> if (known.isEmpty()) null else known.all { it.allowsNull } }
 
-/** What an annotation of a method or a parameter says, or `null` where it is another one. */
-private fun nullnessOf(annotation: Annotation, executable: Executable): Nullness? {
+/** What an annotation of a method, a parameter or a field says, or `null` where it is another one. */
+private fun nullnessOf(annotation: Annotation, member: Member): Nullness? {
     val name = nameOf(annotation)
     val allowsNull = when (name.substringAfterLast('.').substringAfterLast('$')) {
         in NULLABLE -> true
@@ -213,7 +226,7 @@ private fun nullnessOf(annotation: Annotation, executable: Executable): Nullness
         else -> null
     }
     // The `@NotNull` of a validated value says nothing of its type
-    return allowsNull?.takeUnless { !it && isConstraint(name, executable.declaringClass.classLoader) }
+    return allowsNull?.takeUnless { !it && isConstraint(name, member.declaringClass.classLoader) }
         ?.let { Nullness(it, name.substringBeforeLast('.', "") in KOTLIN_NULLNESS_PACKAGES) }
 }
 
