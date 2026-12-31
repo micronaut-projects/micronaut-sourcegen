@@ -515,6 +515,7 @@ class ArgumentOverloadTest {
             @JvmStatic fun reference(): AtomicReference<CharSequence> = AtomicReference("other")
             @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
             @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"
+            @JvmStatic fun fixed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<String>): String = "CharSequence"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
     }

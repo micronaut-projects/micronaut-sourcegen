@@ -350,10 +350,12 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
 
 /**
  * The type a value is passed as that Kotlin knows more of: the model's, of which a variable of the invoked method is
- * inferred, where no overload takes a value of it.
+ * inferred, where no overload takes a value of it, or another parameter fixes the variable.
  */
 private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(argument) {
-    if (call.inferredVariable(index) != null && satisfiesBounds(argument) && !overloadTakes(argument, valueType)) valueType else castType!!
+    val variable = call.inferredVariable(index)
+    if (variable != null && satisfiesBounds(argument)
+        && (fixesVariable(call.declaredTypes.orEmpty(), variable) || !overloadTakes(argument, valueType))) valueType else castType!!
 }
 
 /** Whether another overload takes a value of the type as the argument. */

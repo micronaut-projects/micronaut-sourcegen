@@ -68,10 +68,13 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
  */
 private fun infersNullable(method: MethodDef, index: Int): Boolean {
     val name = (TypeHierarchy.unwrap(method.parameters[index].type) as? TypeDef.TypeVariable)?.name
-    return method.typeVariables.any { it.name == name && it.bounds.isEmpty() }
-        && (method.parameters.map { it.type }.filter { TypeHierarchy.unwrap(it) !is TypeDef.TypeVariable } + method.returnType)
-            .none { type -> TypeOperations.mentionsVariable(type) { it == name } }
+    return method.typeVariables.any { it.name == name && it.bounds.isEmpty() } && !fixesVariable(method.parameters.map { it.type }, name)
+        && !TypeOperations.mentionsVariable(method.returnType) { it == name }
 }
+
+/** Whether one of the parameters fixes a variable of the method, whose type argument is not the common type of the values. */
+internal fun fixesVariable(parameterTypes: List<TypeDef>, name: String?): Boolean =
+    parameterTypes.any { type -> TypeHierarchy.unwrap(type) !is TypeDef.TypeVariable && TypeOperations.mentionsVariable(type) { it == name } }
 
 /** The names of the types of a signature as a class file has them: a variable is its first bound. */
 internal fun erasedNames(parameterTypes: List<TypeDef>): List<String> = parameterTypes.map { TypeHierarchy.erasedName(TypeOperations.erase(it)) }
