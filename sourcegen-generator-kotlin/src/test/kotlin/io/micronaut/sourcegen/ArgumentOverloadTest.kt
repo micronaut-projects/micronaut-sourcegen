@@ -252,6 +252,25 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The method whose result is null is told from an overload that takes any value, where its parameter names the variable without its bound. */
+    @Test
+    fun resultOfAMethodOfABoundedVariableIsNullable() {
+        val bounded = MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+            .addTypeVariable(TypeDef.variable("T", TypeDef.of(Number::class.java))).addParameter("value", TypeDef.variable("T"))
+            .returns(STRING_TYPE).build { _, _ -> nullValue().returning() }
+        val definition = ClassDef.builder("test.NamedVariable").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", TypeDef.OBJECT).returns(STRING_TYPE).build { _, _ -> constant("Object").returning() })
+            .addMethod(bounded)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(STRING_TYPE)
+                .build { self, _ -> self.invoke(bounded, FIVE).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            assertEquals(null, cls.getMethod("run").invoke(cls.getConstructor().newInstance()))
+        }
+    }
+
     /** A generated class passes null to a method it inherits of Java, whose overloads take primitives. */
     @Test
     fun nullIsPassedToAnInheritedMethod() {

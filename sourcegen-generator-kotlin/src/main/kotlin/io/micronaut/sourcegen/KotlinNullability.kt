@@ -267,13 +267,13 @@ internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes:
     val named = definition.methods.filter { declared ->
         (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name) && declared.parameters.size == parameterTypes.size
     }
-    val erased = parameterTypes.map { TypeHierarchy.erasedName(TypeOperations.erase(it), definition) }
-    val unbounded = parameterTypes.map { TypeHierarchy.erasedName(it, definition) }
-    return named.firstOrNull { declared ->
-        declared.parameters.map { TypeHierarchy.erasedName(
-            TypeOperations.erase(it.type, declared.typeVariables, TypeOperations.typeVariablesOf(definition)), definition) } == erased
-        // A variable the model names without its bounds
-    } ?: named.firstOrNull { declared -> declared.parameters.map { TypeHierarchy.erasedName(it.type, definition) } == unbounded }
+    return named.firstOrNull { declared -> declared.parameters.map { it.type } == parameterTypes } ?: named.firstOrNull { declared ->
+        // A variable the call names without its bounds has those the method declares
+        fun erased(types: List<TypeDef>) = types.map { type ->
+            TypeHierarchy.erasedName(TypeOperations.erase(type, declared.typeVariables, TypeOperations.typeVariablesOf(definition)), definition)
+        }
+        erased(declared.parameters.map { it.type }) == erased(parameterTypes)
+    }
 }
 
 /**
