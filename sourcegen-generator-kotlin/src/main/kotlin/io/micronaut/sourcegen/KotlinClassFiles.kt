@@ -40,12 +40,16 @@ internal fun annotationsOfResult(executable: Executable): List<Annotation> =
     methodOf(executable)?.ownAnnotations(TypeAnnotation.TargetType.METHOD_RETURN).orEmpty()
 
 /**
- * The annotations of a field of a class or of one of its supertypes, or `null` where no file has it. Reflection finds no field of a
- * class where the type of another one is not there.
+ * The annotations of a field of a class or of one of its supertypes, or `null` where no file has it, or where the file of a class
+ * that can hide it cannot be read. Reflection finds no field of a class where the type of another one is not there.
  */
-internal fun annotationsOfField(type: Class<*>, name: String): List<Annotation>? = withSupertypes(type)
-    .firstNotNullOfOrNull { declaring -> fileOf(declaring)?.fields()?.firstOrNull { it.fieldName().equalsString(name) } }
-    ?.ownAnnotations(TypeAnnotation.TargetType.FIELD)
+internal fun annotationsOfField(type: Class<*>, name: String): List<Annotation>? {
+    for (declaring in withSupertypes(type)) {
+        val fields = (fileOf(declaring) ?: return null).fields()
+        fields.firstOrNull { it.fieldName().equalsString(name) }?.let { return it.ownAnnotations(TypeAnnotation.TargetType.FIELD) }
+    }
+    return null
+}
 
 private fun withSupertypes(type: Class<*>): Sequence<Class<*>> =
     sequenceOf(type) + (listOfNotNull(type.superclass) + type.interfaces).asSequence().flatMap(::withSupertypes)
