@@ -353,7 +353,13 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
  * inferred, where no overload takes a value of it.
  */
 private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(argument) {
-    if (call.inferredVariable(index) != null && satisfiesBounds(argument) && !call.overloaded) valueType else castType!!
+    if (call.inferredVariable(index) != null && satisfiesBounds(argument) && !overloadTakes(argument, valueType)) valueType else castType!!
+}
+
+/** Whether another overload takes a value of the type as the argument. */
+private fun KotlinWriteContext.overloadTakes(argument: Argument, type: TypeDef): Boolean = with(argument) {
+    call.overloaded && OverloadRules.hasApplicableOverload(call.owner, generationScope.definitionOf(call.owner, objectDef), call.methodName!!,
+        call.sameArityTypes!!, call.selectingTypes.mapIndexed { other, selecting -> if (other == index) type else selecting }, generationScope)
 }
 
 /**

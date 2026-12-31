@@ -303,6 +303,11 @@ class ArgumentOverloadTest {
         assertEquals("variable", taken("Compiled") { _, field ->
             ClassTypeDef.of(Generics::class.java).invokeStatic("pick", parameter, STRING_TYPE, field)
         })
+        val reference = TypeDef.parameterized(AtomicReference::class.java, CharSequence::class.java)
+        assertEquals("variable", taken("Fixed") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("reference", reference))
+        })
     }
 
     /** The method whose result is null is told from an overload that takes any value, where its parameter names the variable without its bound. */
@@ -507,6 +512,9 @@ class ArgumentOverloadTest {
             @JvmStatic fun <T : Number> named(number: T, value: Long?): String = "Long $value"
             @JvmStatic fun <T> pick(@Suppress("unused") value: T): String = "variable"
             @JvmStatic fun pick(@Suppress("unused") value: CharSequence): String = "CharSequence"
+            @JvmStatic fun reference(): AtomicReference<CharSequence> = AtomicReference("other")
+            @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
+            @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
     }
