@@ -263,7 +263,7 @@ internal fun KotlinWriteContext.generatedReturnsNullable(owner: ClassTypeDef?, o
 }
 
 /** The method of a generated definition a call invokes, `<init>` for a constructor. */
-private fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? =
+internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? =
     definition.methods.firstOrNull { declared ->
         (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name)
             && declared.parameters.size == parameterTypes.size

@@ -35,6 +35,7 @@ import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.util.Collections
 import java.util.Objects
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
@@ -185,6 +186,45 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A generated class passes null to a method it inherits of Java, whose overloads take primitives. */
+    @Test
+    fun nullIsPassedToAnInheritedMethod() {
+        val definition = ClassDef.builder("test.Printer").addModifiers(Modifier.PUBLIC).superclass(ClassTypeDef.of(Printed::class.java))
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(STRING_TYPE)
+                .build { self, (flag) -> StatementDef.multi(
+                    self.invoke("print", listOf(TypeDef.OBJECT), TypeDef.VOID, listOf(either(flag, SIX, nullValue()))),
+                    self.invoke("text", STRING_TYPE).returning()) }).build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            for ((flag, expected) in mapOf(true to "6", false to "null")) {
+                assertEquals(expected, cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag))
+            }
+        }
+    }
+
+    /** A variable of the invoked method is inferred as the type the model gives a checked field, and not as its bound. */
+    @Test
+    fun variableIsInferredOfTheTypeOfACheckedField() {
+        val sequence = TypeDef.of(CharSequence::class.java)
+        val sequences = TypeDef.parameterized(List::class.java, CharSequence::class.java)
+        val field = FieldDef.builder("held", sequence).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()
+        val single = Collections::class.java.getMethod("singletonList", Any::class.java)
+        val conditionals = mapOf<String, (VariableDef) -> ExpressionDef>("Field" to { it },
+            "Conditional" to { ExpressionDef.IfElse(it.instanceOf(STRING_TYPE), it, it, sequence) })
+        for ((name, value) in conditionals) {
+            val definition = ClassDef.builder("test.Inferred$name").addModifiers(Modifier.PUBLIC).addField(field).addAllFieldsConstructor(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(sequences).build { self, _ ->
+                    val held = self.field(field)
+                    StatementDef.multi(held.instanceOf(STRING_TYPE).isFalse.doIf(nullValue().returning()),
+                        ClassTypeDef.of(Collections::class.java).invokeStatic(single, value(held)).returning())
+                }).build()
+            compile(definition).use { loader ->
+                val cls = loader.loadClass(definition.name)
+                assertEquals(listOf("text"), cls.getMethod("run").invoke(cls.constructors[0].newInstance("text")), name)
+            }
+        }
+    }
+
     /** The null of a Java method and of an element of an array is passed on, though Kotlin types neither as nullable. */
     @Test
     fun nullOfAPlatformTypeIsPassedOn() {
@@ -272,7 +312,7 @@ class ArgumentOverloadTest {
     }
 
     /** A class compiled from Kotlin that inherits a method of Java, which its metadata says nothing about. */
-    class Printed : PrintStream(ByteArrayOutputStream()) {
+    open class Printed : PrintStream(ByteArrayOutputStream()) {
         fun text(): String = out.toString()
     }
 

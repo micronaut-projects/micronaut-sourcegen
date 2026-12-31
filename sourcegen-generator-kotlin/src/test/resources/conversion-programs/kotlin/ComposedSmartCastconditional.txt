@@ -17,6 +17,6 @@ public open class ComposedSmartCastconditional {
 
   public open fun call(flag: Boolean, `value`: Any): String {
     ConversionProgramRegressionTest.Calls.serializable(`value` as Serializable)
-    return this.choose((if (flag) `value` else `value` as Any))
+    return this.choose(((if (flag) `value` else `value`) as Any))
   }
 }

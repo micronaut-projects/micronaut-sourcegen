@@ -341,15 +341,21 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
-    } ?: castType else castType
+    } ?: castType else if (smartCast == null) modeledType(argument) else castType
     val (operand, type) = selectedAs(argument, passedType)
     CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(type))
 }
 
+/** The type a value is passed as that Kotlin knows more of: the model's, of which a variable of the invoked method is inferred. */
+private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(argument) {
+    if (call.inferredVariable(index) != null && satisfiesBounds(argument)) valueType else castType!!
+}
+
 /**
  * The value and the type it is cast to for the overload it selects. Where the value can be null and the method takes it,
- * the type is nullable, and the value is written as it is and not asserted. The cast makes a conditional one of the type
- * where it applies to the last branch, and is not put in brackets: a `null` Kotlin does not know of is passed on.
+ * the type is nullable, and the value is written as it is and not asserted. Where Kotlin does not know that a result can be
+ * null and the method may not take it, the conditional is not put in brackets: the cast applies to its last result, which
+ * makes it one of the type, and does not throw on the others.
  */
 private fun KotlinWriteContext.selectedAs(
     argument: Argument,
@@ -359,7 +365,8 @@ private fun KotlinWriteContext.selectedAs(
     // An element of varargs can be of a primitive, where the array takes null
     val nullable = !type.isPrimitive && canBeNull(argument) && takesNull(argument) == true
     val operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
-    (if (castSplits(value)) addParentheses(operand) else operand) to if (nullable) name.copy(nullable = true) else name
+    val bare = !nullable && !castSplits(value) && anyResult(value) { isOfPlatformType(withoutUnwrittenCasts(it), objectDef) }
+    (if (bare) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
 }
 
 /** Whether a cast after the value applies to a part of it: to the 2 of `1 + 2`, also in the last branch of a conditional. */
@@ -395,7 +402,7 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
     if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope) || mayRefuseNull(argument))) {
         return null
     }
-    val (operand, type) = selectedAs(argument, castType!!)
+    val (operand, type) = selectedAs(argument, if (smartCast) castType!! else modeledType(argument))
     CodeBlock.of(CAST_FORMAT, operand, type)
 }
 
