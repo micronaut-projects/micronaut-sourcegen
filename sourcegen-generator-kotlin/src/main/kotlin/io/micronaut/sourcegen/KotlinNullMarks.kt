@@ -126,7 +126,7 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
 
 /** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
 internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
-    val nullness = annotationsOfParameter(executable, index).mapNotNull { nullnessOf(it, executable) }
+    val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable) }
     return knownNullness(nullness) ?: when {
         isNullMarked(executable) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library

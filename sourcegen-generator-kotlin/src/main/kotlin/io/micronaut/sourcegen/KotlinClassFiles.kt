@@ -40,22 +40,22 @@ internal fun annotationsOfResult(executable: Executable): List<Annotation> = met
         method.typeAnnotations { it.targetType() == TypeAnnotation.TargetType.METHOD_RETURN }
 }.orEmpty()
 
-/** The annotations of a parameter of a method or a constructor. */
-internal fun annotationsOfParameter(executable: Executable, index: Int): List<Annotation> = methodOf(executable)?.let { method ->
+/** The annotations of a parameter of a method or a constructor, or `null` where the file of its class cannot be read. */
+internal fun annotationsOfParameter(executable: Executable, index: Int): List<Annotation>? = methodOf(executable)?.let { method ->
     // The first parameters of a constructor can be ones the source does not have, which the file does not count
     val ofParameter = { parameters: List<List<Annotation>> -> parameters.getOrNull(index - (executable.parameterCount - parameters.size)).orEmpty() }
     method.annotations(Attributes.runtimeVisibleParameterAnnotations()) { ofParameter(it.parameterAnnotations()) } +
         method.annotations(Attributes.runtimeInvisibleParameterAnnotations()) { ofParameter(it.parameterAnnotations()) } +
         method.typeAnnotations { it is TypeAnnotation.FormalParameterTarget && it.formalParameterIndex() == index }
-}.orEmpty()
+}
 
 private fun <A : Attribute<A>> MethodModel.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
     findAttribute(attribute).map(annotations).orElse(emptyList())
 
-/** The annotations of the type at the target itself, not those of its elements or its type arguments. */
+/** The annotations of the type at the target itself, an inner one with its outer types, not those of its elements or its type arguments. */
 private fun MethodModel.typeAnnotations(isTarget: (TypeAnnotation.TargetInfo) -> Boolean): List<Annotation> {
     val ofTarget = { annotations: List<TypeAnnotation> ->
-        annotations.filter { isTarget(it.targetInfo()) && it.targetPath().isEmpty() }.map { it.annotation() }
+        annotations.filter { isTarget(it.targetInfo()) && it.targetPath().all { path -> path.typePathKind() == TypeAnnotation.TypePathComponent.Kind.INNER_TYPE } }.map { it.annotation() }
     }
     return annotations(Attributes.runtimeVisibleTypeAnnotations()) { ofTarget(it.annotations()) } +
         annotations(Attributes.runtimeInvisibleTypeAnnotations()) { ofTarget(it.annotations()) }

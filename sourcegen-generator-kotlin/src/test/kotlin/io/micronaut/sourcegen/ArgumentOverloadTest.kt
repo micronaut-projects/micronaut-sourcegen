@@ -543,6 +543,7 @@ class ArgumentOverloadTest {
             "NotNull" to "@Constraint $retained public @interface NotNull {}",
             "NonNull" to "$retained public @interface NonNull {}",
             "Nullable" to "$retained public @interface Nullable {}",
+            "Outer" to "public class Outer { public class Inner {} }",
             "When" to "public enum When { ALWAYS, MAYBE, NEVER, UNKNOWN }",
             "Qualifiers" to "public interface Qualifiers { $retained @interface Nonnull { When when() default When.ALWAYS; } }",
             "Annotated" to """public interface Annotated {
@@ -551,6 +552,7 @@ class ArgumentOverloadTest {
                 void validated(@NotNull Object value);
                 void compiler(@org.jetbrains.annotations.NotNull Object value);
                 void unannotated(Object value);
+                void inner(Outer.@org.jspecify.annotations.NonNull Inner value);
                 void element(java.util.List<@org.jspecify.annotations.NonNull Object> value);
                 void maybe(@Qualifiers.Nonnull(when = When.MAYBE) Object value);
                 void unknown(@Qualifiers.Nonnull(when = When.UNKNOWN) Object value);
@@ -564,7 +566,7 @@ class ArgumentOverloadTest {
             // Kotlin reads the annotation where its class is not there too
             Files.delete(directory.resolve("NonNull.class"))
             val methods = loader.loadClass("Annotated").methods.associate { it.name to annotationsAllowNull(it, 0) }
-            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "compiler" to false, "unannotated" to true, "element" to true,
+            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "compiler" to false, "unannotated" to true, "inner" to false, "element" to true,
                 "maybe" to true, "unknown" to true, "always" to null, "nullable" to true, "marked" to false,
                 "markedNullable" to false, "knownNullable" to true), methods)
         }
@@ -622,7 +624,13 @@ class ArgumentOverloadTest {
             "Owner" to "public class Owner { public static void take(java.util.List<Missing> value) {} }")
         withCompiledJava(sources) { directory, loader ->
             Files.delete(directory.resolve("Missing.class"))
-            assertEquals(true, annotationsAllowNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
+            val take = loader.loadClass("Owner").getMethod("take", List::class.java)
+            assertEquals(true, annotationsAllowNull(take, 0))
+        }
+        withCompiledJava(sources) { directory, loader ->
+            val take = loader.loadClass("Owner").getMethod("take", List::class.java)
+            Files.delete(directory.resolve("Owner.class"))
+            assertEquals(null, annotationsAllowNull(take, 0))
         }
     }
 
