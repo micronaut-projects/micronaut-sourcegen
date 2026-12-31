@@ -141,8 +141,10 @@ private fun KotlinWriteContext.callOf(
         OverrideResolver.receiverArguments(owner, objectDef, method, generationScope) - method.typeVariables.map { it.name }.toSet()
     }.orEmpty()
     val callee = CalleeBounds(callMethod?.typeVariables.orEmpty(), receiverArguments, false)
-    val generated = generationScope.definitionOf(owner, objectDef) != null
-    val declaredTypes = signature?.parameterTypes()?.takeIf { it.size == values.size } ?: sameArityTypes
+    val definition = generationScope.definitionOf(owner, objectDef)
+    val declaredTypes = signature?.parameterTypes()?.takeIf { it.size == values.size }
+        ?: definition?.let { declaredCallee(it, methodName.orEmpty(), sameArityTypes.orEmpty()) }?.parameters?.map { it.type }?.takeIf { it.size == values.size }
+        ?: sameArityTypes
     val selectingTypes = values.mapIndexed { index, value ->
         // A cast would throw on the `null` the method may take, so that the value is not cast for its overload
         if (resultsInNull(value) && sameArityTypes != null
@@ -153,9 +155,9 @@ private fun KotlinWriteContext.callOf(
         }
     }
     val overloaded = methodName != null && sameArityTypes != null && OverloadRules.hasApplicableOverload(
-        owner, generationScope.definitionOf(owner, objectDef), methodName, sameArityTypes, selectingTypes, generationScope)
+        owner, definition, methodName, sameArityTypes, selectingTypes, generationScope)
     return Call(objectDef, methodDef, scope, owner, methodName, callMethod, values, emittedTypes, sameArityTypes,
-        signature, varargs, callee, generated, receiverArguments, declaredTypes, selectingTypes, overloaded)
+        signature, varargs, callee, definition != null, receiverArguments, declaredTypes, selectingTypes, overloaded)
 }
 
 /**

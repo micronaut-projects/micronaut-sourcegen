@@ -20,6 +20,8 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.NullUnmarked;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.Arrays;
 import java.util.List;
 
@@ -143,6 +145,32 @@ public final class DiffOverloads {
         public static String notNull(Integer value) {
             return "Integer";
         }
+    }
+
+    /** Overloads that take null, as an annotation of values that are not null always says of others. */
+    public static final class Maybe {
+
+        private Maybe() {
+        }
+
+        public static String nullable(@Nonnull(when = When.MAYBE) Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String nullable(Integer value) {
+            return "Integer";
+        }
+    }
+
+    /** When a value is not null, as in the annotations of JSR 305. */
+    public enum When {
+        ALWAYS, MAYBE
+    }
+
+    /** The annotation of JSR 305. */
+    @Retention(RetentionPolicy.RUNTIME)
+    public @interface Nonnull {
+        When when() default When.ALWAYS;
     }
 
     /** Overloads that take no null, as their parameters say to the compiler alone. */

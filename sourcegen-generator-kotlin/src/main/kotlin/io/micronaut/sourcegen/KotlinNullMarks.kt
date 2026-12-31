@@ -20,6 +20,7 @@ import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
+import io.micronaut.sourcegen.model.TypeOperations
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
 
@@ -28,6 +29,7 @@ import java.lang.reflect.Executable
  */
 
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull")
+private val NULLABLE = setOf("Nullable", "CheckForNull")
 private val COMPILER_ANNOTATIONS = listOf("RuntimeInvisibleParameterAnnotations", "RuntimeInvisibleTypeAnnotations")
 private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
@@ -59,6 +61,9 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     }
 }
 
+/** The names of the types of a signature as a class file has them: a variable is its first bound. */
+internal fun erasedNames(parameterTypes: List<TypeDef>): List<String> = parameterTypes.map { TypeHierarchy.erasedName(TypeOperations.erase(it)) }
+
 /** The methods of a compiled class of the name, or its constructors. */
 internal fun executablesOf(type: Class<*>, methodName: String?): List<Executable> =
     if (methodName == null || methodName == MethodDef.CONSTRUCTOR) type.declaredConstructors.toList()
@@ -67,7 +72,7 @@ internal fun executablesOf(type: Class<*>, methodName: String?): List<Executable
 /** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where they cannot all be read. */
 private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
     val type = loadedClass(owner ?: return null, generationScope.typeLookup()) ?: return null
-    val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
+    val erased = erasedNames(parameterTypes)
     return try {
         val executable = executablesOf(type, methodName).firstOrNull { executable -> executable.parameterTypes.map { it.typeName } == erased }
         if (executable == null) true else annotationsAllowNull(executable, index)
@@ -79,15 +84,30 @@ private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, method
 
 /** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
 internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
-    val annotations = (executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index))
-        .map { it.annotationClass.java.simpleName }
+    val annotations = executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index)
+    val annotated = annotations.mapNotNull(::allowsNull)
     return when {
-        annotations.any { it in NOT_NULL } -> false
-        "Nullable" in annotations -> true
+        annotated.isNotEmpty() -> annotated.all { it }
         isNullMarked(executable) -> false
-        namesNotNull(executable.declaringClass) -> null
+        NAMES_NOT_NULL.get(executable.declaringClass) -> null
         else -> true
     }
+}
+
+/** Whether an annotation says that a value can be null, or `null` where it is another one. */
+private fun allowsNull(annotation: Annotation): Boolean? {
+    val type = annotation.annotationClass.java
+    return when (type.simpleName) {
+        in NULLABLE -> true
+        // `@Nonnull(when = When.MAYBE)` is of a value that can be null
+        in NOT_NULL -> type.declaredMethods.firstOrNull { it.name == "when" }?.let { it.invoke(annotation).toString() != "ALWAYS" } ?: false
+        else -> null
+    }
+}
+
+/** What [namesNotNull] read of the classes. */
+private val NAMES_NOT_NULL = object : ClassValue<Boolean>() {
+    override fun computeValue(type: Class<*>): Boolean = namesNotNull(type)
 }
 
 /**

@@ -197,6 +197,39 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The method that takes null is told from one of the same shape by the bound of its variable, to which it is erased. */
+    @Test
+    fun conditionalSelectsTheMethodOfABoundedVariable() {
+        val number = TypeDef.of(Number::class.java)
+        val variable = TypeDef.variable("T", number)
+        val named = MethodDef.builder("named").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(variable)
+            .addParameter("number", variable).addParameter("value", TypeDef.OBJECT).returns(STRING_TYPE).build()
+        for ((flag, expected) in mapOf(true to "Number 6", false to "Number null")) {
+            assertEquals(expected, runMethod("test.BoundedVariable", STRING_TYPE, listOf(TypeDef.Primitive.BOOLEAN), flag) { _, (isSix) ->
+                ClassTypeDef.of(Generics::class.java).invokeStatic(named, FIVE, either(isSix, SIX, nullValue())).returning()
+            })
+        }
+    }
+
+    /** A variable is inferred of the arguments of a generated method too, which the model calls by its erased signature. */
+    @Test
+    fun integerBesideALongStaysAnIntegerForAGeneratedMethod() {
+        for ((name, bound) in mapOf("Object" to TypeDef.OBJECT, "Number" to TypeDef.of(Number::class.java))) {
+            val variable = if (bound == TypeDef.OBJECT) TypeDef.variable("T") else TypeDef.variable("T", bound)
+            val definition = ClassDef.builder("test.Generic$name").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("first").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                    .addParameter("one", variable).addParameter("two", variable).returns(variable)
+                    .build { _, (one) -> one.returning() })
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                    .build { self, _ -> self.invoke("first", listOf(bound, bound), bound, listOf(FIVE, SIX)).returning() })
+                .build()
+            compile(definition).use { loader ->
+                val cls = loader.loadClass(definition.name)
+                assertEquals(5, cls.getMethod("run").invoke(cls.getConstructor().newInstance()), name)
+            }
+        }
+    }
+
     /** A generated class passes null to a method it inherits of Java, whose overloads take primitives. */
     @Test
     fun nullIsPassedToAnInheritedMethod() {
@@ -375,6 +408,9 @@ class ArgumentOverloadTest {
             @JvmStatic fun overloaded(value: Long): String = "Long $value"
             @JvmStatic fun <T> pair(first: T, second: T): String = "${first?.javaClass?.simpleName} ${second?.javaClass?.simpleName}"
             @JvmStatic fun <T : Number> numbers(first: T, second: T): String = "${first.javaClass.simpleName} ${second.javaClass.simpleName}"
+            @JvmStatic fun <T : Number> named(number: T, value: Any?): String = "Number $value"
+            @JvmStatic fun named(number: Any, value: Any): String = "Any $value"
+            @JvmStatic fun <T : Number> named(number: T, value: Long?): String = "Long $value"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
     }

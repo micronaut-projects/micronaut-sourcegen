@@ -263,13 +263,18 @@ internal fun KotlinWriteContext.generatedReturnsNullable(owner: ClassTypeDef?, o
 }
 
 /** The method of a generated definition a call invokes, `<init>` for a constructor. */
-internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? =
-    definition.methods.firstOrNull { declared ->
-        (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name)
-            && declared.parameters.size == parameterTypes.size
-            && declared.parameters.map { TypeHierarchy.erasedName(it.type, definition) } ==
-            parameterTypes.map { TypeHierarchy.erasedName(it, definition) }
+internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? {
+    val named = definition.methods.filter { declared ->
+        (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name) && declared.parameters.size == parameterTypes.size
     }
+    val erased = parameterTypes.map { TypeHierarchy.erasedName(TypeOperations.erase(it), definition) }
+    val unbounded = parameterTypes.map { TypeHierarchy.erasedName(it, definition) }
+    return named.firstOrNull { declared ->
+        declared.parameters.map { TypeHierarchy.erasedName(
+            TypeOperations.erase(it.type, declared.typeVariables, TypeOperations.typeVariablesOf(definition)), definition) } == erased
+        // A variable the model names without its bounds
+    } ?: named.firstOrNull { declared -> declared.parameters.map { TypeHierarchy.erasedName(it.type, definition) } == unbounded }
+}
 
 /**
  * Whether the parameter an argument is passed to takes `null` in Kotlin: one declared nullable, one of a
@@ -339,7 +344,7 @@ internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?
     val name = owner?.name ?: return false
     val type = lookup.loadClass(name) ?: return false
     return try {
-        val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
+        val erased = erasedNames(parameterTypes)
         val named = executablesOf(type, methodName).filter { it.parameterCount == erased.size }
         // The overload of the signature, or each where the signature is of none
         val candidates = named.filter { method -> method.parameterTypes.map { it.typeName } == erased }.ifEmpty { named }

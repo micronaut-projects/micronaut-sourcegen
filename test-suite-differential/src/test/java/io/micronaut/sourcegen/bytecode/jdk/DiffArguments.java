@@ -89,6 +89,10 @@ final class DiffArguments {
             contexts(cls).forEach((context, body) -> checkedValues().forEach((name, argument) ->
                 overloads(m, name + ", " + context + " " + cls.getSimpleName(), INPUTS, body, argument)));
         }
+        for (String name : List.of("int or null", "null or Integer parameter", "Long parameter or null")) {
+            added(m, name + " to a parameter that may be null", TypeDef.OBJECT, withNulls(INPUTS), alone, v ->
+                ClassTypeDef.of(DiffOverloads.Maybe.class).invokeStatic("nullable", List.of(TypeDef.OBJECT), TypeDef.STRING, nullOrOneType().get(name).apply(v)));
+        }
         notNull(m);
         numbersAndArrays(m);
         inferred(m);
