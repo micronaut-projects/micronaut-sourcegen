@@ -468,7 +468,9 @@ private fun KotlinWriteContext.branchesType(
     if (results.any { it is Constant && it.value == null }) {
         return modelType
     }
-    val types = results.map { if (isTypedResult(it, modelType, methodDef, objectDef)) modelType else sourceTypeOf(it, methodDef, objectDef) }.distinct()
+    val types = results.map {
+        if (castsBranch(it, modelType) || isTypedResult(it, modelType, methodDef, objectDef)) modelType else sourceTypeOf(it, methodDef, objectDef)
+    }.distinct()
     if (results.any { isTypedResult(it, modelType, methodDef, objectDef) } || retypesIntegerLiterals(results, modelType, methodDef, objectDef)) {
         // What it has in common with the others is the type of the model, or an Object the model casts implicitly
         return if (TypeDef.OBJECT in types) TypeDef.OBJECT else modelType
@@ -487,26 +489,20 @@ internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: 
     if (types.isEmpty()) {
         return sourceTypeOf(value, methodDef, objectDef)
     }
-    val type = conditional.type()
-    // A result of a switch that is no such number leaves the switch of a box wider than its type
-    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
+    return types.singleOrNull() ?: conditional.type()
 }
 
 /** The different types the results of a conditional or a switch are written as, without `null`: none of another value. */
 internal fun KotlinWriteContext.resultTypes(conditional: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): List<TypeDef> {
     val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
     val type = conditional.type()
-    if (conditional is IfElse && results.isNotEmpty() && primitiveOf(type) != null) {
-        // Its branches are converted
+    if (results.isNotEmpty() && primitiveOf(type) != null) {
+        // Its results are converted
         return listOf(type)
     }
     // Kotlin has one type for a primitive and its box
     return results.map {
-        val cast = when (conditional) {
-            is IfElse -> castsBranch(it, TypeHierarchy.unwrap(type))
-            is SwitchYieldCase -> yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
-            else -> false
-        }
+        val cast = castsBranch(it, type) || conditional is SwitchYieldCase && yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
         // Written converted: the int of a `Long` switch is a long
         if (cast || isTypedResult(it, type, methodDef, objectDef)) type else receiverTypeOf(KotlinConversions.coerce(it, type), methodDef, objectDef)
     }.distinctBy { primitiveOf(it) ?: TypeHierarchy.unwrap(it) }

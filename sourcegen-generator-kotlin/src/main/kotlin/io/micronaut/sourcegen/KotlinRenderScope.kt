@@ -115,12 +115,16 @@ internal class KotlinRenderScope private constructor(
         }
 
     /**
-     * Records that a statement of the scope cast a parameter or a local, which Kotlin smart casts after it.
+     * Records that a statement of the scope cast a parameter or a local, which Kotlin smart casts after it. After a switch
+     * expression too, where each of its cases casts it.
      *
      * @param name The name
      */
     fun markSmartCast(name: String) {
         smartCasts.add(name)
+        if (returnType != null) {
+            parent?.markSmartCast(name)
+        }
     }
 
     /**

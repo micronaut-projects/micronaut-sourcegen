@@ -155,6 +155,14 @@ internal fun castCanFail(cast: Cast): Boolean {
     return !targetClass.isAssignableFrom(sourceClass)
 }
 
+/** Whether a reference cast is not known to succeed: it can fail, or one of its types cannot be loaded. */
+internal fun isCheckedCast(cast: Cast): Boolean {
+    val target = TypeHierarchy.unwrap(cast.type)
+    val source = TypeHierarchy.unwrap(cast.expressionDef.type())
+    return target !is TypeDef.Primitive && target != source && target != TypeDef.OBJECT && !isNullLiteral(cast.expressionDef)
+        && (castCanFail(cast) || javaClassOf(target) == null || javaClassOf(source) == null)
+}
+
 /** The type of the value written for an operand read as it is, whose casts are left out. */
 internal fun referencedType(operand: ExpressionDef): TypeDef =
     (if (operand is Cast) collapseNestedCasts(operand.expressionDef) else operand).let { if (it is Constant) literalTypeOf(it) else it.type() }

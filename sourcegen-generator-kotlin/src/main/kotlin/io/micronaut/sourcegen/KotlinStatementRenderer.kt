@@ -359,7 +359,7 @@ private fun KotlinWriteContext.renderReturn(
     scope: KotlinRenderScope,
     statementDef: Return
 ): CodeBlock {
-    var returned: ExpressionDef? = statementDef.expression
+    val returned: ExpressionDef? = statementDef.expression
     if (returned == null) {
         // The early return of a void method, or of a lambda that returns nothing
         return CodeBlock.of(if (scope.returnLabel == null) "return" else "return@${scope.returnLabel}")
@@ -368,18 +368,26 @@ private fun KotlinWriteContext.renderReturn(
         // Returning a void invocation is a plain call in source
         return renderExpressionCode(objectDef, methodDef, scope, returned)
     }
-    // The value of a case of a switch expression is of the type it yields
-    val returnType = scope.returnType ?: methodDef.returnType
-    if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) {
-        returned = returned.cast(returnType)
+    return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", renderReturned(objectDef, methodDef, scope, returned))
+}
+
+/** The value of a return: the one of a case of a switch expression is of the type it yields. */
+private fun KotlinWriteContext.renderReturned(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    returned: ExpressionDef
+): CodeBlock {
+    val yieldedType = scope.returnType
+    val yielded = yieldedType?.let { KotlinConversions.coerce(returned, it) }
+    if (yielded != null && (isPrimitiveType(yieldedType) || isWrittenAsItsType(yielded, yieldedType))) {
+        return renderResult(objectDef, methodDef, scope, yielded, yieldedType, scope.yieldsNullable)
     }
-    val rendered = when {
-        scope.returnType == null -> renderAssigned(objectDef, methodDef, scope, returned, returnType,
-            enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef))
-        isPrimitiveType(returnType) -> renderResult(objectDef, methodDef, scope, KotlinConversions.coerce(returned, returnType), returnType, false)
-        else -> renderAssigned(objectDef, methodDef, scope, returned, returnType, scope.yieldsNullable)
-    }
-    return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", rendered)
+    val returnType = yieldedType ?: methodDef.returnType
+    val value = if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) returned.cast(returnType) else returned
+    val acceptsNull = if (yieldedType != null) scope.yieldsNullable
+        else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
+    return renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(
@@ -416,7 +424,7 @@ internal fun KotlinWriteContext.renderYield(
     if (statementDef is StatementDef.Return) {
         // The value of the branch is its last expression: a `return` would leave the function
         val result = statementDef.expression?.let { KotlinConversions.coerce(it, type) }
-        val rendered = renderResult(objectDef, methodDef, scope, result, type, scope.yieldsNullable)
+        val rendered = renderResult(objectDef, methodDef, scope, result, type, scope.yieldsNullable || result != null && isNullCast(result, type))
         builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, scope.yieldsNullable, typesLiterals))
     } else {
         throw java.lang.IllegalStateException("The last statement of SwitchYieldCase should be a return. Found: $statementDef")
