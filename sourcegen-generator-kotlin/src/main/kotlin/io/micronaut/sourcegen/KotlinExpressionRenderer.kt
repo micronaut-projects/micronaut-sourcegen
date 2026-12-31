@@ -445,7 +445,7 @@ private fun KotlinWriteContext.renderCast(
 }
 
 /** The operand of a cast, in parentheses where the cast binds tighter than the expression. */
-private fun castOperand(exp: ExpressionDef, rendered: CodeBlock): CodeBlock =
+internal fun castOperand(exp: ExpressionDef, rendered: CodeBlock): CodeBlock =
     if (requiresCastOperandParentheses(unwrapCasts(exp))) addParentheses(rendered) else rendered
 
 /** The numeric conversion of an operand, a member function: `p0.toFloat()`. */

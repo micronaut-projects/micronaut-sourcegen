@@ -272,7 +272,8 @@ internal fun KotlinWriteContext.takesNull(owner: ClassTypeDef?, objectDef: Objec
     val definition = generationScope.definitionOf(owner, objectDef)
     if (definition != null) {
         val declared = name?.let { declaredCallee(definition, it, parameterTypes) } ?: return false
-        return declaresOwnSignature(declared) && isBoxed(declared.parameters[index].type)
+        val declaredType = declared.parameters[index].type
+        return declaredType.isNullable || declaresOwnSignature(declared) && isBoxed(declaredType)
     }
     return owner != null && loadedClass(owner, generationScope.typeLookup()) != null && !isKotlinClass(owner, generationScope.typeLookup())
 }
@@ -471,11 +472,15 @@ internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.typ
 internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
     isNullLiteral(value) || resultsOf(withoutUnwrittenCasts(value)).any(::canBeNullLiteral)
 
-/** A value without the casts to the type it already has, which are not written. */
+/** A value without the casts that are not written: to the type it already has, also below casts the last one stands for. */
 internal fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
     var operand = value
-    while (operand is Cast && operand.type == operand.expressionDef.type()) {
-        operand = operand.expressionDef
+    while (operand is Cast) {
+        val cast = collapseNestedCasts(operand.expressionDef)
+        if (operand.type != cast.type()) {
+            break
+        }
+        operand = cast
     }
     return operand
 }
@@ -498,7 +503,8 @@ internal fun KotlinWriteContext.retypesIntegerLiterals(
 ): Boolean = primitiveOf(type) == null && results.any { isIntegerLiteral(it) }
     && results.any { retypesIntegerLiterals(it, methodDef, objectDef, scope) }
 
-private fun KotlinWriteContext.retypesIntegerLiterals(
+/** Whether Kotlin gives an integer literal beside a value its type: a long, a byte or a short, or a value smart cast to an unknown one. */
+internal fun KotlinWriteContext.retypesIntegerLiterals(
     result: ExpressionDef,
     methodDef: MethodDef,
     objectDef: ObjectDef?,
