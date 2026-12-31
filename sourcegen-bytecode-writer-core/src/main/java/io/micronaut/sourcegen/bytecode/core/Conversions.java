@@ -133,8 +133,8 @@ public final class Conversions {
                                         @Nullable MethodDef enclosing,
                                         EnclosingScope enclosingScope) {
         return value instanceof ExpressionDef.Cast cast
-            && TypeDef.Primitive.unboxIfPossible(cast.type()) instanceof TypeDef.Primitive primitive
-            && !primitive.equals(castOperand(cast, current, enclosing, enclosingScope).type());
+            && TypeDef.Primitive.unboxIfPossible(TypeHierarchy.unwrap(cast.type())) instanceof TypeDef.Primitive primitive
+            && !primitive.equals(TypeHierarchy.unwrap(castOperand(cast, current, enclosing, enclosingScope).type()));
     }
 
     /**

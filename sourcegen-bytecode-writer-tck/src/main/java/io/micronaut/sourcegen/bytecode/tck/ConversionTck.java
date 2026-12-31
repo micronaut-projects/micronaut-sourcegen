@@ -19,6 +19,7 @@ import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.Alpha;
 import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.Receivers;
 import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.Zeta;
 import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.ZetaAlphaOne;
+import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
@@ -48,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Conversions: casts, boxing and unboxing, primitive widening of arguments and of requested return types,
@@ -64,6 +66,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
     "UnusedVariable"
 })
 public abstract class ConversionTck extends AbstractByteCodeWriterTck {
+
+    private static final AnnotationDef ANNOTATION = AnnotationDef.builder(ClassTypeDef.of("test.hardening.TypeUse")).build();
 
     /** The positions that expect an {@code Object}, each returning the value it is given. */
     private static final Map<String, Function<ExpressionDef, StatementDef>> OBJECT_POSITIONS = Map.of(
@@ -525,13 +529,15 @@ public abstract class ConversionTck extends AbstractByteCodeWriterTck {
     }
 
     private static Stream<Arguments> convertedValues() {
-        TypeDef longBox = ClassTypeDef.of(Long.class);
+        ClassTypeDef longBox = ClassTypeDef.of(Long.class);
         return OBJECT_POSITIONS.keySet().stream().sorted().flatMap(position -> Stream.of(
             convertedValue(position, "Object to long", TypeDef.OBJECT, value -> value.cast(TypeDef.Primitive.LONG), 5, 5L),
             convertedValue(position, "Object to int", TypeDef.OBJECT, value -> value.cast(TypeDef.Primitive.INT), 2.5, 2),
             convertedValue(position, "conditional of Objects to long", TypeDef.OBJECT, value ->
                 value.isNull().doIfElse(new ExpressionDef.Constant(TypeDef.OBJECT, 7), new ExpressionDef.Constant(TypeDef.OBJECT, 5))
                     .cast(TypeDef.Primitive.LONG), "any", 5L),
+            convertedValue(position, "Object to an annotated long", TypeDef.OBJECT, value -> value.cast(TypeDef.Primitive.LONG.annotated(ANNOTATION)), 5, 5L),
+            convertedValue(position, "int to an annotated Long", TypeDef.Primitive.INT, value -> value.cast(longBox.annotated(ANNOTATION)), 5, 5L),
             convertedValue(position, "int to Long", TypeDef.Primitive.INT, value -> value.cast(longBox), 5, 5L),
             convertedValue(position, "int to long to Integer", TypeDef.Primitive.INT, value ->
                 value.cast(TypeDef.Primitive.LONG).cast(ClassTypeDef.of(Integer.class)), 5, 5),
@@ -554,6 +560,18 @@ public abstract class ConversionTck extends AbstractByteCodeWriterTck {
             assertThrows(InvocationTargetException.class, () -> invoke(run, new Object[] {null})).getCause());
         assertInstanceOf(ClassCastException.class,
             assertThrows(InvocationTargetException.class, () -> invoke(run, "text")).getCause());
+    }
+
+    @Test
+    public void castOfAValueIsNotConvertedToATypeTheModelDoesNotConvertItTo() {
+        // int run(Object p0) { return (boolean) p0; }, and the other way round
+        for (List<TypeDef> types : List.of(List.<TypeDef>of(TypeDef.Primitive.BOOLEAN, TypeDef.Primitive.INT),
+            List.<TypeDef>of(TypeDef.Primitive.INT, TypeDef.Primitive.BOOLEAN))) {
+            var error = assertThrows(IllegalArgumentException.class, () ->
+                run("test.hardening.RejectedConversion", types.get(1), List.of(TypeDef.OBJECT), (self, p) ->
+                    p.getFirst().cast(types.get(0)).returning()));
+            assertTrue(error.getMessage().contains("a conversion between a boolean and a boolean"), error::getMessage);
+        }
     }
 
     @Test

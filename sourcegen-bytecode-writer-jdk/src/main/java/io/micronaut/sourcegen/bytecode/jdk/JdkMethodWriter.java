@@ -1546,11 +1546,13 @@ final class JdkMethodWriter {
      * {@code Object} cast to a {@code long} is a {@code Long} where an {@code Object} is expected.
      */
     private void writeConverted(ExpressionDef expression, TypeDef expectedType) {
+        // Rejects a conversion the model does not allow, as a boolean to an int
+        ExpressionDef.Cast conversion = new ExpressionDef.Cast(expectedType, expression);
         if (Conversions.convertsValue(expression, objectDef, methodDef, enclosingScope)) {
             writeExpression(expression);
             writeConversion(expression.type(), expectedType);
         } else {
-            writeCast(new ExpressionDef.Cast(expectedType, expression));
+            writeCast(conversion);
         }
     }
 

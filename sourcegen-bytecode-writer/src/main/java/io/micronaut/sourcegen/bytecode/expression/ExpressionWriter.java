@@ -125,12 +125,14 @@ public sealed interface ExpressionWriter
             writeExpression(generatorAdapter, context, expressionDef);
             return;
         }
+        // Rejects a conversion the model does not allow, as a boolean to an int
+        ExpressionDef.Cast conversion = new ExpressionDef.Cast(expectedType, expressionDef);
         if (Conversions.convertsValue(expressionDef, context.objectDef(), context.methodDef(), context.enclosingScope())) {
             writeExpression(generatorAdapter, context, expressionDef);
             CastExpressionWriter.cast(generatorAdapter, context, expressionDef.type(), expectedType);
             return;
         }
-        ExpressionWriter.of(new ExpressionDef.Cast(expectedType, expressionDef)).write(generatorAdapter, context);
+        ExpressionWriter.of(conversion).write(generatorAdapter, context);
     }
 
     /**
