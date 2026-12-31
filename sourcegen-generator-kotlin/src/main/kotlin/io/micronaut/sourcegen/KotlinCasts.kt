@@ -166,7 +166,7 @@ internal fun isCheckedCast(cast: Cast, value: ExpressionDef = collapseNestedCast
         return false
     }
     if (isOnlyNamed(cast.type)) {
-        return nameOfVariable(cast.type) != nameOfVariable(cast.expressionDef.type())
+        return namedVariable(cast.type) != namedVariable(cast.expressionDef.type())
     }
     val target = TypeOperations.erase(cast.type)
     val source = TypeOperations.erase(cast.expressionDef.type())
@@ -179,10 +179,16 @@ internal fun isCheckedCast(cast: Cast, value: ExpressionDef = collapseNestedCast
     }
 }
 
-private fun nameOfVariable(type: TypeDef): String? = (TypeHierarchy.unwrap(type) as? TypeDef.TypeVariable)?.name
+/** The name of a variable, or of the one an array is of, with the dimensions of the array. */
+private fun namedVariable(type: TypeDef): Pair<String, Int>? = variableOf(type)?.let { it.name to ((TypeHierarchy.unwrap(type) as? TypeDef.Array)?.dimensions ?: 0) }
 
-/** Whether a type is a variable without the bounds that its declaration can have. */
-private fun isOnlyNamed(type: TypeDef): Boolean = (TypeHierarchy.unwrap(type) as? TypeDef.TypeVariable)?.bounds?.isEmpty() == true
+/** Whether a type is a variable, or an array of one, without the bounds that its declaration can have. */
+private fun isOnlyNamed(type: TypeDef): Boolean = variableOf(type)?.let { it.bounds.isEmpty() || isOnlyNamed(it.bounds.first()) } == true
+
+private fun variableOf(type: TypeDef): TypeDef.TypeVariable? {
+    val unwrapped = TypeHierarchy.unwrap(type)
+    return (if (unwrapped is TypeDef.Array) TypeHierarchy.unwrap(unwrapped.componentType) else unwrapped) as? TypeDef.TypeVariable
+}
 
 /** A cast as it is written: of the value below the casts it stands for. */
 internal fun writtenCast(cast: Cast): Cast = Cast(cast.type, collapseNestedCasts(cast.expressionDef, cast.type))

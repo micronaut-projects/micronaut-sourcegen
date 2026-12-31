@@ -275,22 +275,30 @@ class CheckedCastTest {
         val types = listOf(Any::class, Number::class, Int::class, Long::class, String::class, CharSequence::class, List::class).map { it.javaObjectType }
         for (first in types) {
             for (second in types) {
-                for (value in listOf(5, 6L, "a", StringBuilder("a"), listOf("a"))) {
-                    // One box is converted to another
-                    val converted = if (first == Int::class.javaObjectType && second == Long::class.javaObjectType) (value as? Int)?.toLong() ?: value
-                        else if (first == Long::class.javaObjectType && second == Int::class.javaObjectType) (value as? Long)?.toInt() ?: value
-                        else value
-                    val passes = first.isInstance(value) && second.isInstance(converted)
-                    val name = "$value to ${first.simpleName} and to ${second.simpleName}"
-                    val cast = { operand: ExpressionDef -> operand.cast(ClassTypeDef.of(first)).cast(ClassTypeDef.of(second)) }
-                    assertEquals(if (passes) converted else FAILED, outcomeOf {
-                        runMethod("test.Casts", TypeDef.OBJECT, listOf(TypeDef.OBJECT), value) { _, (operand) -> cast(operand).returning() }
-                    }, name)
-                    assertEquals(if (passes) value is Number else FAILED, outcomeOf {
-                        runMethod("test.Casts", TypeDef.Primitive.BOOLEAN, listOf(TypeDef.OBJECT), value) { _, (operand) ->
-                            cast(operand).instanceOf(ClassTypeDef.of(Number::class.java)).returning()
+                val cast = { operand: ExpressionDef -> operand.cast(ClassTypeDef.of(first)).cast(ClassTypeDef.of(second)) }
+                val method = { name: String, returns: TypeDef, body: (ExpressionDef) -> ExpressionDef ->
+                    MethodDef.builder(name).addModifiers(Modifier.PUBLIC).returns(returns).addParameter("p0", TypeDef.OBJECT)
+                        .build { _, (operand) -> body(cast(operand)).returning() }
+                }
+                val casts = ClassDef.builder("test.Casts").addModifiers(Modifier.PUBLIC)
+                    .addMethod(method("run", TypeDef.OBJECT) { it })
+                    .addMethod(method("isNumber", TypeDef.Primitive.BOOLEAN) { it.instanceOf(NUMBER) })
+                    .build()
+                KotlinCompileAssertions.compile(casts).use { loader ->
+                    val instance = KotlinCompileAssertions.newInstance(loader, casts)
+                    val outcome = { name: String, value: Any -> outcomeOf { instance.javaClass.getMethod(name, Any::class.java).invoke(instance, value) } }
+                    for (value in listOf(5, 6L, "a", StringBuilder("a"), listOf("a"))) {
+                        // One box is converted to another
+                        val converted = when {
+                            value is Int && first == Int::class.javaObjectType && second == Long::class.javaObjectType -> value.toLong()
+                            value is Long && first == Long::class.javaObjectType && second == Int::class.javaObjectType -> value.toInt()
+                            else -> value
                         }
-                    }, "$name, checked for Number")
+                        val passes = first.isInstance(value) && second.isInstance(converted)
+                        val name = "$value to ${first.simpleName} and to ${second.simpleName}"
+                        assertEquals(if (passes) converted else FAILED, outcome("run", value), name)
+                        assertEquals(if (passes) value is Number else FAILED, outcome("isNumber", value), "$name, checked for Number")
+                    }
                 }
             }
         }
@@ -339,6 +347,22 @@ class CheckedCastTest {
                 for (composition in compositions()) {
                     assertEquals(if (passes) value else FAILED, run(variable, value) { composition.of(ExpressionDef.trueValue(), it, variable) }, composition.toString())
                 }
+            }
+        }
+    }
+
+    /** So is one to an array of a type variable. */
+    @Test
+    fun castToAnArrayOfATypeVariableIsChecked() {
+        val declared = TypeDef.TypeVariable("T", listOf(NUMBER))
+        val objects = TypeDef.OBJECT.array()
+        for (variable in listOf(declared, TypeDef.TypeVariable("T"))) {
+            for ((value, expected) in mapOf(arrayOf<Number>(5) to true, arrayOf("a") to FAILED)) {
+                assertEquals(expected, outcomeOf {
+                    val method = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN).addTypeVariable(declared)
+                        .addParameter("p0", objects).build { _, (operand) -> operand.cast(variable.array()).instanceOf(TypeDef.OBJECT).returning() }
+                    invokeRun(ClassDef.builder("test.Bound").addModifiers(Modifier.PUBLIC).addMethod(method).build(), value)
+                })
             }
         }
     }
