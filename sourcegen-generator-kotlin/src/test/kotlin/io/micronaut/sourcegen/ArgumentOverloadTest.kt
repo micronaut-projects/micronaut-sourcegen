@@ -542,10 +542,11 @@ class ArgumentOverloadTest {
                 void other(@NonNull Object value);
                 void validated(@NotNull Object value);
                 void nullable(@Nullable Object value);
+                @org.jspecify.annotations.NullMarked void marked(@NonNull Object value);
             }""")
         withCompiledJava(sources) { _, loader ->
             val methods = loader.loadClass("Annotated").methods.associate { it.name to annotationsAllowNull(it, 0) }
-            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "nullable" to true), methods)
+            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "nullable" to true, "marked" to false), methods)
         }
     }
 

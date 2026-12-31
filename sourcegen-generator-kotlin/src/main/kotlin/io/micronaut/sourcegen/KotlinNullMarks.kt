@@ -130,10 +130,10 @@ internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? 
     val notNull = annotations.filterValues { it == false }.keys
     return when {
         notNull.any { it.annotationClass.java.packageName in KOTLIN_NULLNESS_PACKAGES } -> false
+        notNull.isEmpty() && annotations.containsValue(true) -> true
+        isNullMarked(executable) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
         notNull.isNotEmpty() -> null
-        annotations.containsValue(true) -> true
-        isNullMarked(executable) -> false
         NAMES_NOT_NULL.get(executable.declaringClass) -> null
         else -> true
     }
