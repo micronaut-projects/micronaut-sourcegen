@@ -52,17 +52,56 @@ internal fun KotlinWriteContext.renderArguments(
     callMethod: MethodDef?,
     parameterTypes: List<TypeDef>?,
     values: List<ExpressionDef>
+): CodeBlock = renderArguments(argumentsOf(callOf(objectDef, methodDef, scope, owner, methodName, callMethod, parameterTypes, values)))
+
+/**
+ * Renders the arguments of a call of a method in parentheses, after the type argument of the method where that alone
+ * tells it from an overload.
+ */
+internal fun KotlinWriteContext.renderMethodArguments(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    owner: ClassTypeDef?,
+    callMethod: MethodDef,
+    values: List<ExpressionDef>
 ): CodeBlock {
-    val call = callOf(objectDef, methodDef, scope, owner, methodName, callMethod, parameterTypes, values)
+    val arguments = argumentsOf(callOf(objectDef, methodDef, scope, owner, callMethod.name, callMethod, callMethod.parameters.map { it.type }, values))
     val builder = CodeBlock.builder()
-    for ((index, value) in values.withIndex()) {
-        if (index > 0) {
-            builder.add(", ")
-        }
-        val argument = Argument(call, index, value, sourceTypeOf(value, methodDef, objectDef))
-        builder.add(ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) })
+    arguments.firstNotNullOfOrNull { explicitTypeArgument(it) }?.let { builder.add("<%T>", asType(it, objectDef, methodDef)) }
+    return builder.add("(").add(renderArguments(arguments)).add(")").build()
+}
+
+private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
+    call.values.mapIndexed { index, value -> Argument(call, index, value, sourceTypeOf(value, call.methodDef, call.objectDef)) }
+
+private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeBlock =
+    arguments.map { argument -> ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) } }.joinToCode(", ")
+
+/**
+ * The type argument of the invoked method that another argument fixes, where the method and an overload both take a
+ * checked value as the type the model gives it: `take<CharSequence>(text, reference)`. No cast of the value selects the
+ * method then.
+ */
+private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef? = with(argument) {
+    val variable = call.inferredVariable(index)
+    if (variable == null || !selectsBySmartCast && !resultsInSmartCast(value, scope) || !satisfiesBounds(argument) || !overloadTakes(argument, valueType)
+        || !declaresOneVariable(call.owner, objectDef, call.methodName!!, call.sameArityTypes!!)) {
+        return null
     }
-    return builder.build()
+    call.values.indices.firstNotNullOfOrNull { other -> fixedType(call.declaredTypes!![other], call.values[other].type(), variable) }
+}
+
+/** The type argument the type of a value has where the declared one names the variable: the `String` of a `List<String>`. */
+private fun fixedType(declared: TypeDef, type: TypeDef, variable: String): TypeDef? {
+    val parameterized = TypeHierarchy.unwrap(declared) as? ClassTypeDef.Parameterized
+    val value = TypeHierarchy.unwrap(type) as? ClassTypeDef.Parameterized
+    if (parameterized == null || value == null || parameterized.rawType.name != value.rawType.name) {
+        return null
+    }
+    return parameterized.typeArguments.zip(value.typeArguments).firstOrNull { (named, given) ->
+        (TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name == variable && TypeHierarchy.unwrap(given) !is TypeDef.Wildcard
+    }?.second
 }
 
 /**
@@ -148,7 +187,7 @@ private fun KotlinWriteContext.callOf(
     val selectingTypes = values.mapIndexed { index, value ->
         // A cast would throw on the `null` the method may take, so that the value is not cast for its overload
         if (resultsInNull(value) && sameArityTypes != null
-            && takesNullOrUnknown(owner, objectDef, methodName, sameArityTypes, declaredTypes?.get(index), index) == null) {
+            && takesNullOrUnknown(owner, objectDef, methodName, sameArityTypes, declaredTypes?.get(index), index, callMethod?.returnType?.isNullable == true) == null) {
             sourceTypeOf(value, methodDef, objectDef)
         } else {
             selectingType(value, methodDef, objectDef, scope)
@@ -399,7 +438,8 @@ private fun KotlinWriteContext.resultsInPlatformType(argument: Argument): Boolea
     anyResult(argument.value) { isOfPlatformType(withoutUnwrittenCasts(it), argument.objectDef) }
 
 private fun KotlinWriteContext.takesNull(argument: Argument): Boolean? = with(argument) {
-    if (call.sameArityTypes == null) false else takesNullOrUnknown(call.owner, objectDef, call.methodName, call.sameArityTypes, call.declaredTypes?.get(index), index)
+    if (call.sameArityTypes == null) false else takesNullOrUnknown(call.owner, objectDef, call.methodName, call.sameArityTypes,
+        call.declaredTypes?.get(index), index, call.callMethod?.returnType?.isNullable == true)
 }
 
 /**

@@ -39,6 +39,8 @@ private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
  * be declared nullable, as its metadata cannot be read everywhere, one a compiled method declares as a type variable, which
  * Kotlin infers from the value or the receiver fixes, one of a method a generated definition inherits, and one of a Java
  * class that is not compiled yet or has annotations that only its file tells.
+ *
+ * @param nullableResult Whether the result of the call can be null, so that a variable that is its type can be too
  */
 internal fun KotlinWriteContext.takesNullOrUnknown(
     owner: ClassTypeDef?,
@@ -46,14 +48,15 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     methodName: String?,
     parameterTypes: List<TypeDef>,
     declaredType: TypeDef?,
-    index: Int
+    index: Int,
+    nullableResult: Boolean
 ): Boolean? {
     val definition = generationScope.definitionOf(owner, objectDef)
     return when {
         parameterTypes[index].isPrimitive -> false
         parameterTypes[index].isNullable || declaredType?.isNullable == true -> true
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
-            ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) || infersNullable(it, index) }
+            ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) || infersNullable(it, index, nullableResult) }
         declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
         KotlinJavaMappings.isKotlinMember(owner, methodName) || isKotlinClass(owner, generationScope.typeLookup()) ->
             if (declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())) true else null
@@ -63,13 +66,13 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
 
 /**
  * Whether a parameter is a variable of the method that Kotlin infers as a nullable type of a value that can be null: one
- * without bounds, which nothing but parameters of the variable itself names. An `AtomicReference<T>` fixes it, and a result that names it
- * would be nullable where the caller takes no null.
+ * without bounds, which nothing but parameters of the variable itself names. An `AtomicReference<T>` fixes it, and a result
+ * that names it would be nullable where the caller takes no null.
  */
-private fun infersNullable(method: MethodDef, index: Int): Boolean {
+private fun infersNullable(method: MethodDef, index: Int, nullableResult: Boolean): Boolean {
     val name = (TypeHierarchy.unwrap(method.parameters[index].type) as? TypeDef.TypeVariable)?.name
     return method.typeVariables.any { it.name == name && it.bounds.isEmpty() } && !fixesVariable(method.parameters.map { it.type }, name)
-        && !TypeOperations.mentionsVariable(method.returnType) { it == name }
+        && (nullableResult && TypeHierarchy.unwrap(method.returnType) is TypeDef.TypeVariable || !TypeOperations.mentionsVariable(method.returnType) { it == name })
 }
 
 /** Whether one of the parameters fixes a variable of the method, whose type argument is not the common type of the values. */
@@ -87,14 +90,30 @@ internal fun executablesOf(type: Class<*>, methodName: String?): List<Executable
 /** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where they cannot all be read. */
 private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
     val type = loadedClass(owner ?: return null, generationScope.typeLookup()) ?: return null
-    val erased = erasedNames(parameterTypes)
     return try {
-        val executable = executablesOf(type, methodName).firstOrNull { executable -> executable.parameterTypes.map { it.typeName } == erased }
+        val executable = compiledExecutable(type, methodName, parameterTypes)
         if (executable == null) true else annotationsAllowNull(executable, index)
     } catch (e: LinkageError) {
         // A type of a signature is not there
         null
     }
+}
+
+private fun compiledExecutable(type: Class<*>, methodName: String?, parameterTypes: List<TypeDef>): Executable? {
+    val erased = erasedNames(parameterTypes)
+    return executablesOf(type, methodName).firstOrNull { executable -> executable.parameterTypes.map { it.typeName } == erased }
+}
+
+/** Whether the invoked method, generated or compiled, declares one type variable. */
+internal fun KotlinWriteContext.declaresOneVariable(owner: ClassTypeDef?, objectDef: ObjectDef?, methodName: String, parameterTypes: List<TypeDef>): Boolean {
+    val variables = generationScope.definitionOf(owner, objectDef)?.let { declaredCallee(it, methodName, parameterTypes)?.typeVariables?.size }
+        ?: try {
+            owner?.let { loadedClass(it, generationScope.typeLookup()) }?.let { compiledExecutable(it, methodName, parameterTypes) }?.typeParameters?.size
+        } catch (e: LinkageError) {
+            // A type of a signature is not there
+            null
+        }
+    return variables == 1
 }
 
 /** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */

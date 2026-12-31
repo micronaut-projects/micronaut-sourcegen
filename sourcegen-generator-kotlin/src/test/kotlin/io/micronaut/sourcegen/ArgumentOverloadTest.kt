@@ -253,6 +253,27 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A generated method that returns what it takes returns null, where the model says that the result can be null. */
+    @Test
+    fun nullIsPassedThroughAGeneratedMethod() {
+        val variable = TypeDef.variable("T")
+        val definition = ClassDef.builder("test.Identity").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                .addParameter("value", variable).returns(variable).build { _, (value) -> value.returning() })
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", STRING_TYPE.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("overload").returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT.makeNullable())
+                .build { self, (flag) -> self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
+                    listOf(either(flag, constant("text"), nullValue()))).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            for ((flag, expected) in mapOf(true to "text", false to null)) {
+                assertEquals(expected, cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag))
+            }
+        }
+    }
+
     /** A variable that a reference fixes is not inferred as a nullable type. */
     @Test
     fun conditionalIsOfTheVariableAReferenceFixes() {
@@ -303,11 +324,13 @@ class ArgumentOverloadTest {
         assertEquals("variable", taken("Compiled") { _, field ->
             ClassTypeDef.of(Generics::class.java).invokeStatic("pick", parameter, STRING_TYPE, field)
         })
-        val reference = TypeDef.parameterized(AtomicReference::class.java, CharSequence::class.java)
-        assertEquals("variable", taken("Fixed") { _, field ->
-            ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, field,
-                ClassTypeDef.of(Generics::class.java).invokeStatic("reference", reference))
-        })
+        for ((type, name) in mapOf(CharSequence::class.java to "reference", Any::class.java to "other")) {
+            val reference = TypeDef.parameterized(AtomicReference::class.java, type)
+            assertEquals("variable", taken("Fixed${type.simpleName}") { _, field ->
+                ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, field,
+                    ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference))
+            })
+        }
     }
 
     /** The method whose result is null is told from an overload that takes any value, where its parameter names the variable without its bound. */
@@ -513,9 +536,10 @@ class ArgumentOverloadTest {
             @JvmStatic fun <T> pick(@Suppress("unused") value: T): String = "variable"
             @JvmStatic fun pick(@Suppress("unused") value: CharSequence): String = "CharSequence"
             @JvmStatic fun reference(): AtomicReference<CharSequence> = AtomicReference("other")
+            @JvmStatic fun other(): AtomicReference<Any> = AtomicReference("other")
             @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
             @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"
-            @JvmStatic fun fixed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<String>): String = "CharSequence"
+            @JvmStatic fun fixed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<out Any>): String = "CharSequence"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
     }

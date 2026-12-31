@@ -186,7 +186,6 @@ private fun KotlinWriteContext.renderInvokeInstanceMethod(
     val codeBuilder = CodeBlock.builder()
     if (expressionDef.method.isConstructor) {
         codeBuilder.add(renderExpressionCode(objectDef, methodDef, scope, expressionDef.instance))
-        codeBuilder.add("(")
     } else {
         val target = renderCallTarget(objectDef, methodDef, expressionDef,
             renderReceiver(objectDef, methodDef, scope, expressionDef.instance), acceptsNull)
@@ -197,14 +196,11 @@ private fun KotlinWriteContext.renderInvokeInstanceMethod(
         if (expressionDef.instance is InvokeInstanceMethod) {
             codeBuilder.add("\n")
         }
-        codeBuilder.add(".%N(", target.methodName)
+        codeBuilder.add(".%N", target.methodName)
     }
-    codeBuilder.add(renderArguments(
-        objectDef, methodDef, scope, ownerOf(objectDef, expressionDef.instance.type()),
-        expressionDef.method.name, expressionDef.method,
-        expressionDef.method.parameters.map { it.type }, expressionDef.values
+    codeBuilder.add(renderMethodArguments(
+        objectDef, methodDef, scope, ownerOf(objectDef, expressionDef.instance.type()), expressionDef.method, expressionDef.values
     ))
-    codeBuilder.add(")")
     if (!acceptsNull && !expressionDef.method.isConstructor
         && generatedReturnsNullable(ownerOf(objectDef, expressionDef.instance.type()), objectDef, expressionDef.method)) {
         // A generated method whose result can be null, where Kotlin needs a value
@@ -350,12 +346,8 @@ private fun KotlinWriteContext.renderInvokeStaticMethod(
     acceptsNull: Boolean
 ): CodeBlock {
     val codeBuilder = CodeBlock.builder()
-    codeBuilder.add("%T.%N(", asStaticOwnerName(expressionDef.classDef), expressionDef.method.name)
-    codeBuilder.add(renderArguments(
-        objectDef, methodDef, scope, expressionDef.classDef, expressionDef.method.name, expressionDef.method,
-        expressionDef.method.parameters.map { it.type }, expressionDef.values
-    ))
-    codeBuilder.add(")")
+    codeBuilder.add("%T.%N", asStaticOwnerName(expressionDef.classDef), expressionDef.method.name)
+    codeBuilder.add(renderMethodArguments(objectDef, methodDef, scope, expressionDef.classDef, expressionDef.method, expressionDef.values))
     if (!acceptsNull && generatedReturnsNullable(expressionDef.classDef, objectDef, expressionDef.method)) {
         codeBuilder.add("!!")
     }
