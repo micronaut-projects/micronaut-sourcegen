@@ -152,19 +152,15 @@ class ArgumentOverloadTest {
         }
     }
 
-    /** A Kotlin function that takes null gets the null of a conditional that checks its result, or of a nullable field. */
+    /** A Kotlin function that takes null gets the null of a conditional that checks its result, also where an overload takes none. */
     @Test
     fun nullIsPassedToAKotlinFunction() {
         val kotlin = ClassTypeDef.of(Generics::class.java)
-        val target = mapOf<String, (ExpressionDef) -> ExpressionDef>(
-            "Function" to { kotlin.invokeStatic("accept", listOf(TypeDef.OBJECT), STRING_TYPE, it) },
-            "Equals" to { STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.Primitive.BOOLEAN), STRING_TYPE,
-                constant("a").invoke("equals", TypeDef.Primitive.BOOLEAN, it)) })
-        for ((name, call) in target) {
-            val result = runMethod("test.Kotlin$name", STRING_TYPE, listOf(TypeDef.OBJECT), "text") { _, (value) ->
-                call(ExpressionDef.IfElse(value.instanceOf(LONG), value, nullValue(), TypeDef.OBJECT)).returning()
-            }
-            assertEquals(if (name == "Function") "null" else "false", result)
+        for (name in listOf("accept", "overloaded")) {
+            assertEquals("null", runMethod("test.Kotlin$name", STRING_TYPE, listOf(TypeDef.OBJECT), "text") { _, (value) ->
+                kotlin.invokeStatic(name, listOf(TypeDef.OBJECT), STRING_TYPE,
+                    ExpressionDef.IfElse(value.instanceOf(LONG), value, nullValue(), TypeDef.OBJECT)).returning()
+            })
         }
     }
 
@@ -230,6 +226,8 @@ class ArgumentOverloadTest {
     class Generics {
         companion object {
             @JvmStatic fun accept(value: Any?): String = value.toString()
+            @JvmStatic fun overloaded(value: Any?): String = value.toString()
+            @JvmStatic fun overloaded(value: Long): String = "Long $value"
             @JvmStatic fun <T : Number> numbers(first: T, second: T): String = "${first.javaClass.simpleName} ${second.javaClass.simpleName}"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
