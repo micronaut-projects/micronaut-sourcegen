@@ -161,7 +161,7 @@ class DifferentialHarnessTest {
     private static String verdicts(Map<Backend, Result> byBackend) {
         Result java = byBackend.get(Backend.JAVA);
         boolean validJava = java.failure == null;
-        String reference = reference(byBackend);
+        List<String> reference = reference(byBackend);
         Map<Backend, String> labels = new LinkedHashMap<>();
         boolean disagree = false;
         for (var entry : byBackend.entrySet()) {
@@ -172,7 +172,7 @@ class DifferentialHarnessTest {
             } else if (result.failure != null) {
                 label = result.failure.substring(0, Math.max(0, result.failure.indexOf(':')));
                 disagree |= validJava || reference != null && entry.getKey() == Backend.KOTLIN;
-            } else if (reference == null || reference.equals(outcomes(result))) {
+            } else if (reference == null || reference.equals(result.outcomes)) {
                 label = "ok";
             } else {
                 label = "differs";
@@ -192,13 +192,9 @@ class DifferentialHarnessTest {
      * @param byBackend The result of every backend
      * @return The outcomes, or null when neither javac nor a bytecode writer wrote a class
      */
-    private static @Nullable String reference(Map<Backend, Result> byBackend) {
+    private static @Nullable List<String> reference(Map<Backend, Result> byBackend) {
         return Stream.of(Backend.JAVA, Backend.ASM, Backend.JDK).map(byBackend::get)
-            .filter(result -> result.failure == null).findFirst().map(DifferentialHarnessTest::outcomes).orElse(null);
-    }
-
-    private static String outcomes(Result result) {
-        return String.join("|", result.outcomes);
+            .filter(result -> result.failure == null).findFirst().map(result -> result.outcomes).orElse(null);
     }
 
     /**
