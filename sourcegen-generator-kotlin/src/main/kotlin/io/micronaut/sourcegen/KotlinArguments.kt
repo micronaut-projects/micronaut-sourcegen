@@ -633,9 +633,12 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
  * of the invoked method takes null but for its bounds and the type another argument gives it.
  */
 private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
+    if (vararg || valueType.isPrimitive || calleeOf(result, objectDef) == null) {
+        return rendered
+    }
     // The model need not say what an annotation of a compiled method does
     val typedNullable = isTypedNullable(result, valueType.isNullable, objectDef)
-    if (vararg || calleeOf(result, objectDef) == null || !valueType.isNullable && !typedNullable) {
+    if (!valueType.isNullable && !typedNullable) {
         return rendered
     }
     val variable = call.inferredVariable(index)
