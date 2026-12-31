@@ -320,20 +320,23 @@ internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup
  * where the processor has it, which is looked up by name: it is no dependency of the generator.
  */
 @Suppress("NO_REFLECTION_IN_CLASS_PATH")
-internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?, arity: Int, index: Int,
+internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int,
                                        lookup: TypeLookup = TypeLookup.reflective()): Boolean {
     val name = owner?.name ?: return false
     val type = lookup.loadClass(name) ?: return false
     return try {
-        val candidates = (type.declaredMethods.toList() + type.methods.toList())
-            .filter { it.name == methodName && it.parameterCount == arity }
+        val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
+        val named = (type.declaredMethods.toList() + type.methods.toList())
+            .filter { it.name == methodName && it.parameterCount == erased.size }
+        // The overload of the signature, or each where the signature is of none
+        val candidates = named.filter { method -> method.parameterTypes.map { it.typeName } == erased }.ifEmpty { named }
         candidates.isNotEmpty() && candidates.all { method ->
             // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
             val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
                 .getMethod("getKotlinFunction", java.lang.reflect.Method::class.java)
                 .invoke(null, method) as? kotlin.reflect.KFunction<*>
             val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
-            parameters != null && parameters.size == arity && parameters[index].type.isMarkedNullable
+            parameters != null && parameters.size == erased.size && parameters[index].type.isMarkedNullable
         }
     } catch (e: Throwable) {
         false

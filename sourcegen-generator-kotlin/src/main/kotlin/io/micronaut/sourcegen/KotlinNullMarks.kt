@@ -17,13 +17,14 @@ package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.MethodDef
+import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
 
 /*
- * The parameters of compiled Java methods that Kotlin does not see as platform types, as they are annotated.
+ * Whether the parameters of a method take null, as Kotlin sees them.
  */
 
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull")
@@ -31,10 +32,28 @@ private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
 /**
+ * Whether a parameter takes `null`, or `null` where nothing tells: one of a compiled Kotlin function that is not known to
+ * be declared nullable, as its metadata cannot be read everywhere.
+ */
+internal fun KotlinWriteContext.takesNullOrUnknown(
+    owner: ClassTypeDef?,
+    objectDef: ObjectDef?,
+    methodName: String?,
+    parameterTypes: List<TypeDef>,
+    index: Int
+): Boolean? = when {
+    parameterTypes[index].isNullable -> true
+    !KotlinJavaMappings.isKotlinMember(owner, methodName) && !isKotlinClass(owner, generationScope.typeLookup()) ->
+        takesNull(owner, objectDef, methodName, parameterTypes, index) && !refusesNull(owner, methodName, parameterTypes, index)
+    declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup()) -> true
+    else -> null
+}
+
+/**
  * Whether a parameter of a compiled Java method is annotated not to be null, itself or where the method is declared, so
  * that Kotlin rejects a nullable value. An annotation that is not kept at runtime is not seen.
  */
-internal fun KotlinWriteContext.refusesNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean {
+private fun KotlinWriteContext.refusesNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean {
     val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
     val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
     return try {

@@ -32,8 +32,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.util.Objects
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
 
@@ -152,15 +155,34 @@ class ArgumentOverloadTest {
         }
     }
 
-    /** A Kotlin function that takes null gets the null of a conditional that checks its result, also where an overload takes none. */
+    /**
+     * A method that takes null gets the null of a conditional: a Kotlin function, also where an overload takes none and
+     * where its class inherits it of Java, and a static method of a class Kotlin maps to its own.
+     */
     @Test
-    fun nullIsPassedToAKotlinFunction() {
+    fun nullOfAConditionalIsPassedOn() {
+        val parameter = listOf(TypeDef.OBJECT)
+        val objects = ClassTypeDef.of(Objects::class.java)
+        val variable = TypeDef.variable("T")
+        val requireElse = MethodDef.builder("requireNonNullElse").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(variable)
+            .addParameter("value", variable).addParameter("other", variable).returns(variable).build()
         val kotlin = ClassTypeDef.of(Generics::class.java)
-        for (name in listOf("accept", "overloaded")) {
-            assertEquals("null", runMethod("test.Kotlin$name", STRING_TYPE, listOf(TypeDef.OBJECT), "text") { _, (value) ->
-                kotlin.invokeStatic(name, listOf(TypeDef.OBJECT), STRING_TYPE,
-                    ExpressionDef.IfElse(value.instanceOf(LONG), value, nullValue(), TypeDef.OBJECT)).returning()
-            })
+        val conditionals = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "Checked" to { ExpressionDef.IfElse(it.instanceOf(LONG), it, nullValue(), TypeDef.OBJECT) },
+            "Literal" to { ExpressionDef.IfElse(it.instanceOf(LONG), SIX, nullValue(), TypeDef.OBJECT) })
+        val calls = mapOf<String, (ExpressionDef) -> StatementDef>(
+            "Function" to { kotlin.invokeStatic("accept", parameter, STRING_TYPE, it).returning() },
+            "Overloaded" to { kotlin.invokeStatic("overloaded", parameter, STRING_TYPE, it).returning() },
+            "Inherited" to { ClassTypeDef.of(Printed::class.java).instantiate().newLocal("printed") { printed ->
+                StatementDef.multi(printed.invoke("print", parameter, TypeDef.VOID, listOf(it)), printed.invoke("text", STRING_TYPE).returning())
+            } },
+            "Variable" to { objects.invokeStatic("toString", parameter, STRING_TYPE, objects.invokeStatic(requireElse, it, constant("null"))).returning() },
+            "ValueOf" to { STRING_TYPE.invokeStatic("valueOf", parameter, STRING_TYPE, it).returning() })
+        for ((name, conditional) in conditionals) {
+            for ((target, call) in calls) {
+                val result = runMethod("test.$name$target", STRING_TYPE, parameter, "text") { _, (value) -> call(conditional(value)) }
+                assertEquals("null", result, "$name $target")
+            }
         }
     }
 
@@ -221,6 +243,11 @@ class ArgumentOverloadTest {
      */
     class Elements(val name: String, val other: Class<*>, val values: (ExpressionDef) -> List<ExpressionDef>) {
         override fun toString(): String = name
+    }
+
+    /** A class compiled from Kotlin that inherits a method of Java, which its metadata says nothing about. */
+    class Printed : PrintStream(ByteArrayOutputStream()) {
+        fun text(): String = out.toString()
     }
 
     class Generics {
