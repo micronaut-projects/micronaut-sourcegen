@@ -28,6 +28,7 @@ import java.lang.reflect.Executable
  */
 
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull")
+private val COMPILER_ANNOTATIONS = listOf("RuntimeInvisibleParameterAnnotations", "RuntimeInvisibleTypeAnnotations")
 private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
@@ -58,17 +59,17 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
     }
 }
 
+/** The methods of a compiled class of the name, or its constructors. */
+internal fun executablesOf(type: Class<*>, methodName: String?): List<Executable> =
+    if (methodName == null || methodName == MethodDef.CONSTRUCTOR) type.declaredConstructors.toList()
+    else (type.declaredMethods.toList() + type.methods).filter { it.name == methodName }
+
 /** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where they cannot all be read. */
 private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
     val type = loadedClass(owner ?: return null, generationScope.typeLookup()) ?: return null
     val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
     return try {
-        val executables: List<Executable> = if (methodName == null || methodName == MethodDef.CONSTRUCTOR) {
-            type.declaredConstructors.toList()
-        } else {
-            (type.declaredMethods.toList() + type.methods).filter { it.name == methodName }
-        }
-        val executable = executables.firstOrNull { executable -> executable.parameterTypes.map { it.typeName } == erased }
+        val executable = executablesOf(type, methodName).firstOrNull { executable -> executable.parameterTypes.map { it.typeName } == erased }
         if (executable == null) true else annotationsAllowNull(executable, index)
     } catch (e: LinkageError) {
         // A type of a signature is not there
@@ -89,10 +90,13 @@ internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? 
     }
 }
 
-/** Whether the file of a class names an annotation of values that are not null, which need not be kept at runtime. */
+/**
+ * Whether the file of a class names an annotation of values that are not null, and annotates parameters or types with
+ * some that are not kept at runtime. It does not say of which parameters.
+ */
 private fun namesNotNull(type: Class<*>): Boolean {
     val file = type.getResourceAsStream("/${type.name.replace('.', '/')}.class")?.use { String(it.readBytes(), Charsets.ISO_8859_1) }
-    return file != null && NOT_NULL.any { "/$it;" in file }
+    return file != null && NOT_NULL.any { "/$it;" in file } && COMPILER_ANNOTATIONS.any { it in file }
 }
 
 private fun typeAnnotations(executable: Executable, index: Int): List<Annotation> = try {

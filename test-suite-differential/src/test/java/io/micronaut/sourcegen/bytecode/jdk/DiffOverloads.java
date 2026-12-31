@@ -88,6 +88,12 @@ public final class DiffOverloads {
         return "long";
     }
 
+    /** An annotation of a result says nothing of the parameters. */
+    @NotNull
+    public static String result(Object value) {
+        return "Object " + classOf(value);
+    }
+
     public static <T> String same(T first, T second) {
         return classOf(first) + " " + classOf(second);
     }

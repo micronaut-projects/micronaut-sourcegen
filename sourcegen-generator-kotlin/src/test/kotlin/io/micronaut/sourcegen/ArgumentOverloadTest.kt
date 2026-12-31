@@ -186,6 +186,17 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The nullness of the constructor the model calls is known where kotlin-reflect is there, as it is here. */
+    @Test
+    fun conditionalSelectsTheConstructorOfAKotlinClass() {
+        for ((flag, expected) in mapOf(true to "Any 6", false to "Any null")) {
+            assertEquals(expected, runMethod("test.KotlinConstructor", STRING_TYPE, listOf(TypeDef.Primitive.BOOLEAN), flag) { _, (isSix) ->
+                ClassTypeDef.of(Constructed::class.java).instantiate(listOf(TypeDef.OBJECT), either(isSix, SIX, nullValue()))
+                    .invoke("toString", STRING_TYPE).returning()
+            })
+        }
+    }
+
     /** A generated class passes null to a method it inherits of Java, whose overloads take primitives. */
     @Test
     fun nullIsPassedToAnInheritedMethod() {
@@ -343,6 +354,13 @@ class ArgumentOverloadTest {
      */
     class Elements(val name: String, val other: Class<*>, val values: (ExpressionDef) -> List<ExpressionDef>) {
         override fun toString(): String = name
+    }
+
+    class Constructed private constructor(private val text: String, @Suppress("unused") private val mark: Unit) {
+        constructor(value: Any?) : this("Any $value", Unit)
+        constructor(value: Long?) : this("Long $value", Unit)
+
+        override fun toString(): String = text
     }
 
     /** A class compiled from Kotlin that inherits a method of Java, which its metadata says nothing about. */
