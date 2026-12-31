@@ -464,6 +464,9 @@ internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCast
     !conditional.type().isPrimitive && resultsOf(conditional).any(::canBeNullLiteral)
 }
 
+/** Whether the receiver of a method reference can be null, by its type or by one of its results. */
+internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.type().isNullable || resultsInNull(instance)
+
 /** Whether a value is `null`, or a conditional or a switch one of whose results is, also of a nested one. */
 internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
     isNullLiteral(value) || resultsOf(withoutUnwrittenCasts(value)).any(::canBeNullLiteral)

@@ -692,7 +692,7 @@ private fun KotlinWriteContext.renderSwitchExpression(
 
 /** Whether a case yields from a branch, or before its end, which a block cannot. */
 internal fun yieldsFromLambda(yieldCase: SwitchYieldCase): Boolean {
-    val statements = yieldCase.statement.flatten()
+    val statements: List<StatementDef> = yieldCase.statement.flatten()
     return statements.lastOrNull() !is Return || statements.dropLast(1).any { containsOwnReturn(it) }
 }
 
@@ -1197,7 +1197,7 @@ private fun KotlinWriteContext.renderMethodReference(
         instance != null -> builder
             .add(renderExpressionWithParentheses(objectDef, methodDef, scope, instance, true))
             // A bound reference needs a receiver that is not null, as the bytecode's does
-            .add(if (instance.type().isNullable || resultsInNull(instance)) "!!::%N" else "::%N", expressionDef.method().name)
+            .add(if (isNullableReceiver(instance)) "!!::%N" else "::%N", expressionDef.method().name)
 
         else ->
             // A static method is one of the Java class, which a mapped Kotlin type does not have
@@ -1717,7 +1717,7 @@ private fun KotlinWriteContext.renderAdaptedReference(
     val lambdaScope = scope.nested(null)
     // A parameter is read as the reference would - unless it is nullable, which is checked where the reference
     // is created
-    val nullableReceiver = instance.type().isNullable || resultsInNull(instance)
+    val nullableReceiver = isNullableReceiver(instance)
     val captured = instance !is VariableDef.This && instance !is VariableDef.Super
         && (instance !is VariableDef.MethodParameter || nullableReceiver)
     val receiver = if (captured) lambdaScope.allocate("target").also { lambdaScope.declare(it) } else null
