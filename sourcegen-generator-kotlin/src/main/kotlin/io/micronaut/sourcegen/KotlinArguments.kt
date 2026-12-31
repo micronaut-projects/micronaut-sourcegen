@@ -627,30 +627,32 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
     }
 }
 
-/**
- * The result of a call that can be null, asserted where the parameter takes none. The one of a generated method that is the
- * variable it infers is asserted too where a Kotlin function nothing is known of takes it: it would not compile. A variable
- * of the invoked method takes null but for its bounds and the type another argument gives it.
- */
+/** The result of a call that can be null, asserted where the parameter takes none. */
 private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
     if (vararg || valueType.isPrimitive || calleeOf(result, objectDef) == null) {
         return rendered
     }
     // The model need not say what an annotation of a compiled method does
     val typedNullable = isTypedNullable(result, valueType.isNullable, objectDef)
-    if (!valueType.isNullable && !typedNullable) {
-        return rendered
-    }
+    if ((valueType.isNullable || typedNullable) && refusesNull(argument, result, typedNullable)) CodeBlock.of("%L!!", rendered) else rendered
+}
+
+/**
+ * Whether the parameter takes no null result. The one of a generated method that is the variable it infers is refused too where
+ * a Kotlin function nothing is known of takes it: it would not compile. A variable of the invoked method takes null but for its
+ * bounds and the type another argument gives it.
+ *
+ * @param typedNullable Whether Kotlin types the result as nullable
+ */
+private fun KotlinWriteContext.refusesNull(argument: Argument, result: ExpressionDef, typedNullable: Boolean): Boolean = with(argument) {
     val variable = call.inferredVariable(index)
-    val fixed = variable != null && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
-        && typedNullable
-    val refused = when (takesNull(argument)) {
+    val fixed = variable != null && typedNullable && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
+    when (takesNull(argument)) {
         true -> false
         false -> variable == null || fixed || isBoundedVariable(variable, call)
         null -> (fixed || variable == null && returnsVariable(result, objectDef))
             && (KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup()))
     }
-    if (refused) CodeBlock.of("%L!!", rendered) else rendered
 }
 
 /** The class and the method a value is the result of. */
