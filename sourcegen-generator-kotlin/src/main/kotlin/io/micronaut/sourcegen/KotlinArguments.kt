@@ -252,6 +252,9 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
      */
     val selectsBySmartCast: Boolean get() = !convertsToPrimitive
         && (smartCast != null || passed === value && smartCastKey(value)?.let { scope.isSmartCast(it) } == true)
+
+    /** Whether the owner is Kotlin's, whose parameters are of no platform type: a compiled class, or a type Kotlin maps. */
+    val ofKotlin: Boolean by lazy { KotlinJavaMappings.isKotlinBuiltIn(call.owner) || isKotlinClass(call.owner) }
 }
 
 /** The rules of an argument, in order: the first that writes it applies, and the last writes any. */
@@ -326,7 +329,7 @@ private fun KotlinWriteContext.smartCastSpreadArgument(argument: Argument): Code
  * model calls - an element of varargs as their component, and a variable of the invoked method as its bound.
  */
 private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castType == null || !selectsBySmartCast || severalBounds) {
+    if (parameterType == null || castType == null || !selectsBySmartCast || severalBounds || smartCast == null && mayRefuseNull(argument)) {
         return null
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
@@ -342,13 +345,29 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
  */
 private fun KotlinWriteContext.selectedAs(argument: Argument, type: TypeDef): Pair<CodeBlock, TypeDef> = with(argument) {
     // An element of varargs can be of a primitive, where the array takes null
-    val nullable = !type.isPrimitive && call.sameArityTypes != null
-        && (value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope))
-        && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
-        && !refusesNull(call.owner, call.methodName, call.sameArityTypes, index)
+    val nullable = !type.isPrimitive && canBeNull(argument) && takesNull(argument)
     castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)) to
         if (nullable) type.makeNullable() else type
 }
+
+private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
+    value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+}
+
+private fun KotlinWriteContext.takesNull(argument: Argument): Boolean = with(argument) {
+    when {
+        call.sameArityTypes == null -> false
+        ofKotlin -> declaresNullableParameter(call.owner, call.methodName, call.values.size, index)
+        else -> takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
+            && !refusesNull(call.owner, call.methodName, call.sameArityTypes, index)
+    }
+}
+
+/**
+ * Whether the value can be null and nothing tells whether the parameter of Kotlin's takes it. The value is passed as it is
+ * then: a cast to a type that is not nullable would throw, and one to a type that is might not compile.
+ */
+private fun KotlinWriteContext.mayRefuseNull(argument: Argument): Boolean = argument.ofKotlin && canBeNull(argument) && !takesNull(argument)
 
 /**
  * A conditional or a `when` of values an earlier cast smart cast is of the type they were cast to: the cast to the
@@ -359,7 +378,7 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
         return null
     }
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
-    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))) {
+    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope) || mayRefuseNull(argument))) {
         return null
     }
     val (operand, type) = selectedAs(argument, parameterType)

@@ -50,10 +50,18 @@ internal fun KotlinWriteContext.refusesNull(owner: ClassTypeDef?, methodName: St
     }
 }
 
-private fun refusesNull(executable: Executable, index: Int): Boolean {
-    val annotations = (executable.parameterAnnotations[index].toList() + executable.annotatedParameterTypes[index].annotations)
+/** Whether the parameter of a method or a constructor is annotated not to be null, itself or where it is declared. */
+internal fun refusesNull(executable: Executable, index: Int): Boolean {
+    val annotations = (executable.parameterAnnotations.getOrNull(index).orEmpty().toList() + typeAnnotations(executable, index))
         .map { it.annotationClass.java.simpleName }
     return annotations.any { it in NOT_NULL } || "Nullable" !in annotations && isNullMarked(executable)
+}
+
+private fun typeAnnotations(executable: Executable, index: Int): List<Annotation> = try {
+    executable.annotatedParameterTypes.getOrNull(index)?.annotations.orEmpty().toList()
+} catch (e: TypeNotPresentException) {
+    // A type of the generic signature is not there
+    emptyList()
 }
 
 /** Whether the closest of the method, its classes, its package and its module that says so is null-marked. */

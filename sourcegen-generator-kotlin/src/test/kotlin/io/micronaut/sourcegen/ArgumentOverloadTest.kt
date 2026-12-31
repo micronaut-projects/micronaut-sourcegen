@@ -28,10 +28,14 @@ import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import java.net.URLClassLoader
+import java.nio.file.Files
 import javax.lang.model.element.Modifier
+import javax.tools.ToolProvider
 
 /**
  * Arguments Kotlin knows more of than the model does: a conditional that is null or of one box, and a field that was
@@ -148,6 +152,40 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A Kotlin function that takes null gets the null of a conditional that checks its result, or of a nullable field. */
+    @Test
+    fun nullIsPassedToAKotlinFunction() {
+        val kotlin = ClassTypeDef.of(Generics::class.java)
+        val target = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "Function" to { kotlin.invokeStatic("accept", listOf(TypeDef.OBJECT), STRING_TYPE, it) },
+            "Equals" to { STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.Primitive.BOOLEAN), STRING_TYPE,
+                constant("a").invoke("equals", TypeDef.Primitive.BOOLEAN, it)) })
+        for ((name, call) in target) {
+            val result = runMethod("test.Kotlin$name", STRING_TYPE, listOf(TypeDef.OBJECT), "text") { _, (value) ->
+                call(ExpressionDef.IfElse(value.instanceOf(LONG), value, nullValue(), TypeDef.OBJECT)).returning()
+            }
+            assertEquals(if (name == "Function") "null" else "false", result)
+        }
+    }
+
+    /** The types of a generic signature need not be there, as they are not to call the method. */
+    @Test
+    fun missingTypeOfASignatureTellsNothing() {
+        val directory = Files.createTempDirectory("sourcegen-missing-type")
+        try {
+            val sources = mapOf("Missing" to "public class Missing {}",
+                "Owner" to "public class Owner { public static void take(java.util.List<Missing> value) {} }")
+                .map { (name, source) -> directory.resolve("$name.java").also { Files.writeString(it, source) }.toString() }
+            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", directory.toString(), *sources.toTypedArray()))
+            Files.delete(directory.resolve("Missing.class"))
+            URLClassLoader(arrayOf(directory.toUri().toURL()), null).use { loader ->
+                assertFalse(refusesNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
+            }
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
     /** Runs the method of a class with a final field of the type, which holds the value. */
     private fun runWithField(type: TypeDef, value: Any, body: (VariableDef) -> StatementDef): Any? {
         val field = FieldDef.builder("held", type).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()
@@ -191,6 +229,7 @@ class ArgumentOverloadTest {
 
     class Generics {
         companion object {
+            @JvmStatic fun accept(value: Any?): String = value.toString()
             @JvmStatic fun <T : Number> numbers(first: T, second: T): String = "${first.javaClass.simpleName} ${second.javaClass.simpleName}"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
