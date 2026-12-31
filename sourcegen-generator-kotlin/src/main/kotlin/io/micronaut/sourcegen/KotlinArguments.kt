@@ -462,8 +462,7 @@ private fun castSplits(value: ExpressionDef): Boolean =
     lastResult(value).let { it !is Switch && requiresCastOperandParentheses(unwrapCasts(it)) }
 
 private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
-    value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
-        || resultsInPlatformType(argument)
+    value.type().isNullable || canBeNull(value, methodDef, objectDef, scope)
 }
 
 private fun KotlinWriteContext.resultsInPlatformType(argument: Argument): Boolean =
@@ -538,10 +537,12 @@ private fun KotlinWriteContext.inferredVariableArgument(argument: Argument): Cod
     if (castTypes == null || vararg || parameterKind !is TypeDef.TypeVariable || fixedVariable) {
         return null
     }
+    val nullable = canBeNull(argument) && takesNull(argument) == true
     if (satisfiesBounds(argument)) {
-        assertedResult(argument, value, renderExpressionCode(objectDef, methodDef, scope, value))
+        assertedResult(argument, value,
+            renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable, takesNullable = nullable && isComposed(value)))
     } else {
-        renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
+        renderCalleeCast(objectDef, methodDef, scope, value, castTypes, nullable)
     }
 }
 
@@ -617,12 +618,13 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
+        val takesNull = if (vararg) false else if (canBeNull(argument)) takesNull(argument) else null
         val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
-            acceptsNull = !vararg && call.sameArityTypes != null
+            acceptsNull = takesNull ?: (call.sameArityTypes != null
                 && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
-                // Asserted, as the results of every other conditional of several types are
-                && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
-            takesNullable = false)
+                // Asserted where nothing tells whether the parameter takes null, as the results of several types are
+                && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope)),
+            takesNullable = takesNull == true && isComposed(value))
         assertedResult(argument, converted, rendered)
     }
 }
@@ -695,9 +697,10 @@ private fun KotlinWriteContext.renderCalleeCast(
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     value: ExpressionDef,
-    castTypes: List<TypeDef>
+    castTypes: List<TypeDef>,
+    nullable: Boolean = false
 ): CodeBlock {
-    var operand = renderExpressionCode(objectDef, methodDef, scope, value)
+    var operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
     val bounds = castTypes.filter { it != TypeDef.OBJECT }.ifEmpty { castTypes }
     val stable = stableName(value)
     if (bounds.size > 1) {
@@ -727,8 +730,11 @@ private fun KotlinWriteContext.renderCalleeCast(
     if (requiresCastOperandParentheses(unwrapCasts(value))) {
         operand = addParentheses(operand)
     }
-    return CodeBlock.of(AS_FORMAT, operand, asStarProjected(bounds.first(), objectDef))
+    return CodeBlock.of(AS_FORMAT, operand, asStarProjected(bounds.first(), objectDef).let { if (nullable) it.copy(nullable = true) else it })
 }
+
+/** Whether a value is a conditional or a switch, also a cast one. */
+private fun isComposed(value: ExpressionDef): Boolean = resultsOf(unwrapCasts(value)).isNotEmpty()
 
 /**
  * A value converted to an array of a variable of several bounds, by a generic helper of an anonymous object,

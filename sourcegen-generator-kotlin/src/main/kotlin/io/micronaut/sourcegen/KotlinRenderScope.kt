@@ -49,17 +49,20 @@ internal class KotlinRenderScope private constructor(
 
     /**
      * @param name The name of a local
-     * @return True if this scope or an enclosing one declared it nullable
+     * @return Whether this scope or an enclosing one declared it nullable, or null where none declared it: one of a value
+     * that is not rendered yet
      */
-    fun isNullableLocal(name: String): Boolean {
+    fun isNullableLocal(name: String): Boolean? {
+        var declared = false
         var scope: KotlinRenderScope? = this
         while (scope != null) {
             if (scope.nullableLocals.contains(name)) {
                 return true
             }
+            declared = declared || scope.taken.contains(name)
             scope = scope.parent
         }
-        return false
+        return if (declared) false else null
     }
 
     /**
@@ -99,6 +102,16 @@ internal class KotlinRenderScope private constructor(
         get() = ownReturnType ?: parent?.returnType
         set(value) {
             ownReturnType = value
+            ownYieldsNullable = false
+        }
+
+    private var ownYieldsNullable: Boolean? = null
+
+    /** Whether a `return` of the case of a switch expression, which is its value, can be `null` where Kotlin takes it. */
+    var yieldsNullable: Boolean
+        get() = ownYieldsNullable ?: parent?.yieldsNullable ?: false
+        set(value) {
+            ownYieldsNullable = value
         }
 
     /**

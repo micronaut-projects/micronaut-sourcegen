@@ -226,9 +226,16 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
         is IfElse -> isMaybeNull(objectDef, method, value.ifExpression, scope) || isMaybeNull(objectDef, method, value.elseExpression, scope)
         is Switch -> value.cases.values.any { isMaybeNull(objectDef, method, it, scope) }
             || value.defaultCase?.let { isMaybeNull(objectDef, method, it, scope) } == true
+        is SwitchYieldCase -> yieldedBy(value).any { isMaybeNull(objectDef, method, it, scope) }
         else -> false
     }
 }
+
+/** Whether a value can be null, by its type or the one of a result, or though Kotlin does not know of it. */
+internal fun KotlinWriteContext.canBeNull(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?, scope: KotlinRenderScope): Boolean =
+    !value.type().isPrimitive && (canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+        || anyResult(value) { it.type().isNullable || isOfPlatformType(withoutUnwrittenCasts(it), objectDef)
+            || it is Cast && !it.type.isPrimitive && canBeNull(it.expressionDef, methodDef, objectDef, scope) })
 
 /**
  * Whether a value can be null though Kotlin does not type it as nullable: a result or a field of a compiled class, and an
@@ -504,6 +511,47 @@ internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCast
 
 /** Whether the receiver of a method reference can be null, by its type or by one of its results. */
 internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.type().isNullable || resultsInNull(instance)
+
+/**
+ * Whether Kotlin may know that a variable typed as nullable is not null where it is read: a local by what it is assigned, and
+ * a parameter or a field that the function checks or casts somewhere.
+ */
+internal fun KotlinWriteContext.mayBeSmartCastToNotNull(value: ExpressionDef): Boolean {
+    val key = smartCastKey(value) ?: return false
+    var checked = withoutUnwrittenCasts(value) is VariableDef.Local
+    enclosingFunctions.flatMap { it.statements }.forEach { statement ->
+        forEachExpression(statement) { expression -> checked = checked || checkedBy(expression).any { smartCastKey(it) == key } }
+    }
+    return checked
+}
+
+/** The values a condition or a cast tells the nullness of. */
+private fun checkedBy(expression: ExpressionDef): List<ExpressionDef> = when (expression) {
+    is IsNull -> listOf(expression.expression)
+    is IsNotNull -> listOf(expression.expression)
+    is InstanceOf -> listOf(expression.expression)
+    is Cast -> listOf(expression.expressionDef)
+    is EqualsReferentially -> listOf(expression.instance, expression.other)
+    is NotEqualsReferentially -> listOf(expression.instance, expression.other)
+    else -> emptyList()
+}
+
+/** Whether evaluating an argument has no effect and does not fail, nor its cast to the type of a parameter that does not take it. */
+internal fun isInertArgument(call: InvokeInstanceMethod, index: Int): Boolean {
+    val value = call.values[index]
+    val parameter = call.method.parameters.getOrNull(index)?.type
+    val isCast = parameter != null && (requiresImplicitCast(parameter, value.type()) || value.type() is TypeDef.TypeVariable && parameter != TypeDef.OBJECT)
+    return isInert(value) && (!isCast || isNullLiteral(value))
+}
+
+/** Whether evaluating a value has no effect and does not fail, but for a `null`: nothing tells when it is evaluated. */
+internal fun isInert(value: ExpressionDef): Boolean = when (value) {
+    is Constant, is VariableDef.This, is VariableDef.Super, is VariableDef.Local, is VariableDef.MethodParameter, is Lambda -> true
+    is VariableDef.Field -> isInert(value.instance)
+    // A cast of a primitive converts it, or boxes it
+    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || value.expressionDef.type().isPrimitive)
+    else -> false
+}
 
 /** Whether a value is `null`, or a conditional or a switch one of whose results is, also of a nested one. */
 internal fun canBeNullLiteral(value: ExpressionDef): Boolean =

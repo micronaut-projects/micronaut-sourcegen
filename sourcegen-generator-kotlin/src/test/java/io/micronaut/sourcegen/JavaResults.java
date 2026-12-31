@@ -36,6 +36,15 @@ public final class JavaResults {
         return flag ? "text" : null;
     }
 
+    /** A variable that takes no null, as its bound says. */
+    public static <T extends @org.jspecify.annotations.NonNull Number> String bounded(T value) {
+        return "Number";
+    }
+
+    public static String bounded(Integer value) {
+        return "Integer";
+    }
+
     /** Methods of a class whose results are not null where nothing says otherwise. */
     @org.jspecify.annotations.NullMarked
     public static final class Marked {
@@ -46,6 +55,15 @@ public final class JavaResults {
         @org.jetbrains.annotations.Nullable
         public static String annotatedForCompiler(boolean flag) {
             return flag ? "text" : null;
+        }
+
+        /** A variable that takes null, as its bound says. */
+        public static <T extends @org.jspecify.annotations.Nullable Number> String bounded(T value) {
+            return value == null ? "null" : "Number";
+        }
+
+        public static String bounded(Integer value) {
+            return "Integer";
         }
     }
 }

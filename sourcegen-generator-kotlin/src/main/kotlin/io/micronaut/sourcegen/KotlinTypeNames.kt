@@ -440,7 +440,7 @@ internal fun KotlinWriteContext.asTypeCheckType(typeDef: TypeDef, objectDef: Obj
 }
 
 /** The number of type parameters of a generic type written raw, which Kotlin names with as many arguments. */
-private fun KotlinWriteContext.rawTypeArity(type: ClassTypeDef): Int {
+internal fun KotlinWriteContext.rawTypeArity(type: ClassTypeDef): Int {
     if (type is ClassTypeDef.Parameterized || type == TypeDef.THIS || type == TypeDef.SUPER) {
         return 0
     }

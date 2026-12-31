@@ -359,8 +359,8 @@ private fun KotlinWriteContext.renderReturn(
     }
     return CodeBlock.builder()
         .add(if (scope.returnLabel == null) "return " else "return@${scope.returnLabel} ")
-        .add(renderAssigned(objectDef, methodDef, scope, returned, returnType, scope.returnType == null
-            && enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)))
+        .add(renderAssigned(objectDef, methodDef, scope, returned, returnType, if (scope.returnType == null)
+            enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef) else scope.yieldsNullable))
         .build()
 }
 
@@ -398,8 +398,8 @@ internal fun KotlinWriteContext.renderYield(
     if (statementDef is StatementDef.Return) {
         // The value of the branch is its last expression: a `return` would leave the function
         val result = statementDef.expression?.let { KotlinConversions.coerce(it, type) }
-        val rendered = renderExpressionCode(objectDef, methodDef, scope, result)
-        builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, typesLiterals = typesLiterals))
+        val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = scope.yieldsNullable)
+        builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, scope.yieldsNullable, typesLiterals))
     } else {
         throw java.lang.IllegalStateException("The last statement of SwitchYieldCase should be a return. Found: $statementDef")
     }

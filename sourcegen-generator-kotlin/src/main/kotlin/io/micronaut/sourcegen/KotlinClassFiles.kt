@@ -27,6 +27,7 @@ import java.lang.invoke.MethodType
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
+import java.lang.reflect.TypeVariable
 
 /*
  * The annotations of compiled methods as the Kotlin compiler reads them: also those that are not kept at runtime, and those
@@ -48,6 +49,14 @@ internal fun annotationsOfParameter(executable: Executable, index: Int): List<An
         method.annotations(Attributes.runtimeInvisibleParameterAnnotations()) { ofParameter(it.parameterAnnotations()) } +
         method.typeAnnotations { it is TypeAnnotation.FormalParameterTarget && it.formalParameterIndex() == index }
 }
+
+/** The annotations of the bounds of a type variable a method declares. */
+internal fun annotationsOfBounds(executable: Executable, variable: TypeVariable<*>): List<Annotation> = methodOf(executable)?.let { method ->
+    val index = executable.typeParameters.indexOf(variable)
+    method.typeAnnotations {
+        it is TypeAnnotation.TypeParameterBoundTarget && it.targetType() == TypeAnnotation.TargetType.METHOD_TYPE_PARAMETER_BOUND && it.typeParameterIndex() == index
+    }
+}.orEmpty()
 
 private fun <A : Attribute<A>> MethodModel.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
     findAttribute(attribute).map(annotations).orElse(emptyList())
