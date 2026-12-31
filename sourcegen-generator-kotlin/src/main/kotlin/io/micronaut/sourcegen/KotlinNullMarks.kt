@@ -26,7 +26,6 @@ import java.lang.classfile.AnnotationValue
 import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
-import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.lang.reflect.TypeVariable
 import java.util.Optional
@@ -163,8 +162,8 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
  * @param variable The variable of the method the parameter is of, whose bounds say it where the parameter does not
  */
 internal fun annotationsAllowNull(executable: Executable, index: Int, variable: TypeVariable<*>? = null): Boolean? {
-    val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable) }
-    val ofBounds = variable?.let { annotationsOfBounds(executable, it) }.orEmpty().mapNotNull { nullnessOf(it, executable) }
+    val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable.declaringClass) }
+    val ofBounds = variable?.let { annotationsOfBounds(executable, it) }.orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) }
     return knownNullness(nullness) ?: knownNullness(ofBounds) ?: when {
         isNullMarked(executable) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
@@ -183,7 +182,7 @@ internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: Me
     return try {
         compiledExecutable(type, method.name, method.parameters.map { it.type })?.let { executable ->
             (Map::class.java.isAssignableFrom(type) || Reference::class.java.isAssignableFrom(type)) && (executable as? Method)?.genericReturnType is TypeVariable<*>
-                || knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable) }) == true
+                || knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable.declaringClass) }) == true
         } == true
     } catch (e: LinkageError) {
         // A type of a signature is not there
@@ -193,17 +192,9 @@ internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: Me
     }
 }
 
-/** Whether an annotation that Kotlin knows says that a field of a compiled class can be null. */
-internal fun KotlinWriteContext.isDeclaredNullable(owner: ClassTypeDef?, fieldName: String): Boolean {
-    val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
-    return try {
-        val fields = generateSequence(type) { it.superclass }.flatMap { it.declaredFields.asSequence() } + type.fields
-        fields.firstOrNull { it.name == fieldName }?.let { field -> knownNullness(annotationsOfField(field).mapNotNull { nullnessOf(it, field) }) } == true
-    } catch (e: LinkageError) {
-        // The type of a field is not there
-        false
-    }
-}
+/** Whether an annotation that Kotlin knows says that a field of a compiled class can be null, or the annotations cannot be read. */
+internal fun isDeclaredNullable(type: Class<*>, fieldName: String): Boolean =
+    annotationsOfField(type, fieldName)?.let { annotations -> knownNullness(annotations.mapNotNull { nullnessOf(it, type) }) == true } ?: true
 
 /**
  * What an annotation says of a value.
@@ -218,7 +209,7 @@ private fun knownNullness(nullness: List<Nullness>): Boolean? =
     nullness.filter { it.known }.let { known -> if (known.isEmpty()) null else known.all { it.allowsNull } }
 
 /** What an annotation of a method, a parameter or a field says, or `null` where it is another one. */
-private fun nullnessOf(annotation: Annotation, member: Member): Nullness? {
+private fun nullnessOf(annotation: Annotation, declaring: Class<*>): Nullness? {
     val name = nameOf(annotation)
     val allowsNull = when (name.substringAfterLast('.').substringAfterLast('$')) {
         in NULLABLE -> true
@@ -226,7 +217,7 @@ private fun nullnessOf(annotation: Annotation, member: Member): Nullness? {
         else -> null
     }
     // The `@NotNull` of a validated value says nothing of its type
-    return allowsNull?.takeUnless { !it && isConstraint(name, member.declaringClass.classLoader) }
+    return allowsNull?.takeUnless { !it && isConstraint(name, declaring.classLoader) }
         ?.let { Nullness(it, name.substringBeforeLast('.', "") in KOTLIN_NULLNESS_PACKAGES) }
 }
 

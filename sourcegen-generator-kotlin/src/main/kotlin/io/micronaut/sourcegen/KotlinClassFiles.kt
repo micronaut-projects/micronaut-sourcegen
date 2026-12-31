@@ -27,7 +27,6 @@ import java.lang.classfile.TypeAnnotation
 import java.lang.invoke.MethodType
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
-import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.TypeVariable
 
@@ -40,9 +39,16 @@ import java.lang.reflect.TypeVariable
 internal fun annotationsOfResult(executable: Executable): List<Annotation> =
     methodOf(executable)?.ownAnnotations(TypeAnnotation.TargetType.METHOD_RETURN).orEmpty()
 
-/** The annotations of a field. */
-internal fun annotationsOfField(field: Field): List<Annotation> =
-    fileOf(field.declaringClass)?.fields()?.firstOrNull { it.fieldName().equalsString(field.name) }?.ownAnnotations(TypeAnnotation.TargetType.FIELD).orEmpty()
+/**
+ * The annotations of a field of a class or of one of its supertypes, or `null` where no file has it. Reflection finds no field of a
+ * class where the type of another one is not there.
+ */
+internal fun annotationsOfField(type: Class<*>, name: String): List<Annotation>? = withSupertypes(type)
+    .firstNotNullOfOrNull { declaring -> fileOf(declaring)?.fields()?.firstOrNull { it.fieldName().equalsString(name) } }
+    ?.ownAnnotations(TypeAnnotation.TargetType.FIELD)
+
+private fun withSupertypes(type: Class<*>): Sequence<Class<*>> =
+    sequenceOf(type) + (listOfNotNull(type.superclass) + type.interfaces).asSequence().flatMap(::withSupertypes)
 
 private fun AttributedElement.ownAnnotations(type: TypeAnnotation.TargetType): List<Annotation> =
     annotations(Attributes.runtimeVisibleAnnotations()) { it.annotations() } +
