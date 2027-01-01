@@ -672,7 +672,7 @@ private fun KotlinWriteContext.refusesNullable(argument: Argument, value: Expres
 
 /** Whether the parameter is a variable of a class, which a value of the variable is passed as, and not one the call infers. */
 private fun KotlinWriteContext.takesVariable(argument: Argument): Boolean = with(argument) {
-    parameterKind is TypeDef.TypeVariable && call.inferredVariable(index) == null || isReceiverArgumentNullable(argument)
+    (parameterKind is TypeDef.TypeVariable && call.inferredVariable(index) == null || isReceiverArgumentNullable(argument)) && !isDeclaredNotNull(argument)
 }
 
 /**
@@ -681,7 +681,12 @@ private fun KotlinWriteContext.takesVariable(argument: Argument): Boolean = with
  */
 private fun KotlinWriteContext.isReceiverArgumentNullable(argument: Argument, annotated: Boolean = false): Boolean = with(argument) {
     call.receiverArgument(index)?.let { isNullableArgument(call, (it as? TypeDef.Wildcard)?.lowerBounds?.firstOrNull() ?: it, annotated) } == true
-        && (call.generated || call.sameArityTypes == null || !isDeclaredNotNull(call.owner, call.methodName, call.sameArityTypes, index))
+        && !isDeclaredNotNull(argument)
+}
+
+/** Whether the declaration of the parameter says that it is not null, whatever its variable stands for. */
+private fun KotlinWriteContext.isDeclaredNotNull(argument: Argument): Boolean = with(argument) {
+    !call.generated && call.sameArityTypes != null && isDeclaredNotNull(call.owner, call.methodName, call.sameArityTypes, index)
 }
 
 /**

@@ -24,7 +24,10 @@ import java.lang.classfile.ClassFile
 import java.lang.classfile.ClassModel
 import java.lang.classfile.MethodModel
 import java.lang.classfile.TypeAnnotation
+import java.lang.constant.ClassDesc
 import java.lang.invoke.MethodType
+import java.lang.reflect.AnnotatedElement
+import java.lang.reflect.AnnotatedParameterizedType
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
@@ -32,12 +35,13 @@ import java.lang.reflect.TypeVariable
 
 /*
  * The annotations of compiled methods and fields as the Kotlin compiler reads them: also those that are not kept at runtime, and those
- * whose class is not there, which reflection does not see.
+ * whose class is not there, which reflection does not see. A class loader need not give the file of a class it defines: reflection reads
+ * what it can of that one.
  */
 
 /** The annotations of the result of a method. */
 internal fun annotationsOfResult(executable: Executable): List<Annotation> =
-    methodOf(executable)?.ownAnnotations(TypeAnnotation.TargetType.METHOD_RETURN).orEmpty()
+    methodOf(executable)?.ownAnnotations(TypeAnnotation.TargetType.METHOD_RETURN) ?: annotationsAtRuntime(executable, executable.annotatedReturnType)
 
 /**
  * The annotations of a field of a class or of one of its supertypes, or `null` where no file has it, or where the file of a class
@@ -70,7 +74,13 @@ internal fun annotationsOfParameter(executable: Executable, index: Int): List<An
 
 /** The annotations of a type argument a class gives to one of the interfaces it extends, by their indices. */
 internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: Int): List<Annotation> =
-    fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }.orEmpty()
+    fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }
+        ?: annotationsAtRuntime((type.annotatedInterfaces[extended] as? AnnotatedParameterizedType)?.annotatedActualTypeArguments?.get(argument))
+
+/** The annotations of elements that are there at runtime, without what they set: one with a value says something else than its name. */
+private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> =
+    elements.flatMap { it?.annotations.orEmpty().toList() }.map { it.annotationClass.java }.filter { it.declaredMethods.isEmpty() }
+        .map { Annotation.of(ClassDesc.of(it.name)) }
 
 /** The annotations of the bounds of a type variable a method declares. */
 internal fun annotationsOfBounds(executable: Executable, variable: TypeVariable<*>): List<Annotation> = methodOf(executable)?.let { method ->

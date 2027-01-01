@@ -177,6 +177,12 @@ public final class JavaResults {
         public interface NullableGiver extends VariableGiver<@org.jspecify.annotations.Nullable String> {
         }
 
+        /** Gives an object or null. */
+        public interface AnnotatedNullableGiver {
+            @org.jspecify.annotations.Nullable
+            Object give();
+        }
+
         /** Gives a text that is not null. */
         public interface TextGiver extends VariableGiver<String> {
         }

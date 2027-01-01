@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
+import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
 import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
 import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
@@ -36,12 +37,16 @@ import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import java.io.File
 import java.io.Serializable
+import java.net.URL
+import java.net.URLClassLoader
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 import java.util.function.Function
@@ -406,10 +411,22 @@ class StrictTypeTest {
                     val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN)
                         .addParameter("receiver", TypeDef.parameterized(ClassTypeDef.of(type), argument)).addParameter("value", NULLABLE_STRING)
                         .build { _, (receiver, value) -> receiver.invoke(method, listOf<TypeDef>(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(value)).returning() }).build()
-                    val receiver = type.getConstructor().newInstance()
-                    assertEquals(false, invokeRun(definition, receiver, "ab"), render(definition))
-                    assertEquals(expected, outcomeOf { invokeRun(definition, receiver, null) }, render(definition))
+                    assertEquals(listOf(false, expected), runOfEach(definition, type.getConstructor().newInstance()), render(definition))
                 }
+            }
+        }
+    }
+
+    /** Nor does it take the null of a variable that the receiver is given. */
+    @Test
+    fun parameterOfAVariableTakesNoNullOfAnother() {
+        val variable = TypeDef.TypeVariable("X")
+        for (type in listOf(JavaResults.Marked.Taking::class.java, Taking::class.java)) {
+            for ((method, expected) in listOf("take" to true, "takeValue" to FAILED)) {
+                val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                    .returns(TypeDef.Primitive.BOOLEAN).addParameter("receiver", TypeDef.parameterized(ClassTypeDef.of(type), variable)).addParameter("value", variable)
+                    .build { _, (receiver, value) -> receiver.invoke(method, listOf<TypeDef>(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(value)).returning() }).build()
+                assertEquals(listOf(false, expected), runOfEach(definition, type.getConstructor().newInstance()), render(definition))
             }
         }
     }
@@ -737,6 +754,22 @@ class StrictTypeTest {
         }
     }
 
+    /** An interface says so too where its class loader does not give its file. */
+    @Test
+    fun lambdaGivesNullToAnInterfaceWithoutAFile() {
+        for (type in listOf(JavaResults.Marked.NullableGiver::class.java, JavaResults.Marked.AnnotatedNullableGiver::class.java)) {
+            val classpath = System.getProperty("java.class.path").split(File.pathSeparator).map { File(it).toURI().toURL() }
+            val source = object : URLClassLoader(classpath.toTypedArray(), ClassLoader.getPlatformClassLoader()) {
+                override fun getResource(name: String): URL? = if (name == "${type.name.replace('.', '/')}.class") null else super.getResource(name)
+            }.use { it.loadClass(GivenSource::class.java.name).getMethod("of", String::class.java).invoke(null, type.name) as String }
+            compileAndLoad(source).use { loader ->
+                val cls = loader.loadClass("test.Given")
+                val given = cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), null)
+                assertNull(type.getMethod("give").invoke(given), source)
+            }
+        }
+    }
+
     /** The null of a variable is refused by a lambda of another type. */
     @Test
     fun lambdaOfAnotherTypeGivesNoNull() {
@@ -952,10 +985,10 @@ class StrictTypeTest {
 
         /** A class whose method `run` has a parameter of a type variable that the method or the class declares. */
         /** The results of `run` of a definition that is compiled once, for a text and for null. */
-        private fun runOfEach(definition: ClassDef): List<Any?> = compile(definition).use { loader ->
+        private fun runOfEach(definition: ClassDef, vararg arguments: Any?): List<Any?> = compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
             val run = cls.methods.first { it.name == "run" }
-            listOf("ab", null).map { run.invoke(cls.getConstructor().newInstance(), it) }
+            listOf("ab", null).map { outcomeOf { run.invoke(cls.getConstructor().newInstance(), *arguments, it) } }
         }
 
         private fun generic(variable: TypeDef.TypeVariable, ofMethod: Boolean, returns: TypeDef, body: (VariableDef.This, ExpressionDef) -> StatementDef): ClassDef {
@@ -1045,4 +1078,14 @@ class Taking<T> {
     fun take(value: T): Boolean = value == null
 
     fun takeValue(value: T & Any): Boolean = value == "null"
+}
+
+/** Renders a class whose lambda gives its parameter, in the class loader of the test. */
+object GivenSource {
+    @JvmStatic
+    fun of(name: String): String {
+        val type = ClassTypeDef.of(Class.forName(name))
+        return render(ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type)
+            .addParameter("value", TypeDef.STRING.makeNullable()).build { _, (value) -> type.lambda.implement { _, _ -> value.returning() }.returning() }).build())
+    }
 }
