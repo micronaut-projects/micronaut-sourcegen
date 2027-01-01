@@ -100,6 +100,10 @@ public final class JavaResults {
         Object give();
     }
 
+    /** Gives a text, or null for all that its declaration says. */
+    public interface TextGiver extends Marked.VariableGiver<String> {
+    }
+
     /** Gives no null for a text, and has a method of the same name that can. */
     public interface OverloadedConverter extends Marked.Converter {
         @org.jspecify.annotations.Nullable
@@ -151,6 +155,10 @@ public final class JavaResults {
 
         /** Gives a text or null. */
         public interface NullableGiver extends VariableGiver<@org.jspecify.annotations.Nullable String> {
+        }
+
+        /** Gives a text that is not null. */
+        public interface TextGiver extends VariableGiver<String> {
         }
 
         /** Gives no null, whatever its variable says. */

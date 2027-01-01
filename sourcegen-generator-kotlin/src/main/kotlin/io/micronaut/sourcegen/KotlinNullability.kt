@@ -260,9 +260,8 @@ internal fun computeVariableLocals(
 ): Set<String> {
     val body = Multi(functions.first().statements)
     val locals = HashSet(captured)
-    // A local or a parameter of the function hides the one it is named as
+    // A parameter of the function hides the one it is named as. A local does from where it is declared, so that the name can stand for both
     functions.first().parameters.forEach { locals.remove(it.name) }
-    forEachStatement(body, notNull, { _, _ -> }) { statement, _ -> if (statement is DefineAndAssign) locals.remove(statement.variable.name) }
     val variables = NullableVariables(functions, objectDef, locals, assigned)
     do {
         val found = locals.size
@@ -321,11 +320,13 @@ internal fun KotlinWriteContext.isKotlinNullable(value: ExpressionDef, objectDef
 }
 
 /**
- * The locals of a function written nullable: one the model assigns `null` or a value of a type variable that can be null, and
+ * Whether a local of a function is written nullable: one the model assigns `null` or a value of a type variable that can be null, and
  * one of a wrapper.
  */
-internal fun KotlinWriteContext.nullableLocals(method: MethodDef, objectDef: ObjectDef?): Set<String> =
-    nullableLocalsCache.getOrPut(method) { computeNullableLocals(method, objectDef) }
+internal fun KotlinWriteContext.isNullableLocal(local: VariableDef.Local, method: MethodDef, objectDef: ObjectDef?): Boolean =
+    local.name in nullableLocals(method) || takesNullableVariables(local.type) && local.name in variableLocals(method, objectDef)
+
+private fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> = nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
 
 /** The locals the statements of a function assign after they are declared, those of its lambdas and cases among them. */
 internal fun KotlinWriteContext.assignedLocals(method: MethodDef): Set<String> = assignedLocalsCache.getOrPut(method) { computeAssignedLocals(method) }
@@ -339,8 +340,8 @@ internal fun computeAssignedLocals(method: MethodDef): Set<String> = buildSet {
     }
 }
 
-private fun KotlinWriteContext.computeNullableLocals(method: MethodDef, objectDef: ObjectDef?): Set<String> {
-    val result = LinkedHashSet(variableLocals(method, objectDef))
+private fun computeNullableLocals(method: MethodDef): Set<String> {
+    val result = LinkedHashSet<String>()
     forEachStatement(Multi(method.statements)) { statement ->
         when (statement) {
             is DefineAndAssign -> if (declaresNullableLocal(statement)) {
@@ -389,7 +390,7 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
         }
         is VariableDef.StaticField -> generationScope.definitionOf(value.ownerType, objectDef)
             ?.let { value.name in nullifiedFields(it) } == true
-        is VariableDef.Local -> scope?.isNullableLocal(value.name) ?: (method != null && value.name in nullableLocals(method, objectDef))
+        is VariableDef.Local -> scope?.isNullableLocal(value.name) ?: (method != null && isNullableLocal(value, method, objectDef))
         is VariableDef.MethodParameter -> isBoxedParameter(method, value.name, scope)
         is InvokeInstanceMethod -> !value.method.isConstructor && (isNullableJavaResult(value, objectDef, method)
             || generatedReturnsNullable(ownerOf(objectDef, value.instance.type()), objectDef, value.method))

@@ -26,11 +26,11 @@ import java.lang.classfile.Annotation
 import java.lang.classfile.AnnotationValue
 import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
+import java.lang.reflect.AnnotatedParameterizedType
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
-import java.lang.reflect.Type
 import java.lang.reflect.TypeVariable
 import java.util.Optional
 
@@ -180,7 +180,7 @@ internal fun annotationsAllowNull(executable: Executable, index: Int, variable: 
     val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable.declaringClass) }
     val ofBounds = variable?.let { annotationsOfBounds(executable, it) }.orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) }
     return knownNullness(nullness) ?: knownNullness(ofBounds) ?: when {
-        isNullMarked(executable) -> false
+        isNullMarked(executable, executable.declaringClass) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
         nullness.any { !it.allowsNull } -> null
         else -> true
@@ -223,8 +223,13 @@ internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, objectDef: Objec
         (type.declaredMethods.toList() + type.methods).firstOrNull { method ->
             Modifier.isAbstract(method.modifiers) && method.name == target.name && method.parameterCount == target.parameters.size
         }?.let { method ->
-            knownNullness(annotationsOfResult(method).mapNotNull { nullnessOf(it, method.declaringClass) })
-                ?: if (resultIsFixed(type, method)) null else !(isNullMarked(method) || method.declaringClass.isAnnotationPresent(Metadata::class.java))
+            val known = knownNullness(annotationsOfResult(method).mapNotNull { nullnessOf(it, method.declaringClass) })
+            val given = (method.genericReturnType as? TypeVariable<*>)?.let { argumentOf(type, it) }
+            when {
+                known != null -> known
+                given != null && given.variable == null -> given.allowsNull
+                else -> !(isNullMarked(method, method.declaringClass) || isKotlin(method.declaringClass))
+            }
         }
     } catch (e: LinkageError) {
         // A type of a signature is not there
@@ -235,22 +240,44 @@ internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, objectDef: Objec
 }
 
 /**
- * Whether a method gives what an interface that inherits it, or one between them, sets a variable of its own to: a type that can be
- * nullable, which reflection does not tell.
+ * What an interface gives for a variable of one it extends.
+ *
+ * @property variable   Its own variable, or `null` where it sets another type
+ * @property allowsNull Whether the other type can be null, or `null` where that is not known
  */
-private fun resultIsFixed(type: Class<*>, method: Method): Boolean =
-    (method.genericReturnType as? TypeVariable<*>)?.let { argumentOf(type, it) !is TypeVariable<*> } == true
+private class TypeArgument(val variable: TypeVariable<*>?, val allowsNull: Boolean? = null)
 
-/** What an interface sets a variable of one it extends to, or `null` where it does not extend it or extends it raw. */
-private fun argumentOf(type: Class<*>, variable: TypeVariable<*>): Type? =
-    if (type == variable.genericDeclaration) variable
-    else type.genericInterfaces.firstNotNullOfOrNull { extended ->
-        val above = ((extended as? ParameterizedType)?.rawType ?: extended) as Class<*>
-        when (val argument = argumentOf(above, variable)) {
-            is TypeVariable<*> -> (extended as? ParameterizedType)?.actualTypeArguments?.get(above.typeParameters.indexOf(argument))
-            else -> argument
-        }
+/** What an interface, or one between them, gives for a variable, or `null` where it does not extend the one that declares it. */
+private fun argumentOf(type: Class<*>, variable: TypeVariable<*>): TypeArgument? =
+    if (type == variable.genericDeclaration) TypeArgument(variable)
+    else type.genericInterfaces.indices.firstNotNullOfOrNull { index ->
+        val argument = argumentOf(type.interfaces[index], variable)
+        if (argument?.variable == null) argument else argumentOf(type, index, type.interfaces[index].typeParameters.indexOf(argument.variable))
     }
+
+/** What an interface gives for a variable of the one it extends, by their indices. */
+private fun argumentOf(type: Class<*>, extended: Int, index: Int): TypeArgument {
+    val variable = (type.genericInterfaces[extended] as? ParameterizedType)?.actualTypeArguments?.get(index) as? TypeVariable<*>
+    val said = if (isKotlin(type)) givesNullable(type, type.interfaces[extended], index)
+        else (type.annotatedInterfaces[extended] as? AnnotatedParameterizedType)?.annotatedActualTypeArguments?.get(index)?.annotations.orEmpty()
+            .map { it.annotationClass.java }.filter { it.packageName in KOTLIN_NULLNESS_PACKAGES && (it.simpleName in NULLABLE || it.simpleName in NOT_NULL) }
+            .takeIf { it.isNotEmpty() }?.all { it.simpleName in NULLABLE }
+    return when {
+        variable != null && said != true -> TypeArgument(variable)
+        // One of Java can be null where nothing says that it is not
+        else -> TypeArgument(null, said ?: if (isKotlin(type)) null else !isNullMarked(type, type))
+    }
+}
+
+/** Whether a Kotlin interface gives a nullable type for a variable of one it extends, or `null` where kotlin-reflect is not there to read it. */
+@Suppress("NO_REFLECTION_IN_CLASS_PATH")
+private fun givesNullable(type: Class<*>, extended: Class<*>, index: Int): Boolean? = try {
+    type.kotlin.supertypes.firstOrNull { it.classifier == extended.kotlin }?.arguments?.get(index)?.type?.isMarkedNullable
+} catch (e: Throwable) {
+    null
+}
+
+private fun isKotlin(type: Class<*>): Boolean = type.isAnnotationPresent(Metadata::class.java)
 
 /** Whether an annotation that Kotlin knows says that a field of a compiled class can be null, or the annotations cannot be read. */
 internal fun isDeclaredNullable(type: Class<*>, fieldName: String): Boolean =
@@ -294,10 +321,9 @@ private fun isConstraint(annotation: String, loader: ClassLoader?): Boolean = tr
     false
 }
 
-/** Whether the closest of the method, its classes, its package and its module that says so is null-marked. */
-private fun isNullMarked(executable: Executable): Boolean {
-    val type = executable.declaringClass
-    val scopes = sequenceOf<AnnotatedElement?>(executable) + generateSequence(type) { it.enclosingClass } + sequenceOf(type.`package`, type.module)
+/** Whether the closest of a method or a class, the classes it is in, its package and its module that says so is null-marked. */
+private fun isNullMarked(element: AnnotatedElement, type: Class<*>): Boolean {
+    val scopes = sequenceOf<AnnotatedElement?>(element) + generateSequence(type) { it.enclosingClass } + sequenceOf(type.`package`, type.module)
     return scopes.filterNotNull().firstNotNullOfOrNull { scope ->
         val names = scope.annotations.map { it.annotationClass.java.name }
         if (NULL_MARKED in names) true else if (NULL_UNMARKED in names) false else null

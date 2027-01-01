@@ -43,6 +43,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import java.io.Serializable
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 import java.util.function.Function
 import java.util.function.Supplier
 import javax.lang.model.element.Modifier
@@ -370,6 +371,7 @@ class StrictTypeTest {
         val hiding = VariableDef.Local("held", variable)
         val show = MethodDef.builder("show").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).addParameter("value", variable)
             .build { _, (value) -> ExpressionDef.IfElse(value.isNull, constant("none"), constant("some"), TypeDef.STRING).returning() }
+        val copy = VariableDef.Local("copy", TypeDef.OBJECT)
         // Takes no null: the other one is asserted where it is passed before the one of the lambda is declared
         val strict = MethodDef.builder("strict").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("value", TypeDef.OBJECT).build { _, (value) -> value.returning() }
         for (before in listOf(false, true)) {
@@ -381,6 +383,17 @@ class StrictTypeTest {
                 }).build()
             val written = invokeRun(definition, "ab") as Function<Any?, Any?>
             assertEquals(listOf("some", "none"), listOf("ab", null).map { written.apply(it) }, render(definition))
+        }
+        // A copy that is made before keeps the null of the other one
+        for (value in listOf("ab", null)) {
+            val definition = ClassDef.builder("test.Copying").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addMethod(show).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC)
+                .returns(function).addParameter("value", variable).build { self, (outerValue) ->
+                    StatementDef.multi(outer.defineAndAssign(outerValue), function.lambda.implement { _, (given) ->
+                        StatementDef.multi(copy.defineAndAssign(outer), hiding.defineAndAssign(given), ExpressionDef.StringConcatenation(self.invoke(show, hiding), copy).returning())
+                    }.returning())
+                }).build()
+            val written = invokeRun(definition, value) as Function<Any?, Any?>
+            assertEquals(listOf("some$value", "none$value"), listOf("ab", null).map { written.apply(it) }, render(definition))
         }
     }
 
@@ -402,7 +415,7 @@ class StrictTypeTest {
                     val set = supplier.lambda.implement { _, _ -> StatementDef.multi(self.field(field).assign(value), constant("set").returning()) }
                     StatementDef.multi(statement(set.invoke()), self.field(field).returning())
                 }).build()
-            assertEquals(listOf("ab", null), listOf("ab", null).map { invokeRun(definition, it) }, render(definition))
+            assertEquals(listOf("ab", null), runOfEach(definition), render(definition))
         }
     }
 
@@ -416,7 +429,7 @@ class StrictTypeTest {
             val given = objects.lambda.implement { _, _ -> StatementDef.multi(local.defineAndAssign(value), local.returning()) }.invoke("get", TypeDef.OBJECT.makeNullable())
             StatementDef.multi(held.defineAndAssign(given), value.isNonNull.doIf(given.returning()), held.returning())
         }
-        assertEquals(listOf("ab", null), listOf("ab", null).map { invokeRun(definition, it) })
+        assertEquals(listOf("ab", null), runOfEach(definition))
     }
 
     /** The result of a method that gives a variable of the class is one of the variable too. */
@@ -568,7 +581,7 @@ class StrictTypeTest {
         )
         for (source in sources) for (compose in composed) for (use in uses) {
             val definition = generic(variable, true, TypeDef.OBJECT) { self, value -> source(value).let { (before, held) -> StatementDef.multi(before + use(self, compose(held))) } }
-            assertEquals(listOf("ab", null), listOf("ab", null).map { invokeRun(definition, it) }, render(definition))
+            assertEquals(listOf("ab", null), runOfEach(definition), render(definition))
         }
     }
 
@@ -627,7 +640,7 @@ class StrictTypeTest {
                 .build { _, (value) -> value.isNull.returning() }
             val definition = ClassDef.builder("test.Nulls").addModifiers(Modifier.PUBLIC).addMethod(take).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC)
                 .returns(TypeDef.Primitive.BOOLEAN).addParameter("value", NULLABLE_STRING).build { self, (value) -> self.invoke(take, value).returning() }).build()
-            assertEquals(listOf(false, true), listOf("ab", null).map { invokeRun(definition, it) }, "$bounds")
+            assertEquals(listOf(false, true), runOfEach(definition), "$bounds")
         }
         // Cast to the variable of the invoked method, which is written as its bound
         for (bound in listOf(TypeDef.OBJECT.makeNullable(), NULLABLE_STRING)) {
@@ -637,7 +650,7 @@ class StrictTypeTest {
                 val definition = ClassDef.builder("test.Nulls").addModifiers(Modifier.PUBLIC).addMethod(same).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC)
                     .returns(TypeDef.STRING).addParameter("value", NULLABLE_STRING)
                     .build { self, (value) -> ExpressionDef.StringConcatenation(constant("a"), self.invoke("same", listOf(variable), TypeDef.STRING, listOf(compose(value)))).returning() }).build()
-                assertEquals(listOf("aab", "anull"), listOf("ab", null).map { invokeRun(definition, it) }, render(definition))
+                assertEquals(listOf("aab", "anull"), runOfEach(definition), render(definition))
             }
         }
     }
@@ -668,7 +681,7 @@ class StrictTypeTest {
         val nested = generic(variable, true, TypeDef.OBJECT.makeNullable()) { _, value -> StatementDef.multi(local.defineAndAssign(value), objects.lambda.implement { _, _ ->
             StatementDef.multi(copy.defineAndAssign(local), objects.lambda.implement { _, _ -> StatementDef.multi(other.defineAndAssign(copy), other.returning()) }.invoke("get", TypeDef.OBJECT.makeNullable()).returning())
         }.invoke("get", TypeDef.OBJECT.makeNullable()).returning()) }
-        assertEquals(listOf("ab", null), listOf("ab", null).map { invokeRun(nested, it) })
+        assertEquals(listOf("ab", null), runOfEach(nested))
         val taking = listOf(objects, ClassTypeDef.of(JavaResults.Giver::class.java))
         for (type in taking + listOf(ClassTypeDef.of(JavaResults.Marked.Giver::class.java), giver.asTypeDef())) {
             for (body in bodies) {
@@ -688,7 +701,8 @@ class StrictTypeTest {
     /** A lambda gives null where its interface extends one that takes it: one that is given a nullable type, and one of Java. */
     @Test
     fun lambdaGivesNullToAnInterfaceOfANullableType() {
-        for (type in listOf(NullableGiver::class.java, InheritedGiver::class.java, JavaGiver::class.java, JavaResults.Marked.NullableGiver::class.java).map { ClassTypeDef.of(it) }) {
+        val taking = listOf(NullableGiver::class.java, InheritedGiver::class.java, JavaGiver::class.java, JavaResults.TextGiver::class.java, JavaResults.Marked.NullableGiver::class.java)
+        for (type in (taking + listOf(TextGiver::class.java, JavaResults.Marked.TextGiver::class.java)).map { ClassTypeDef.of(it) }) {
             for (result in listOf<(ExpressionDef) -> ExpressionDef>({ it }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, NULLABLE_STRING) })) {
                 val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type)
                     .addParameter("value", NULLABLE_STRING).build { _, (value) -> type.lambda.implement { _, _ -> result(value).returning() }.returning() }).build()
@@ -696,7 +710,8 @@ class StrictTypeTest {
                     val cls = loader.loadClass(definition.name)
                     for (value in listOf("ab", null)) {
                         val given = cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), value)
-                        assertEquals(value, given.javaClass.interfaces[0].getMethod("give").invoke(given), render(definition))
+                        val give = given.javaClass.interfaces[0].getMethod("give")
+                        assertEquals(value ?: if (taking.any { it.name == type.name }) null else FAILED, outcomeOf { give.invoke(given) }, render(definition))
                     }
                 }
             }
@@ -718,6 +733,20 @@ class StrictTypeTest {
         }
     }
 
+    /** A lambda in the initializer of a field gives another field the null of a variable. */
+    @Test
+    fun lambdaOfAnInitializerHoldsAValue() {
+        val variable = TypeDef.TypeVariable("T")
+        val consumer = TypeDef.parameterized(Consumer::class.java, variable)
+        val held = FieldDef.builder("held", TypeDef.OBJECT).addModifiers(Modifier.PUBLIC).initializer(constant("first")).build()
+        val setter = FieldDef.builder("setter", consumer).addModifiers(Modifier.PUBLIC)
+            .initializer(consumer.lambda.implement { _, (given) -> VariableDef.This().field(held).assign(given) }).build()
+        val definition = ClassDef.builder("test.Setting").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addField(held).addField(setter)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT.makeNullable()).addParameter("value", variable)
+                .build { self, (value) -> StatementDef.multi(self.field(setter).invoke("accept", TypeDef.VOID, value), self.field(held).returning()) }).build()
+        assertEquals(listOf("ab", null), runOfEach(definition), render(definition))
+    }
+
     /** A local of a lambda is its own, and not the one of the same name in another. */
     @Test
     fun localOfAnotherLambdaIsNotNull() {
@@ -730,7 +759,7 @@ class StrictTypeTest {
         val definition = generic(TypeDef.TypeVariable("T"), true, TypeDef.STRING) { _, value ->
             ExpressionDef.StringConcatenation(given(text, constant("none")), given(held, value)).returning()
         }
-        assertEquals(listOf("noneab", "nonenull"), listOf("ab", null).map { invokeRun(definition, it) })
+        assertEquals(listOf("noneab", "nonenull"), runOfEach(definition))
         val source = render(definition)
         assertTrue("String = \"none\"" in source && "var result:Any? = " in source, source)
     }
@@ -872,6 +901,13 @@ class StrictTypeTest {
         private fun switched(value: ExpressionDef, type: TypeDef) = constant(1).asExpressionSwitch(type, mapOf(constant(1) to value), value)
 
         /** A class whose method `run` has a parameter of a type variable that the method or the class declares. */
+        /** The results of `run` of a definition that is compiled once, for a text and for null. */
+        private fun runOfEach(definition: ClassDef): List<Any?> = compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            val run = cls.methods.first { it.name == "run" }
+            listOf("ab", null).map { run.invoke(cls.getConstructor().newInstance(), it) }
+        }
+
         private fun generic(variable: TypeDef.TypeVariable, ofMethod: Boolean, returns: TypeDef, body: (VariableDef.This, ExpressionDef) -> StatementDef): ClassDef {
             val definition = ClassDef.builder("test.Variables").addModifiers(Modifier.PUBLIC)
                 .addField(FieldDef.builder("held", TypeDef.OBJECT).addModifiers(Modifier.PUBLIC).build()).addMethod(TAKE)
@@ -938,3 +974,6 @@ fun interface InheritedGiver : NullableGiver
 
 /** Gives what an interface of Java does. */
 fun interface JavaGiver : JavaResults.Giver
+
+/** Gives a text that is not null. */
+fun interface TextGiver : VariableGiver<String>

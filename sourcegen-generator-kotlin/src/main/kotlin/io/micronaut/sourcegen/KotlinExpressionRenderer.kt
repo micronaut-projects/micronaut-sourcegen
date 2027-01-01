@@ -109,6 +109,10 @@ internal fun KotlinWriteContext.renderVariableNull(
         return null
     }
     val rendered = if (isNullLiteral(value)) CodeBlock.of("null") else renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = true)
+    if (type !is TypeVariableName) {
+        // The interface can give a type that the model does not name
+        return CodeBlock.of("%L!!", castOperand(value, rendered))
+    }
     val typed = scope.refusesNull || isNullableVariable(target, functionsAround(methodDef, objectDef), objectDef)
     return if (!typed && (isNullLiteral(value) || TypeHierarchy.unwrap(value.type()) == TypeHierarchy.unwrap(target))) rendered
         else CodeBlock.of(AS_FORMAT, castOperand(value, rendered), if (typed) type else type.copy(nullable = true))
@@ -556,6 +560,9 @@ private fun KotlinWriteContext.renderCast(
     if (isNullLiteral(exp) && (TypeHierarchy.unwrap(castType) is ClassTypeDef || TypeHierarchy.unwrap(castType) is TypeDef.Array)) {
         // `null as String` always throws: the cast only names the type, as for an overload
         return CodeBlock.of("null as %T", asType(castType, objectDef, methodDef).copy(nullable = true))
+    }
+    if (acceptsNull && isNullLiteral(exp) && TypeHierarchy.unwrap(castType) is TypeDef.TypeVariable) {
+        return CodeBlock.of("null as %T", takingNull(castType, asType(castType, objectDef, methodDef), functionsAround(methodDef, objectDef), objectDef))
     }
     return renderReferenceCast(objectDef, methodDef, scope, exp, castType, rendered)
 }

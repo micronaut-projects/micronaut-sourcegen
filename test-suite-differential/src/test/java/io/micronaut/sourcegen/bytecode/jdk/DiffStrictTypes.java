@@ -158,6 +158,10 @@ final class DiffStrictTypes {
         results.put("null", (flag, value) -> nullValue());
         results.put("a typed null", (flag, value) -> new ExpressionDef.Constant(variable, null));
         results.put("a conditional with null", (flag, value) -> new ExpressionDef.IfElse(flag.isTrue(), value, nullValue(), variable));
+        // No backend writes the cast to the primitive
+        results.put("a cast null", (flag, value) -> nullValue().cast(TypeDef.Primitive.INT).cast(variable));
+        results.put("a conditional with a cast null", (flag, value) ->
+            new ExpressionDef.IfElse(flag.isTrue(), value, nullValue().cast(TypeDef.Primitive.INT).cast(variable), variable));
         results.put("a constant", (flag, value) -> new ExpressionDef.Constant(variable, bound == Number.class ? 5 : "a"));
         results.forEach((name, result) -> {
             bodies.put("lambda that gives " + name, (flag, value) -> called(supplier, ((ClassTypeDef) supplier).getLambda()

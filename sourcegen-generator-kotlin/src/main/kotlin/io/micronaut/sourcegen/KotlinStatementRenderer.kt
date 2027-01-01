@@ -391,7 +391,7 @@ private fun KotlinWriteContext.renderDefineAndAssign(
     statementDef: DefineAndAssign
 ): CodeBlock {
     // A local the model assigns `null`, or of a wrapper, is nullable
-    val nullable = statementDef.variable.name in nullableLocals(methodDef, objectDef)
+    val nullable = isNullableLocal(statementDef.variable, methodDef, objectDef)
     val definition = CodeBlock.builder()
         .add("var %N:%T", statementDef.variable.name, asType(statementDef.variable.type, objectDef, methodDef)
             .let { if (nullable) it.copy(nullable = true) else it })

@@ -158,9 +158,12 @@ internal object KotlinFieldRules {
         return assigned
     }
 
-    /** Whether a method of the definition assigns the field a value of a type variable that can be null. */
-    private fun holdsNullableVariable(objectDef: ObjectDef?, field: FieldDef): Boolean =
-        objectDef?.methods.orEmpty().any { holdsNullableVariable(listOf(it), objectDef, field, emptySet()) { emptySet() } }
+    /** Whether a method of the definition, or a lambda in an initializer, assigns the field a value of a type variable that can be null. */
+    private fun holdsNullableVariable(objectDef: ObjectDef?, field: FieldDef): Boolean {
+        val initializers = (objectDef as? ClassDef)?.fields.orEmpty().mapNotNull { it.initializer.orElse(null) }
+            .map { MethodDef.builder("initializer").addStatement(it.returning()).build() }
+        return (objectDef?.methods.orEmpty() + initializers).any { holdsNullableVariable(listOf(it), objectDef, field, emptySet()) { emptySet() } }
+    }
 
     /**
      * Whether a function or a lambda in it does.
