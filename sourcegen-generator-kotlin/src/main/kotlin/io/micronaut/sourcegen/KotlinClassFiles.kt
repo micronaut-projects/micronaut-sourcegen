@@ -33,6 +33,7 @@ import java.lang.reflect.AnnotatedParameterizedType
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.TypeVariable
 
 /*
@@ -79,21 +80,25 @@ internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: 
     fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }
         ?: annotationsAtRuntime((type.annotatedInterfaces[extended] as? AnnotatedParameterizedType)?.annotatedActualTypeArguments?.get(argument))
 
-/** The annotations of elements that are there at runtime, with the constants they set: the `when` of a `@Nonnull`. */
+/** The annotations of elements that are there at runtime, with what they set of whether a value is null: the `when` of a `@Nonnull`. */
 private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> = elements.flatMap { it?.annotations.orEmpty().toList() }.map { annotation ->
     val type = annotation.annotationClass.java
-    val constants = type.declaredMethods.filter { it.returnType.isEnum && it.trySetAccessible() }
-    Annotation.of(ClassDesc.of(type.name), constants.map { AnnotationElement.of(it.name, AnnotationValue.of(it.invoke(annotation))) })
+    val applies = type.declaredMethods.filter { it.name == "when" && it.returnType.isEnum && it.trySetAccessible() }
+    Annotation.of(ClassDesc.of(type.name), applies.map { AnnotationElement.of(it.name, AnnotationValue.of(it.invoke(annotation))) })
 }
 
-/** The annotations of the bounds of a type variable a method or a class declares. */
-internal fun annotationsOfBounds(variable: TypeVariable<*>): List<Annotation> {
+/** The annotations of a bound of a type variable a method or a class declares, by its index. */
+internal fun annotationsOfBound(variable: TypeVariable<*>, bound: Int): List<Annotation> {
     val declaration = variable.genericDeclaration
     val (file, target) = if (declaration is Executable) methodOf(declaration) to TypeAnnotation.TargetType.METHOD_TYPE_PARAMETER_BOUND
         else fileOf(declaration as Class<*>) to TypeAnnotation.TargetType.CLASS_TYPE_PARAMETER_BOUND
     val index = declaration.typeParameters.indexOf(variable)
-    return file?.typeAnnotations { it is TypeAnnotation.TypeParameterBoundTarget && it.targetType() == target && it.typeParameterIndex() == index }
-        ?: annotationsAtRuntime(*variable.annotatedBounds)
+    // The file counts the class a variable extends, also where there are only interfaces
+    val first = variable.bounds.first().let { (it as? ParameterizedType)?.rawType ?: it }
+    val boundIndex = if (first is Class<*> && first.isInterface) bound + 1 else bound
+    return file?.typeAnnotations {
+        it is TypeAnnotation.TypeParameterBoundTarget && it.targetType() == target && it.typeParameterIndex() == index && it.boundIndex() == boundIndex
+    } ?: annotationsAtRuntime(variable.annotatedBounds[bound])
 }
 
 private fun <A : Attribute<A>> AttributedElement.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
