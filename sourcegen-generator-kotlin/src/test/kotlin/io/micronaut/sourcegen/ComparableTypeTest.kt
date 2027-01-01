@@ -17,6 +17,10 @@ package io.micronaut.sourcegen
 
 import io.micronaut.core.annotation.AnnotationMetadata
 import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.GenericPlaceholderElement
+import io.micronaut.inject.ast.MethodElement
+import io.micronaut.inject.ast.ParameterElement
+import io.micronaut.inject.ast.WildcardElement
 import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
 import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
@@ -212,6 +216,28 @@ class ComparableTypeTest {
             compileAndLoad(render(version), render(caller, context)).use { loader ->
                 val cls = loader.loadClass(caller.name)
                 assertEquals(listOf(2, 1), listOf("ab", null).map { cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), it) })
+            }
+        }
+    }
+
+    /** So is an overload of a class that is compared to an array, which another class calls by name. */
+    @Test
+    fun nullIsPassedToAnOverloadOfAComparableOfArrays() {
+        val nullable = TypeDef.STRING.makeNullable()
+        val arrays = TypeDef.STRING.array()
+        val method = { MethodDef.builder("compareTo").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.INT) }
+        val version = ClassDef.builder("test.Version").addModifiers(Modifier.PUBLIC).addSuperinterface(comparableOf(arrays))
+            .addMethod(method().overrides().addParameter("other", arrays).build { _, _ -> constant(0).returning() })
+            .addMethod(method().addParameter("other", nullable).build { _, (other) -> ExpressionDef.IfElse(other.isNull, constant(1), constant(2), TypeDef.Primitive.INT).returning() }).build()
+        val type = ClassTypeDef.of(version.name)
+        val caller = { given: TypeDef, parameter: TypeDef -> ClassDef.builder("test.Caller").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.INT)
+            .addParameter("value", given).build { _, (value) -> type.instantiate().invoke("compareTo", listOf(parameter), TypeDef.Primitive.INT, listOf(value)).returning() }).build() }
+        val context = contextOf(type.name, ClassElement.of(Comparable::class.java, AnnotationMetadata.EMPTY_METADATA, mapOf("T" to ClassElement.of(String::class.java).toArray())))
+        for ((given, parameter, results) in listOf(Triple(nullable, TypeDef.STRING, listOf("ab" to 2, null to 1)), Triple(arrays.makeNullable(), arrays, listOf(arrayOf("ab") to 0)))) {
+            compileAndLoad(render(version), render(caller(given, parameter), context)).use { loader ->
+                val cls = loader.loadClass("test.Caller")
+                val run = cls.methods.single { it.name == "run" }
+                assertEquals(results.map { it.second }, results.map { run.invoke(cls.getConstructor().newInstance(), it.first) })
             }
         }
     }
@@ -463,6 +489,28 @@ class ComparableTypeTest {
         }
     }
 
+    /** An enum constant is created with the constructor that takes its arguments, of those with as many parameters. */
+    @Test
+    fun enumConstantSelectsTheConstructor() {
+        val create = { type: TypeDef, text: (ExpressionDef) -> ExpressionDef ->
+            MethodDef.constructor().addModifiers(Modifier.PRIVATE).addParameter("value", type).addParameter("other", TypeDef.OBJECT).build { self, (value) -> self.field("text", TypeDef.STRING).put(text(value)) }
+        }
+        val described = { value: ExpressionDef -> ClassTypeDef.of(String::class.java).invokeStatic("valueOf", listOf<TypeDef>(TypeDef.OBJECT), TypeDef.STRING, listOf(value)) }
+        // Java takes the one of a primitive before it boxes the argument
+        val ofLong = create(TypeDef.Primitive.LONG) { constant("long") }
+        for ((more, number) in listOf(listOf<MethodDef>() to "5", listOf(ofLong) to "long")) {
+            val constants = EnumDef.builder("test.Constants").addModifiers(Modifier.PUBLIC)
+                .addEnumConstant("TEXT", constant("ab"), constant("b")).addEnumConstant("FIVE", constant(5), constant("b"))
+                .addField(FieldDef.builder("text", TypeDef.STRING).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build())
+                .addMethod(create(TypeDef.STRING) { it }).addMethod(create(BOUNDED, described)).addMethods(more)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).build { self, _ -> self.field("text", TypeDef.STRING).returning() }).build()
+            compile(constants).use { loader ->
+                val cls = loader.loadClass(constants.name)
+                assertEquals(listOf("ab", number), cls.enumConstants.map { cls.getMethod("run").invoke(it) })
+            }
+        }
+    }
+
     /** An overload that is inherited is not taken for the one of the type itself. */
     @Test
     fun overloadOfTheParentIsCalled() {
@@ -571,10 +619,43 @@ class ComparableTypeTest {
         val change = { MethodDef.builder("change").addModifiers(Modifier.PUBLIC).returns(BOUNDED).addParameter("value", BOUNDED) }
         val definition = ClassDef.builder("test.Implementation").addModifiers(Modifier.PUBLIC).addSuperinterface(type).addMethod(change().overrides().build { _, (value) -> value.returning() })
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("source", type).build { _, (source) -> source.invoke(change().build(), constant(5)).returning() }).build()
-        compileAndLoad(render(definition, contextOf(type.name)), "package test\ninterface Source {\n    fun change(value: Comparable<*>): Comparable<*>\n}\n").use { loader ->
-            val cls = loader.loadClass(definition.name)
-            val implementation = cls.getConstructor().newInstance()
-            assertEquals(5, cls.getMethod("run", loader.loadClass(type.name)).invoke(implementation, implementation))
+        // The argument the compiler has for the one of Java, and for the one of Kotlin
+        val any = ClassElement.of(Any::class.java)
+        val variable = proxy(GenericPlaceholderElement::class.java, mapOf("getName" to { any.name }, "getVariableName" to { "T" }, "getBounds" to { listOf(any) },
+            "getDeclaringElement" to { Optional.of(ClassElement.of(Comparable::class.java)) }))
+        for ((name, bound) in listOf("java.lang.Comparable<out Number>" to ClassElement.of(Number::class.java), "Comparable<*>" to variable)) {
+            val argument = proxy(WildcardElement::class.java, mapOf("getName" to { bound.name }, "getUpperBounds" to { listOf(bound) }, "getLowerBounds" to { listOf<ClassElement>() }))
+            val comparable = ClassElement.of(Comparable::class.java, AnnotationMetadata.EMPTY_METADATA, mapOf("T" to argument))
+            val context = contextOf(type.name) { listOf(MethodElement.of(it, AnnotationMetadata.EMPTY_METADATA, comparable, comparable, "change", ParameterElement.of(comparable, "value"))) }
+            compileAndLoad(render(definition, context), "package test\ninterface Source {\n    fun change(value: $name): $name\n}\n").use { loader ->
+                val cls = loader.loadClass(definition.name)
+                val implementation = cls.getConstructor().newInstance()
+                assertEquals(5, cls.getMethod("run", loader.loadClass(type.name)).invoke(implementation, implementation), name)
+            }
+        }
+    }
+
+    /** An interface of Kotlin that is compiled has Java's `Comparable` where it names that one, and its own in another member. */
+    @Test
+    fun compiledInterfaceIsImplemented() {
+        val integer = TypeDef.of(Int::class.javaObjectType)
+        val type = TypeDef.parameterized(ClassTypeDef.of(Ranking::class.java), integer)
+        val types = mapOf("rank" to BOUNDED, "order" to comparableOf(TypeDef.wildcardSubtypeOf(integer)), "keep" to comparableOf(TypeDef.wildcard()))
+        for ((name, comparable) in types) {
+            val methods = types.map { (each, of) ->
+                MethodDef.builder(each).addModifiers(Modifier.PUBLIC).overrides().returns(of).addParameter("value", of).build { _, (value) -> value.returning() }
+            }
+            // By the types of the declaration, and by the raw ones
+            for (named in listOf(comparable, COMPARABLE)) {
+                val run = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("source", type)
+                    .build { _, (source) -> source.invoke(name, listOf(named), named, listOf(constant(5))).returning() }
+                val definition = ClassDef.builder("test.Implementation").addModifiers(Modifier.PUBLIC).addSuperinterface(type).addMethods(methods).addMethod(run).build()
+                compile(definition).use { loader ->
+                    val cls = loader.loadClass(definition.name)
+                    val implementation = cls.getConstructor().newInstance()
+                    assertEquals(5, cls.getMethod("run", Ranking::class.java).invoke(implementation, implementation), "$name of $named")
+                }
+            }
         }
     }
 
@@ -671,6 +752,18 @@ class ComparableTypeTest {
         assertArrayEquals(arrayOf(Comparable::class.java, Cloneable::class.java, arrayOf<Comparable<*>>().javaClass), classes as Array<*>)
     }
 
+    /** An interface of Kotlin with both types. */
+    interface Ranking<T> {
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        fun rank(value: java.lang.Comparable<out Number>): java.lang.Comparable<out Number>
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        fun order(value: java.lang.Comparable<out T>): java.lang.Comparable<out T>
+
+        fun keep(value: Comparable<*>): Comparable<*>
+    }
+
     /** A use of a value of a type: a program whose method `run` writes the value made of its parameter to the type, and returns it. */
     class Use(private val name: String, private val of: (ClassDef.ClassDefBuilder, VariableDef.This, TypeDef, ExpressionDef) -> StatementDef) {
 
@@ -698,8 +791,9 @@ class ComparableTypeTest {
             StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
 
         /** A context that knows a type compiled with the definition, and its interfaces. */
-        private fun contextOf(name: String, vararg interfaces: ClassElement): VisitorContext {
-            val element = proxy(ClassElement::class.java, mapOf("getName" to { name }, "getInterfaces" to { interfaces.toList() }))
+        private fun contextOf(name: String, vararg interfaces: ClassElement, methods: (ClassElement) -> List<MethodElement> = { emptyList() }): VisitorContext {
+            lateinit var element: ClassElement
+            element = proxy(ClassElement::class.java, mapOf("getName" to { name }, "getInterfaces" to { interfaces.toList() }, "getEnclosedElements" to { methods(element) }))
             return proxy(VisitorContext::class.java, mapOf("getClassElement" to { arguments -> Optional.ofNullable(element.takeIf { arguments[0] == name }) }))
         }
 

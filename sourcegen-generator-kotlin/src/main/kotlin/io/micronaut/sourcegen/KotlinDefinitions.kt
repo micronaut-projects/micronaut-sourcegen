@@ -411,15 +411,13 @@ private fun KotlinWriteContext.getEnumBuilder(enumDef: EnumDef): TypeSpec.Builde
         if (!enumConstant.constructorArgs.isNullOrEmpty()) {
             val constantInit = MethodDef.builder("").returns(TypeDef.VOID).build()
             // The arguments are converted to the parameters of the constructor they are passed to
-            val constructor = enumDef.methods.singleOrNull { it.isConstructor && it.parameters.size == enumConstant.constructorArgs.size }
+            val parameterTypes = constructorTypesOf(enumDef, enumConstant)
             val arguments = enumConstant.constructorArgs.mapIndexed { index, argument ->
-                if (constructor == null) argument else KotlinConversions.coerce(argument, constructor.parameters[index].type)
+                if (parameterTypes == null) argument else KotlinConversions.coerce(argument, parameterTypes[index])
             }
             enumBuilder.addEnumConstant(
                 enumConstant.name,
-                TypeSpec.companionObjectBuilder()
-                    .addSuperclassConstructorParameter(renderEnumConstantArguments(null, constantInit, arguments, constructor?.parameters?.map { it.type }))
-                    .build()
+                TypeSpec.companionObjectBuilder().addSuperclassConstructorParameter(renderEnumConstantArguments(null, constantInit, arguments, parameterTypes)).build()
             )
         } else {
             enumBuilder.addEnumConstant(enumConstant.name)
@@ -433,6 +431,19 @@ private fun KotlinWriteContext.getEnumBuilder(enumDef: EnumDef): TypeSpec.Builde
     companion.addTo(enumBuilder)
     addInnerTypes(enumDef.innerTypes, enumBuilder)
     return enumBuilder
+}
+
+/** The types of the parameters of the constructor that an enum constant is created with, or `null` where that is not known. */
+private fun constructorTypesOf(enumDef: EnumDef, constant: EnumConstantDef): List<TypeDef>? {
+    val values = constant.constructorArgs
+    val constructors = enumDef.methods.filter { it.isConstructor && it.parameters.size == values.size }
+    val constructor = constructors.singleOrNull() ?: run {
+        // The one that Java takes among those of the size, where none has the very types of the values
+        val named = MethodDef.builder(MethodDef.CONSTRUCTOR).addParameters(values.map { it.type() }).returns(TypeDef.VOID).build()
+        val called = InvocationResolver.resolve(enumDef.asTypeDef(), named, values, emptyMap(), enumDef, true)?.method ?: named
+        declaredCallee(enumDef, MethodDef.CONSTRUCTOR, called.parameters.map { it.type })
+    }
+    return constructor?.parameters?.map { it.type }
 }
 
 /**
