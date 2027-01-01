@@ -22,7 +22,6 @@ import io.micronaut.sourcegen.model.StatementDef;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.commons.GeneratorAdapter;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -110,11 +109,8 @@ public sealed interface StatementWriter permits AssignVariableStatementWriter, D
                              MethodContext context,
                              @Nullable Runnable finallyBlock) {
         Map<String, MethodContext.LocalData> oldLocals = context.locals();
-        Map<String, MethodContext.LocalData> newLocals = new LinkedHashMap<>(oldLocals);
-        // Only the locals are scoped: a lambda written in the scope is a method of the class all the same, and a lambda
-        // body stays one
-        MethodContext newContext = new MethodContext(context.objectDef(), context.methodDef(), newLocals, context.lambdaMethods(),
-            context.isLambda(), context.yieldTargets(), context.openGaps(), context.enclosingScope());
+        MethodContext newContext = context.scoped();
+        Map<String, MethodContext.LocalData> newLocals = newContext.locals();
         write(generatorAdapter, newContext, finallyBlock);
         oldLocals.keySet().forEach(newLocals::remove); // Remove locals not created in the scope
         Label endMethod = new Label();

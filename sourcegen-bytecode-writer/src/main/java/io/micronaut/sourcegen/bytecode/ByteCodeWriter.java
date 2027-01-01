@@ -22,6 +22,7 @@ import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.sourcegen.bytecode.core.AnnotationTargetUtils;
 import io.micronaut.sourcegen.bytecode.core.BridgeResolver;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
+import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
 import io.micronaut.sourcegen.bytecode.core.ModifierUtils;
 import io.micronaut.sourcegen.bytecode.statement.StatementWriter;
 import io.micronaut.sourcegen.model.AnnotationDef;
@@ -1186,7 +1187,7 @@ public final class ByteCodeWriter {
         }
         for (MethodContext.LocalData localsDatum : context.locals().values()) {
             methodVisitor.visitLocalVariable(
-                localsDatum.name(),
+                LambdaCaptures.writtenName(localsDatum.name()),
                 localsDatum.type().getDescriptor(),
                 null,
                 localsDatum.start(),

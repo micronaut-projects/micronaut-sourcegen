@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.bytecode.statement;
 
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
+import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
 import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
@@ -34,6 +35,12 @@ import java.util.Objects;
  * @since 1.5
  */
 public final class TryCatchStatementWriter implements StatementWriter {
+    /**
+     * The name the exception of a catch block was held by.
+     *
+     * @deprecated Not used any more: the exceptions caught are not among the locals of the method
+     */
+    @Deprecated(since = "2.3", forRemoval = true)
     public static final String EXCEPTION_NAME = "$exception";
     private final StatementDef.Try aTry;
 
@@ -84,12 +91,10 @@ public final class TryCatchStatementWriter implements StatementWriter {
             Type exceptionType = TypeUtils.getScopedType(aCatch.exception(), context);
             int local = generatorAdapter.newLocal(exceptionType);
             generatorAdapter.storeLocal(local);
-            String varName = EXCEPTION_NAME;
-            context.locals().put(varName, new MethodContext.LocalData(varName, exceptionType, catchBlock.from, local));
+            MethodContext catchContext = context.catching(
+                new MethodContext.LocalData(LambdaCaptures.exceptionName(aCatch.exception()), exceptionType, catchBlock.from, local));
 
-            StatementWriter.of(aCatch.statement()).writeScoped(generatorAdapter, context, exit(generatorAdapter, context, finallyBlock, catchBlock.gaps));
-
-            context.locals().remove(varName);
+            StatementWriter.of(aCatch.statement()).writeScoped(generatorAdapter, catchContext, exit(generatorAdapter, context, finallyBlock, catchBlock.gaps));
 
             if (catchBlock.to != null) {
                 generatorAdapter.visitLabel(catchBlock.to);
