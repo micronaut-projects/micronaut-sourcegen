@@ -500,6 +500,82 @@ public abstract class LambdaAndReferenceTck extends AbstractByteCodeWriterTck {
     }
 
     /**
+     * A lambda created in a catch block in another one captures both exceptions, each by its type.
+     *
+     * @throws Exception If the generated class cannot be used
+     * @since 2.3
+     */
+    @Test
+    public void lambdaCapturesTheExceptionsOfNestedCatches() throws Exception {
+        var run = run("test.lambda.CapturedExceptions", TypeDef.OBJECT, List.of(TypeDef.STRING), (self, p) ->
+            StatementDef.doTry(failure(p.getFirst())).doCatch(IllegalStateException.class, outer ->
+                StatementDef.doTry(argumentFailure("inner")).doCatch(IllegalArgumentException.class, inner ->
+                    supplying(() -> supplying(() -> messages(inner, outer)).cast(TypeDef.STRING).stringConcat(messageOf(outer)).returning()).returning())));
+        assertEquals("innerouterouter", invoke(run, "outer"));
+    }
+
+    /**
+     * A catch block in another one, for another type, reads the exceptions of both.
+     *
+     * @throws Exception If the generated class cannot be used
+     * @since 2.3
+     */
+    @Test
+    public void nestedCatchBlockReadsTheExceptionOfTheEnclosingOne() throws Exception {
+        var run = run("test.lambda.ExceptionsOfNestedCatches", TypeDef.OBJECT, List.of(TypeDef.STRING), (self, p) ->
+            StatementDef.doTry(failure(p.getFirst())).doCatch(IllegalStateException.class, outer ->
+                StatementDef.doTry(argumentFailure("inner")).doCatch(IllegalArgumentException.class, inner -> messages(inner, outer))));
+        assertEquals("innerouter", invoke(run, "outer"));
+    }
+
+    /**
+     * A finally block is outside of the catch blocks of its try: run by a return in one, it reads the exception caught
+     * around the try, in a lambda too.
+     *
+     * @throws Exception If the generated class cannot be used
+     * @since 2.3
+     */
+    @Test
+    public void finallyRunByAReturnInACatchReadsTheExceptionOfTheEnclosingCatch() throws Exception {
+        var builder = ClassTypeDef.of(StringBuilder.class);
+        Function<List<VariableDef.MethodParameter>, StatementDef> body = p ->
+            StatementDef.doTry(failure(ExpressionDef.constant("outer"))).doCatch(IllegalStateException.class, outer ->
+                StatementDef.doTry(failure(ExpressionDef.constant("inner"))).doCatch(IllegalStateException.class, LambdaAndReferenceTck::message)
+                    .doFinally(p.getFirst().invoke("append", builder, messageOf(outer))));
+        var run = run("test.lambda.FinallyInACatch", TypeDef.OBJECT, List.of(builder), (self, p) -> body.apply(p));
+        var appended = new StringBuilder();
+        assertEquals("inner", invoke(run, appended));
+        assertEquals("outer", appended.toString());
+        var inLambda = run("test.lambda.FinallyInACatchOfALambda", TypeDef.OBJECT, List.of(builder), (self, p) ->
+            supplying(() -> body.apply(p)).returning());
+        var appendedInLambda = new StringBuilder();
+        assertEquals("inner", invoke(inLambda, appendedInLambda));
+        assertEquals("outer", appendedInLambda.toString());
+    }
+
+    /**
+     * No variable takes the place of an exception caught, whatever its name and type: neither in a catch block nor in a
+     * lambda that captures the exception.
+     *
+     * @throws Exception If the generated class cannot be used
+     * @since 2.3
+     */
+    @Test
+    public void localWithTheNameOfACaughtExceptionIsNotTheException() throws Exception {
+        for (String name : List.of("$exception", "exception", "e")) {
+            Function<VariableDef, StatementDef> body = caught -> ClassTypeDef.of(IllegalStateException.class).instantiate(ExpressionDef.constant("local"))
+                .newLocal(name, local -> messages(local, caught));
+            var run = run("test.lambda.LocalNamedAsAnException", TypeDef.OBJECT, List.of(TypeDef.STRING), (self, p) ->
+                StatementDef.doTry(failure(p.getFirst())).doCatch(IllegalStateException.class, body::apply));
+            assertEquals("localcaught", invoke(run, "caught"), name);
+            var inLambda = run("test.lambda.LocalNamedAsACapturedException", TypeDef.OBJECT, List.of(TypeDef.STRING), (self, p) ->
+                StatementDef.doTry(failure(p.getFirst())).doCatch(IllegalStateException.class, caught ->
+                    supplying(() -> body.apply(caught)).returning()));
+            assertEquals("localcaught", invoke(inLambda, "caught"), name + " in a lambda");
+        }
+    }
+
+    /**
      * The block of a switch expression in a lambda reads the captured variables and declares locals of its own.
      *
      * @throws Exception If the generated class cannot be used
@@ -546,8 +622,20 @@ public abstract class LambdaAndReferenceTck extends AbstractByteCodeWriterTck {
         return ClassTypeDef.of(IllegalStateException.class).instantiate(message).doThrow();
     }
 
+    private static StatementDef argumentFailure(String message) {
+        return ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant(message)).doThrow();
+    }
+
+    private static ExpressionDef messageOf(VariableDef exception) {
+        return exception.invoke("getMessage", TypeDef.STRING);
+    }
+
     private static StatementDef message(VariableDef exception) {
-        return exception.invoke("getMessage", TypeDef.STRING).returning();
+        return messageOf(exception).returning();
+    }
+
+    private static StatementDef messages(VariableDef first, VariableDef second) {
+        return messageOf(first).stringConcat(messageOf(second)).returning();
     }
 
     private static StatementDef messagePastANestedCatch(VariableDef exception) {

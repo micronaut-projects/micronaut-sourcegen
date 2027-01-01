@@ -95,6 +95,13 @@ class LambdaCapturesTest {
     }
 
     @Test
+    void capturesAnExceptionOfEachType() {
+        var outer = new VariableDef.ExceptionVar(ClassTypeDef.of(IllegalStateException.class));
+        var inner = new VariableDef.ExceptionVar(ClassTypeDef.of(IllegalArgumentException.class));
+        assertEquals(List.of(outer, inner), captures(outer.newLocal("first"), inner.newLocal("second"), outer.returning()));
+    }
+
+    @Test
     void capturesWhatALambdaInTheLambdaReadsFromAroundBoth() {
         var inner = TypeDef.parameterized(Supplier.class, TypeDef.STRING).getLambda().implement((self, p) -> OWN.stringConcat(OUTER).returning());
         assertEquals(List.of(OUTER), captures(DECLARE, inner.returning()));
@@ -106,7 +113,7 @@ class LambdaCapturesTest {
         assertEquals("parameter", LambdaCaptures.nameOf(new VariableDef.MethodParameter("parameter", TypeDef.STRING)));
         assertEquals(LambdaCaptures.THIS, LambdaCaptures.nameOf(new VariableDef.This()));
         assertEquals(LambdaCaptures.SUPER, LambdaCaptures.nameOf(new VariableDef.This().superRef()));
-        assertEquals(LambdaCaptures.EXCEPTION, LambdaCaptures.nameOf(new VariableDef.ExceptionVar(ClassTypeDef.of(Exception.class))));
+        assertEquals("exception-java-lang-Exception", LambdaCaptures.nameOf(new VariableDef.ExceptionVar(ClassTypeDef.of(Exception.class))));
         assertNull(LambdaCaptures.nameOf(OWN.field("name", TypeDef.STRING)));
         assertNull(LambdaCaptures.nameOf(ClassTypeDef.of(String.class).getStaticField("name", TypeDef.STRING)));
     }

@@ -77,7 +77,6 @@ import static java.lang.classfile.Opcode.IFEQ;
  */
 final class JdkMethodWriter {
 
-    private static final String EXCEPTION_NAME = "$exception";
     private static final String HASH_CODE = "hashCode";
     private static final String EQUALS = "equals";
 
@@ -85,6 +84,10 @@ final class JdkMethodWriter {
     private final ObjectDef objectDef;
     private final ClassDesc owner;
     private final Map<String, Local> locals = new LinkedHashMap<>();
+    /**
+     * The exceptions of the catch blocks being written, innermost first.
+     */
+    private List<CaughtException> caughtExceptions = List.of();
     private final List<Cleanup> cleanups = new ArrayList<>();
     private final List<Gap> openGaps = new ArrayList<>();
     private final Deque<YieldTarget> yieldTargets = new ArrayDeque<>();
@@ -446,22 +449,25 @@ final class JdkMethodWriter {
             Position start = position(handler.label());
             int slot = code.allocateLocal(TypeKind.REFERENCE);
             code.storeLocal(TypeKind.REFERENCE, slot);
-            Local enclosing = locals.put(EXCEPTION_NAME, new Local(handler.aCatch().exception(), slot));
             List<Gap> gaps = addCleanup(finallyStatement);
-            writeStatement(handler.aCatch().statement());
+            List<CaughtException> caught = new ArrayList<>(caughtExceptions.size() + 1);
+            caught.add(new CaughtException(LambdaCaptures.exceptionName(handler.aCatch().exception()), slot));
+            caught.addAll(caughtExceptions);
+            withCaughtExceptions(caught, () -> writeStatement(handler.aCatch().statement()));
             removeCleanup(finallyStatement);
-            if (enclosing == null) {
-                locals.remove(EXCEPTION_NAME);
-            } else {
-                // The try is in a catch block, which goes on reading its own exception
-                locals.put(EXCEPTION_NAME, enclosing);
-            }
             bodies.add(new Range(start, position(), gaps));
             if (Completion.BYTECODE.canCompleteNormally(handler.aCatch().statement())) {
                 writeFinallyAndExit(finallyStatement, end);
             }
         }
         return bodies;
+    }
+
+    private void withCaughtExceptions(List<CaughtException> caught, Runnable code) {
+        List<CaughtException> around = caughtExceptions;
+        caughtExceptions = caught;
+        code.run();
+        caughtExceptions = around;
     }
 
     private void writeFinallyHandler(Label finallyHandler, @Nullable StatementDef finallyStatement) {
@@ -482,7 +488,9 @@ final class JdkMethodWriter {
         if (finallyStatement == null) {
             return List.of();
         }
-        Cleanup cleanup = new Cleanup(() -> writeStatements(finallyStatement.flatten()), true);
+        // The finally block is outside of the catch blocks of its try, and reads the exceptions caught around it
+        List<CaughtException> around = caughtExceptions;
+        Cleanup cleanup = new Cleanup(() -> withCaughtExceptions(around, () -> writeStatements(finallyStatement.flatten())), true);
         cleanups.add(cleanup);
         return cleanup.gaps();
     }
@@ -887,11 +895,6 @@ final class JdkMethodWriter {
     }
 
     /**
-     * The enclosing method segment of a lambda implementation name. Constructors and static
-     * initializers are named {@code <init>} and {@code <clinit>}, which are not valid in a member
-     * name, so use the same {@code new} and {@code static} placeholders that javac does.
-     */
-    /**
      * The type a lambda captures a variable as. `super` is the receiver: the special call the body makes on it is only
      * verified for a value of the class that makes it, not of its superclass.
      */
@@ -899,6 +902,11 @@ final class JdkMethodWriter {
         return variable instanceof VariableDef.Super ? objectDef.asTypeDef() : variable.type();
     }
 
+    /**
+     * The enclosing method segment of a lambda implementation name. Constructors and static
+     * initializers are named {@code <init>} and {@code <clinit>}, which are not valid in a member
+     * name, so use the same {@code new} and {@code static} placeholders that javac does.
+     */
     private static String lambdaOwnerName(MethodDef methodDef) {
         return switch (methodDef.getName()) {
             case MethodDef.CONSTRUCTOR -> "new";
@@ -1475,7 +1483,7 @@ final class JdkMethodWriter {
             case VariableDef.StaticField field -> code.getstatic(classDesc(field.ownerType()), field.name(),
                 memberDesc(field.ownerType(), field.name(), field.type()));
             case VariableDef.ExceptionVar exception ->
-                load(isCapturedException(exception) ? LambdaCaptures.EXCEPTION : EXCEPTION_NAME, exception.type());
+                code.loadLocal(TypeKind.REFERENCE, exceptionSlot(LambdaCaptures.exceptionName(exception.type())));
             case VariableDef.Super superVariable -> {
                 if (methodDef.getModifiers().contains(Modifier.STATIC)) {
                     // A lambda body captures the enclosing receiver as a parameter
@@ -1489,18 +1497,16 @@ final class JdkMethodWriter {
     }
 
     /**
-     * Whether an exception is the one caught around the lambda being written, which its body reads from a parameter: where
-     * the body is in no catch block of its own, or in one for another type.
+     * The slot of the exception of the innermost catch block for its type, which can be around the lambda being written:
+     * that one is a parameter. One of a type no catch block is for is that of the innermost.
      */
-    private boolean isCapturedException(VariableDef.ExceptionVar exception) {
-        Local captured = locals.get(LambdaCaptures.EXCEPTION);
-        Local caught = locals.get(EXCEPTION_NAME);
-        return captured != null && (caught == null
-            || isOfType(captured, exception.type()) && !isOfType(caught, exception.type()));
-    }
-
-    private boolean isOfType(Local exception, TypeDef type) {
-        return classDesc(exception.type()).equals(classDesc(type));
+    private int exceptionSlot(String name) {
+        for (CaughtException caught : caughtExceptions) {
+            if (caught.name().equals(name)) {
+                return caught.slot();
+            }
+        }
+        return locals.containsKey(name) || caughtExceptions.isEmpty() ? local(name).slot() : caughtExceptions.getFirst().slot();
     }
 
     private void load(String name, TypeDef type) {
@@ -1855,6 +1861,15 @@ final class JdkMethodWriter {
     }
 
     private record Local(TypeDef type, int slot) {
+    }
+
+    /**
+     * The exception of a catch block being written.
+     *
+     * @param name The name {@link LambdaCaptures#exceptionName} gives its type
+     * @param slot The slot that holds it
+     */
+    private record CaughtException(String name, int slot) {
     }
 
     /**

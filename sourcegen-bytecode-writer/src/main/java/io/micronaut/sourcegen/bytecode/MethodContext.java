@@ -39,6 +39,7 @@ import java.util.Objects;
  * @param objectDef The current object definition
  * @param methodDef The current method definition.
  * @param locals    The locals
+ * @param caughtExceptions The exceptions of the catch blocks being written, innermost first
  * @param lambdaMethods  Lambda methods created by this method
  * @param isLambda  Whether this method is a lambda
  * @param yieldTargets  The switch yield cases being written, innermost last
@@ -50,6 +51,7 @@ import java.util.Objects;
 public record MethodContext(@Nullable ObjectDef objectDef,
                             MethodDef methodDef,
                             Map<String, LocalData> locals,
+                            List<LocalData> caughtExceptions,
                             List<MethodDef> lambdaMethods,
                             boolean isLambda,
                             Deque<YieldTarget> yieldTargets,
@@ -62,12 +64,37 @@ public record MethodContext(@Nullable ObjectDef objectDef,
                          List<MethodDef> lambdaMethods,
                          boolean isLambda,
                          EnclosingScope enclosingScope) {
-        this(objectDef, methodDef, locals, lambdaMethods, isLambda, new ArrayDeque<>(), new ArrayList<>(), enclosingScope);
+        this(objectDef, methodDef, locals, List.of(), lambdaMethods, isLambda, new ArrayDeque<>(), new ArrayList<>(), enclosingScope);
     }
 
     public MethodContext(@Nullable ObjectDef objectDef,
                          MethodDef methodDef, boolean isLambda, EnclosingScope enclosingScope) {
         this(objectDef, methodDef, new LinkedHashMap<>(), new ArrayList<>(), isLambda, enclosingScope);
+    }
+
+    /**
+     * The context of a block, which keeps the locals it declares to itself. Only the locals are scoped: a lambda written in
+     * the block is a method of the class all the same, and a lambda body stays one.
+     *
+     * @return The context, with a copy of the locals
+     */
+    public MethodContext scoped() {
+        return new MethodContext(objectDef, methodDef, new LinkedHashMap<>(locals), caughtExceptions, lambdaMethods, isLambda,
+            yieldTargets, openGaps, enclosingScope);
+    }
+
+    /**
+     * The context of a catch block. What is written outside of it, as the finally block of its try is, keeps this one.
+     *
+     * @param exception The exception caught
+     * @return The context
+     */
+    public MethodContext catching(LocalData exception) {
+        List<LocalData> caught = new ArrayList<>(caughtExceptions.size() + 1);
+        caught.add(exception);
+        caught.addAll(caughtExceptions);
+        return new MethodContext(objectDef, methodDef, locals, List.copyOf(caught), lambdaMethods, isLambda,
+            yieldTargets, openGaps, enclosingScope);
     }
 
     /**

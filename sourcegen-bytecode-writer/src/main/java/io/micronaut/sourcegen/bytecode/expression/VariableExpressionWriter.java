@@ -18,13 +18,12 @@ package io.micronaut.sourcegen.bytecode.expression;
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
 import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
-import io.micronaut.sourcegen.bytecode.statement.TryCatchStatementWriter;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
-import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.GeneratorAdapter;
 
+import java.util.List;
 import java.util.Objects;
 
 final class VariableExpressionWriter implements ExpressionWriter {
@@ -40,12 +39,8 @@ final class VariableExpressionWriter implements ExpressionWriter {
             writeParameterVariable(generatorAdapter, context, Objects.requireNonNull(LambdaCaptures.nameOf(variableDef)));
             return;
         }
-        if (variableDef instanceof VariableDef.ExceptionVar) {
-            MethodContext.LocalData localData = Objects.requireNonNull(
-                context.locals().get(TryCatchStatementWriter.EXCEPTION_NAME),
-                () -> "Missing exception local for " + TryCatchStatementWriter.EXCEPTION_NAME
-            );
-            generatorAdapter.loadLocal(localData.index(), localData.type());
+        if (variableDef instanceof VariableDef.ExceptionVar exception) {
+            writeException(generatorAdapter, context, LambdaCaptures.exceptionName(exception.type()));
             return;
         }
         if (variableDef instanceof VariableDef.Local localVariableDef) {
@@ -85,6 +80,26 @@ final class VariableExpressionWriter implements ExpressionWriter {
         throw new UnsupportedOperationException("Unrecognized variable: " + variableDef);
     }
 
+    /**
+     * Writes the exception of the innermost catch block for its type, which can be around the lambda being written. One of
+     * a type no catch block is for is that of the innermost.
+     */
+    private void writeException(GeneratorAdapter generatorAdapter, MethodContext context, String name) {
+        List<MethodContext.LocalData> caught = context.caughtExceptions();
+        MethodContext.LocalData exception = caught.stream().filter(each -> each.name().equals(name)).findFirst().orElse(null);
+        if (exception == null && context.isLambda() && context.locals().containsKey(name)) {
+            writeParameterVariable(generatorAdapter, context, name);
+            return;
+        }
+        if (exception == null) {
+            if (caught.isEmpty()) {
+                throw new IllegalStateException("Accessing an exception outside of a catch block: " + name);
+            }
+            exception = caught.getFirst();
+        }
+        generatorAdapter.loadLocal(exception.index(), exception.type());
+    }
+
     private void writeField(GeneratorAdapter generatorAdapter, MethodContext context, VariableDef.Field field) {
         ExpressionWriter.writeExpression(generatorAdapter, context, field.instance());
         TypeDef fieldType = field.type();
@@ -113,29 +128,18 @@ final class VariableExpressionWriter implements ExpressionWriter {
 
     /**
      * Whether this is a variable a lambda body reads from a parameter of the method it is written as: a captured one, or a
-     * parameter of the lambda. The locals the body declares and the exceptions it catches are locals of that method.
+     * parameter of the lambda. The locals the body declares are locals of that method, as the exceptions it catches are.
      */
     private boolean isLambdaParameter(MethodContext context) {
         return context.isLambda() && switch (variableDef) {
             case VariableDef.Local local ->
                 context.methodDef().getParameters().stream().anyMatch(parameter -> parameter.getName().equals(local.name()));
-            case VariableDef.ExceptionVar exception -> isCapturedException(exception, context);
             case VariableDef.MethodParameter ignored -> true;
             case VariableDef.This ignored -> true;
             case VariableDef.Super ignored -> true;
+            case VariableDef.ExceptionVar ignored -> false;
             case VariableDef.Field ignored -> false;
             case VariableDef.StaticField ignored -> false;
         };
-    }
-
-    /**
-     * Whether an exception is the one caught around the lambda being written: where the body is in no catch block of its
-     * own, or in one for another type.
-     */
-    private static boolean isCapturedException(VariableDef.ExceptionVar exception, MethodContext context) {
-        MethodContext.LocalData captured = context.locals().get(LambdaCaptures.EXCEPTION);
-        MethodContext.LocalData caught = context.locals().get(TryCatchStatementWriter.EXCEPTION_NAME);
-        Type type = TypeUtils.getScopedType(exception.type(), context);
-        return captured != null && (caught == null || captured.type().equals(type) && !caught.type().equals(type));
     }
 }
