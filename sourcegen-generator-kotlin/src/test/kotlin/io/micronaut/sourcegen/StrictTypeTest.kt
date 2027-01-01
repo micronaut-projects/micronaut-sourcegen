@@ -106,6 +106,27 @@ class StrictTypeTest {
         for (list in listOf(lists, TypeDef.parameterized(ClassTypeDef.of(List::class.java), TypeDef.TypeVariable("T", listOf(TypeDef.STRING))))) {
             assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.parameterized(ClassTypeDef.of(Class::class.java), lists.array()), listOf()) { _, _ -> constant(list.array()).returning() })
         }
+        // Of a variable within an argument, also in an array and a wildcard
+        val text = TypeDef.TypeVariable("T", listOf(TypeDef.STRING))
+        fun of(type: TypeDef) = TypeDef.parameterized(ClassTypeDef.of(List::class.java), type)
+        for (nested in listOf<(TypeDef) -> TypeDef>({ of(it) }, { of(of(it)) }, { it.array() }, { of(TypeDef.wildcardSubtypeOf(it)) })) {
+            val returned = TypeDef.parameterized(ClassTypeDef.of(Class::class.java), of(nested(TypeDef.STRING)).array())
+            assertEquals(List::class.java.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(of(nested(text)).array()).returning() })
+        }
+        // Kotlin has no list of a supertype, but a class of one
+        for (type in listOf(TypeDef.STRING, text)) {
+            val supertypes = TypeDef.wildcardSupertypeOf(type)
+            for (list in listOf(of(supertypes), of(of(supertypes)), of(TypeDef.wildcardSubtypeOf(of(supertypes))))) {
+                assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(list.array()).returning() })
+            }
+            val returned = TypeDef.parameterized(Class::class.java, TypeDef.parameterized(Class::class.java, TypeDef.wildcardSupertypeOf(TypeDef.STRING)).array())
+            assertEquals(Class::class.java.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(TypeDef.parameterized(Class::class.java, supertypes).array()).returning() })
+        }
+        // The first of two bounds is out of the bounds of the class
+        val task = TypeDef.TypeVariable("T", listOf(TypeDef.of(Number::class.java), TypeDef.of(Runnable::class.java)))
+        val tasks = TypeDef.parameterized(ClassTypeDef.of(Tasks::class.java), task).array()
+        assertEquals(Tasks::class.java.arrayType(), invokeRun(ClassDef.builder("test.Classes").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(task).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(tasks).returning() }).build()))
         // A variable that is named alone has no bound
         val named = TypeDef.parameterized(ClassTypeDef.of(java.util.EnumSet::class.java), TypeDef.TypeVariable("T"))
         assertEquals(java.util.EnumSet::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(named.array()).returning() })
@@ -1064,6 +1085,9 @@ class StrictTypeTest {
             }
         }
     }
+
+    /** A class whose variable has two bounds. */
+    class Tasks<E> where E : Number, E : Runnable
 
     /** A value made of another, which a statement uses. */
     class Shape(private val name: String, val of: (VariableDef.This, ExpressionDef, (ExpressionDef) -> StatementDef) -> StatementDef) {
