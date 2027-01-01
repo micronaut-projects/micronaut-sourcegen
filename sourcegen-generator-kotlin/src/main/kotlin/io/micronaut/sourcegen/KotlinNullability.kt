@@ -230,8 +230,8 @@ internal fun KotlinWriteContext.nullableVariables(method: MethodDef, objectDef: 
 /** The locals of a function, and those it captures, that hold a value of a type variable that can be null, or another such local. */
 private fun KotlinWriteContext.variableLocals(method: MethodDef, objectDef: ObjectDef?): Set<String> {
     val functions = functionsAround(method, objectDef)
-    // Those of a lambda are kept with the ones of the function it is written in
-    val captured = functions.drop(1).flatMapTo(HashSet()) { variableLocals(it, objectDef) }
+    // Those of a lambda are kept with the ones of the function it is written in, which has those it captures itself
+    val captured = functions.getOrNull(1)?.let { variableLocals(it, objectDef) }.orEmpty()
     return variableLocalsCache[method] ?: keepVariableLocals(functions, objectDef, captured, emptySet())
 }
 
