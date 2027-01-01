@@ -249,7 +249,8 @@ private fun KotlinWriteContext.asTypeVariableType(
     methodDef: MethodDef?,
     staticContext: Boolean,
 ): TypeName {
-    if (isVariablePartOfTheDefinition(typeDef.name, objectDef, methodDef, staticContext)) {
+    if (isVariablePartOfTheDefinition(typeDef.name, objectDef, methodDef, staticContext)
+        || isVariableOfEnclosingFunction(typeDef.name, objectDef, methodDef)) {
         return asTypeVariable(typeDef, objectDef)
     }
     if (typeDef.bounds.isEmpty()) {
@@ -271,6 +272,10 @@ private fun asPrimitive(typeDef: TypeDef.Primitive): TypeName = when (typeDef.na
     "boolean" -> com.squareup.javapoet.TypeName.BOOLEAN.toKTypeName()
     else -> unrecognizedPrimitive(typeDef.name())
 }
+
+/** Whether a variable is one of the functions a lambda is written in, which does not declare it itself. */
+internal fun KotlinWriteContext.isVariableOfEnclosingFunction(variableName: String, objectDef: ObjectDef?, methodDef: MethodDef?): Boolean =
+    functionsAround(methodDef, objectDef).any { function -> function.typeVariables.any { it.name == variableName } }
 
 internal fun isVariablePartOfTheDefinition(
     variableName: String,

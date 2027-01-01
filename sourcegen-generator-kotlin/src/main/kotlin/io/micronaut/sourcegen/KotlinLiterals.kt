@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import com.squareup.kotlinpoet.*
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import io.micronaut.core.reflect.ClassUtils
 import io.micronaut.sourcegen.model.*
 import io.micronaut.sourcegen.model.ExpressionDef.*
@@ -168,9 +169,44 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
         // Kotlin has no literal for void: the class of its Unit is another
         return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
     }
+    val componentType = (literalType as? TypeDef.Array)?.let { asType(it.componentType, null) }
+    if (componentType is ParameterizedTypeName) {
+        // Kotlin has no literal for an array of a generic class, whose class is the one of any type argument
+        val arguments = (TypeHierarchy.unwrap(literalType.componentType) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty()
+        val component: TypeName = componentType.copy(typeArguments = componentType.typeArguments.mapIndexed { index, name ->
+            if (arguments.getOrNull(index)?.let { namesUnknownVariable(it) } == true || namesSupertypeInCollection(componentType, index)) STAR else name
+        })
+        val element = (1 until literalType.dimensions).fold(component) { type, _ -> ARRAY.parameterizedBy(type) }
+        // Qualified: a member function named arrayOf would be resolved first
+        return CodeBlock.of("kotlin.arrayOf<%T>().javaClass", element)
+    }
     // The class of an Int is the one of the primitive, unless asked for the one of the box
     return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
         if (literalType is ClassTypeDef) asClassName(literalType) else asType(literal, null))
+}
+
+/**
+ * Whether a type argument names a variable that no type can be written for here, which could be out of the bound of the class. A variable with a
+ * single bound that names none is written as the bound, which a class with that bound takes.
+ */
+private fun namesUnknownVariable(argument: TypeDef): Boolean = when (val type = TypeHierarchy.unwrap(argument)) {
+    is TypeDef.TypeVariable -> TypeHierarchy.mentionsVariable(type.bounds.singleOrNull() ?: type) { true }
+    is TypeDef.Array -> namesUnknownVariable(type.componentType)
+    is TypeDef.Wildcard -> (type.upperBounds + type.lowerBounds).any(::namesUnknownVariable)
+    is ClassTypeDef.Parameterized -> TypeHierarchy.mentionsVariable(type.rawType) { true } || type.typeArguments.any(::namesUnknownVariable)
+    else -> TypeHierarchy.mentionsVariable(type) { true }
+}
+
+/**
+ * Whether a type argument is or names one of a supertype, as of a `List<? super String>`, where Kotlin has none: its collections are of `out E`, but for the
+ * key of a map.
+ */
+private fun namesSupertypeInCollection(type: ParameterizedTypeName, index: Int): Boolean {
+    val argument = type.typeArguments[index]
+    val isCovariant = type.rawType.packageName == "kotlin.collections" && (type.rawType != MAP || index > 0)
+    return argument is WildcardTypeName && argument.inTypes.isNotEmpty() && isCovariant
+        || ((argument as? WildcardTypeName)?.let { it.inTypes + it.outTypes } ?: listOf(argument))
+            .any { named -> named is ParameterizedTypeName && named.typeArguments.indices.any { namesSupertypeInCollection(named, it) } }
 }
 
 /**

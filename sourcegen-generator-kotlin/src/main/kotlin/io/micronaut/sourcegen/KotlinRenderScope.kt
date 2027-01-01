@@ -35,16 +35,18 @@ internal class KotlinRenderScope private constructor(
     private val renames = LinkedHashMap<String, String>()
     private val taken = LinkedHashSet<String>()
     private val smartCasts = LinkedHashSet<String>()
-    private val nullableLocals = LinkedHashSet<String>()
+    private val locals = LinkedHashMap<String, Boolean>()
     private val localCopies = LinkedHashMap<String, String>()
 
     /**
-     * Records a local declared nullable where the model types it as not null.
+     * Records a local that is declared here, from where on it hides another of its name.
      *
-     * @param name The name
+     * @param name     The name
+     * @param nullable Whether it is declared nullable where the model types it as not null
      */
-    fun markNullableLocal(name: String) {
-        nullableLocals.add(name)
+    fun declareLocal(name: String, nullable: Boolean) {
+        locals[name] = nullable
+        declare(name)
     }
 
     /**
@@ -56,9 +58,7 @@ internal class KotlinRenderScope private constructor(
         var declared = false
         var scope: KotlinRenderScope? = this
         while (scope != null) {
-            if (scope.nullableLocals.contains(name)) {
-                return true
-            }
+            scope.locals[name]?.let { return it }
             declared = declared || scope.taken.contains(name)
             scope = scope.parent
         }
@@ -103,6 +103,7 @@ internal class KotlinRenderScope private constructor(
         set(value) {
             ownReturnType = value
             ownYieldsNullable = false
+            ownRefusesNull = false
         }
 
     private var ownYieldsNullable: Boolean? = null
@@ -112,6 +113,15 @@ internal class KotlinRenderScope private constructor(
         get() = ownYieldsNullable ?: parent?.yieldsNullable ?: false
         set(value) {
             ownYieldsNullable = value
+        }
+
+    private var ownRefusesNull: Boolean? = null
+
+    /** Whether a `return` of the scope is the result of a lambda whose interface is known to take no `null`. */
+    var refusesNull: Boolean
+        get() = ownRefusesNull ?: parent?.refusesNull ?: false
+        set(value) {
+            ownRefusesNull = value
         }
 
     /**

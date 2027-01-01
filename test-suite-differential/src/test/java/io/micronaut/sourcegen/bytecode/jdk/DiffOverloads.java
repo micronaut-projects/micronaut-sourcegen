@@ -147,6 +147,10 @@ public final class DiffOverloads {
         public static String notNull(Integer value) {
             return "Integer";
         }
+
+        public static String length(String value) {
+            return "length " + value.length();
+        }
     }
 
     /** Overloads that take no null, as their parameters say. */

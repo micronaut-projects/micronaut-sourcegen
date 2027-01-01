@@ -19,6 +19,7 @@ import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
 import io.micronaut.sourcegen.model.EnumDef
 import io.micronaut.sourcegen.model.ExpressionDef
+import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
@@ -143,45 +144,75 @@ internal fun forEachExpression(statement: StatementDef, action: (ExpressionDef) 
  * @param action    The visitor
  */
 internal fun forEachStatement(statement: StatementDef?, action: (StatementDef) -> Unit) {
+    forEachStatement(statement, emptySet(), { lambda, _ -> lambda.statements.forEach { forEachStatement(it, action) } }) { visited, _ -> action(visited) }
+}
+
+/**
+ * The same, with the variables that conditions tell are not null where each of them starts.
+ *
+ * @param notNull Those where the statement starts
+ * @param ofLambda What to do with a lambda instead of visiting its statements, and with the variables that are not null where it is written
+ */
+internal fun forEachStatement(
+    statement: StatementDef?,
+    notNull: Set<String>,
+    ofLambda: (MethodDef, Set<String>) -> Unit,
+    action: (StatementDef, Set<String>) -> Unit
+) {
     if (statement == null) {
         return
     }
-    action(statement)
-    when (statement) {
-        is StatementDef.Multi -> statement.statements.forEach { forEachStatement(it, action) }
-        is StatementDef.If -> forEachStatement(statement.statement, action)
-        is StatementDef.IfElse -> {
-            forEachStatement(statement.statement, action)
-            forEachStatement(statement.elseStatement, action)
-        }
-        is StatementDef.While -> forEachStatement(statement.statement, action)
-        is StatementDef.Synchronized -> forEachStatement(statement.statement, action)
-        is StatementDef.Switch -> {
-            statement.cases.values.forEach { forEachStatement(it, action) }
-            forEachStatement(statement.defaultCase, action)
-        }
-        is StatementDef.Try -> {
-            forEachStatement(statement.statement, action)
-            statement.catches.forEach { forEachStatement(it.statement, action) }
-            forEachStatement(statement.finallyStatement, action)
-        }
-        else -> Unit
-    }
+    action(statement, notNull)
+    nestedStatements(statement, notNull).forEach { (nested, known) -> forEachStatement(nested, known, ofLambda, action) }
     // The statements of the lambdas and of the switch expressions of the statement's own expressions
     val own = if (statement is ExpressionDef) listOf(statement) else when (statement) {
-        is StatementDef.Multi, is StatementDef.If, is StatementDef.IfElse, is StatementDef.While, is StatementDef.Synchronized,
-        is StatementDef.Switch, is StatementDef.Try -> emptyList()
+        is StatementDef.Multi, is StatementDef.Try -> emptyList()
+        is StatementDef.If -> listOf(statement.condition)
+        is StatementDef.IfElse -> listOf(statement.condition)
+        is StatementDef.While -> listOf(statement.expression)
+        is StatementDef.Synchronized -> listOf(statement.monitor)
+        is StatementDef.Switch -> listOf(statement.expression)
         else -> statement.nestedExpressionsStream().toList()
     }
     own.forEach { expression ->
-        visitExpressions(expression) { nested ->
+        visitOwnExpressions(expression) { nested ->
             when (nested) {
-                is ExpressionDef.Lambda -> nested.implementation.statements.forEach { forEachStatement(it, action) }
-                is ExpressionDef.SwitchYieldCase -> forEachStatement(nested.statement, action)
+                // A parameter hides another variable of its name
+                is ExpressionDef.Lambda -> ofLambda(nested.implementation, notNull - nested.implementation.parameters.map { it.name }.toSet())
+                is ExpressionDef.SwitchYieldCase -> forEachStatement(nested.statement, notNull, ofLambda, action)
                 else -> Unit
             }
         }
     }
+}
+
+/** The statements a statement is made of, each with the variables that conditions tell are not null where it starts, or that are where the statement does. */
+internal fun nestedStatements(statement: StatementDef?, notNull: Set<String>): List<Pair<StatementDef, Set<String>>> = when (statement) {
+    is StatementDef.Multi -> {
+        var known = notNull
+        statement.statements.map { nested ->
+            (nested to known).also {
+                // So does a local of a lambda
+                known = (if (nested is StatementDef.DefineAndAssign) known - nested.variable.name else known) + notNullAfter(nested)
+            }
+        }
+    }
+    is StatementDef.If -> listOf(statement.statement to notNull + notNullWhen(statement.condition, true))
+    is StatementDef.IfElse -> listOf(
+        statement.statement to notNull + notNullWhen(statement.condition, true),
+        statement.elseStatement to notNull + notNullWhen(statement.condition, false)
+    )
+    is StatementDef.While -> listOf(statement.statement to notNull + notNullWhen(statement.expression, true))
+    is StatementDef.Synchronized -> listOf(statement.statement to notNull)
+    is StatementDef.Switch -> (statement.cases.values + listOfNotNull(statement.defaultCase)).map { it to notNull }
+    is StatementDef.Try -> (listOf(statement.statement) + statement.catches.map { it.statement } + listOfNotNull(statement.finallyStatement)).map { it to notNull }
+    else -> emptyList()
+}
+
+/** Visits an expression and every one nested in it, but for the bodies of its lambdas and of the cases of its switches. */
+private fun visitOwnExpressions(expression: ExpressionDef, action: (ExpressionDef) -> Unit) {
+    action(expression)
+    expression.nestedExpressionsStream().forEach { visitOwnExpressions(it, action) }
 }
 
 /** Visits an expression and every one nested in it, also in the bodies of its lambdas and of the cases of its switches. */

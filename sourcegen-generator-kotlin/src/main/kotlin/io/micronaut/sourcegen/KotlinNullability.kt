@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen
 
+import com.squareup.kotlinpoet.TypeName
 import io.micronaut.sourcegen.KotlinFieldRules.isNullified
 import io.micronaut.sourcegen.generator.OverrideResolver
 import io.micronaut.sourcegen.model.*
@@ -152,9 +153,11 @@ internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: M
     nullableReturnsCache[method] = false
     var nullable = isBoxed(method.returnType)
     if (!nullable) {
-        ownReturns(Multi(method.statements)) { returned ->
+        val variables = if (takesNullableVariables(method.returnType)) nullableVariables(method, objectDef) else null
+        ownReturns(Multi(method.statements), emptySet()) { returned, notNull ->
             val expression = returned.expression
-            if (!nullable && expression != null && isMaybeNull(objectDef, method, expression)) {
+            if (!nullable && expression != null
+                && (isMaybeNull(objectDef, method, expression) || variables?.has(expression, notNull) == true)) {
                 nullable = true
             }
         }
@@ -164,44 +167,197 @@ internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: M
 }
 
 /**
- * The locals of a function written nullable: one the model assigns `null`, and one of a wrapper.
+ * Whether Kotlin takes a value of a type variable as one that can be null: of a variable without a bound, or whose bounds are
+ * nullable. One that is not declared where it is used is written as its bound.
+ *
+ * @param functions The functions that can declare it, the innermost first
  */
-internal fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> =
-    nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
+internal fun isNullableVariable(type: TypeDef, functions: List<MethodDef>, objectDef: ObjectDef?): Boolean =
+    isNullableVariable(type, functions.map { it.typeVariables } + listOf(objectDef?.let { TypeOperations.typeVariablesOf(it) }.orEmpty()))
 
-/** The locals the statements of a function assign after they are declared, those of its lambdas and cases among them. */
-internal fun KotlinWriteContext.assignedLocals(method: MethodDef): Set<String> = assignedLocalsCache.getOrPut(method) {
-    val assigned = HashSet<String>()
-    method.statements.forEach { body ->
-        forEachStatement(body) { statement ->
-            if (statement is Assign) {
-                assigned.add(statement.variable.name)
-            }
-        }
-    }
-    assigned
+/** The same of the variables each scope declares, the innermost first: a bound names one of the scope it is declared in, or of one around it. */
+private fun isNullableVariable(type: TypeDef, scopes: List<List<TypeDef.TypeVariable>>): Boolean {
+    val name = (TypeHierarchy.unwrap(type) as? TypeDef.TypeVariable)?.name ?: return false
+    val around = scopes.dropWhile { variables -> variables.none { it.name == name } }
+    val (named, others) = around.firstOrNull()?.partition { it.name == name } ?: return false
+    return named.first().bounds.all { it.isNullable || isNullableVariable(it, listOf(others) + around.drop(1)) }
 }
 
-private fun KotlinWriteContext.computeNullableLocals(method: MethodDef): Set<String> {
-    val result = LinkedHashSet<String>()
-    method.statements.forEach { body ->
-        forEachStatement(body) { statement ->
-            when (statement) {
-                is DefineAndAssign -> if (declaresNullableLocal(statement)) {
-                    result.add(statement.variable.name)
-                }
-                is Assign -> if (holdsNullLiteral(statement.expression)) {
-                    result.add(statement.variable.name)
-                }
-                else -> Unit
+/** The name of the type a value is cast to where null is taken: the nullable one, but for a variable that can be null, which every type names as it is. */
+internal fun takingNull(type: TypeDef, name: TypeName, functions: List<MethodDef>, objectDef: ObjectDef?): TypeName =
+    if (isNullableVariable(type, functions, objectDef)) name else name.copy(nullable = true)
+
+/** The functions whose type variables a function can name: its own, and for a lambda those of the functions it is written in. */
+internal fun KotlinWriteContext.functionsAround(methodDef: MethodDef?, objectDef: ObjectDef?): List<MethodDef> = when {
+    methodDef == null -> emptyList()
+    objectDef != null && objectDef.methods.any { it === methodDef } -> listOf(methodDef)
+    else -> enclosingFunctions.dropWhile { it !== methodDef }.ifEmpty { listOf(methodDef) + enclosingFunctions }
+}
+
+/**
+ * The values of type variables that Kotlin takes as ones that can be null, and the locals of other types that hold them.
+ *
+ * @param functions The functions whose statements have the values, the innermost first
+ * @param objectDef The definition
+ * @param locals    The locals that hold them
+ * @param assigned  The locals a function assigns after they are declared, which can be null again after a condition
+ */
+internal class NullableVariables(
+    private val functions: List<MethodDef>,
+    private val objectDef: ObjectDef?,
+    private val locals: Set<String>,
+    private val assigned: (MethodDef) -> Set<String>
+) {
+    /**
+     * Whether a value is one, or a result of a conditional or a switch.
+     *
+     * @param notNull The variables that conditions tell are not null where the value is written
+     */
+    fun has(value: ExpressionDef, notNull: Set<String>): Boolean =
+        resultsInNullable(operandOf(value), { it in notNull }, { name -> functions.any { name in assigned(it) } }, ::operandOf) {
+            it is VariableDef.Local && it.name in locals || isNullableVariable(it.type(), functions, objectDef)
+        }
+
+    /** A cast to an Object is not written where null is taken. */
+    private fun operandOf(value: ExpressionDef): ExpressionDef =
+        if (value is Cast && value.type == TypeDef.OBJECT) unwrapCasts(value) else withoutUnwrittenCasts(value)
+}
+
+/** The values in the statements of a function. */
+internal fun KotlinWriteContext.nullableVariables(method: MethodDef, objectDef: ObjectDef?): NullableVariables =
+    NullableVariables(functionsAround(method, objectDef), objectDef, variableLocals(method, objectDef), ::assignedLocals)
+
+/** The locals of a function, and those it captures, that hold a value of a type variable that can be null, or another such local. */
+private fun KotlinWriteContext.variableLocals(method: MethodDef, objectDef: ObjectDef?): Set<String> {
+    val functions = functionsAround(method, objectDef)
+    // Those of a lambda are kept with the ones of the function it is written in, which has those it captures itself
+    val captured = functions.getOrNull(1)?.let { variableLocals(it, objectDef) }.orEmpty()
+    return variableLocalsCache[method] ?: keepVariableLocals(functions, objectDef, captured, emptySet())
+}
+
+/** Keeps them for a function and the lambdas in it. */
+private fun KotlinWriteContext.keepVariableLocals(functions: List<MethodDef>, objectDef: ObjectDef?, captured: Set<String>, notNull: Set<String>): Set<String> {
+    // A lambda that is written in several places holds what it does in any of them
+    val locals = computeVariableLocals(functions, objectDef, captured, notNull, ::assignedLocals) + variableLocalsCache[functions.first()].orEmpty()
+    variableLocalsCache[functions.first()] = locals
+    forEachStatement(Multi(functions.first().statements), notNull, { lambda, known -> keepVariableLocals(listOf(lambda) + functions, objectDef, locals, known) }) { _, _ -> }
+    return locals
+}
+
+/**
+ * The same, where no rendering keeps them.
+ *
+ * @param functions The function, and those it is written in
+ * @param captured  The ones of the functions it is written in
+ * @param notNull   The variables that conditions tell are not null where the function is written
+ */
+internal fun computeVariableLocals(
+    functions: List<MethodDef>,
+    objectDef: ObjectDef?,
+    captured: Set<String>,
+    notNull: Set<String>,
+    assigned: (MethodDef) -> Set<String>
+): Set<String> {
+    val body = Multi(functions.first().statements)
+    val locals = HashSet(captured)
+    // A parameter of the function hides the one it is named as. A local does from where it is declared, so that the name can stand for both
+    functions.first().parameters.forEach { locals.remove(it.name) }
+    val variables = NullableVariables(functions, objectDef, locals, assigned)
+    do {
+        val found = locals.size
+        forEachStatement(body, notNull, { _, _ -> }) { statement, known ->
+            val (local, value) = when (statement) {
+                is DefineAndAssign -> statement.variable to statement.expression
+                is Assign -> statement.variable to statement.expression
+                else -> return@forEachStatement
             }
+            if (takesNullableVariables(local.type()) && variables.has(value, known)) {
+                locals.add(local.name)
+            }
+        }
+        // A local can hold one that is assigned further down in a loop
+    } while (locals.size > found)
+    return locals
+}
+
+/**
+ * Whether a value, or a result of a conditional or a switch, is of a nullable type, where no condition tells that it is not null.
+ *
+ * @param operandOf What is written of a value
+ */
+private fun resultsInNullable(
+    value: ExpressionDef,
+    isNotNull: (String) -> Boolean,
+    isAssigned: (String) -> Boolean,
+    operandOf: (ExpressionDef) -> ExpressionDef,
+    isNullable: (ExpressionDef) -> Boolean
+): Boolean = when (value) {
+    is IfElse -> listOf(true to value.ifExpression, false to value.elseExpression).any { (outcome, result) ->
+        val known = notNullWhen(value.condition, outcome)
+        !isCastNotNull(result, value.type) && resultsInNullable(operandOf(result), { it in known || isNotNull(it) }, isAssigned, operandOf, isNullable)
+    }
+    is Switch -> resultsOf(value).any { !isCastNotNull(it, value.type) && resultsInNullable(operandOf(it), isNotNull, isAssigned, operandOf, isNullable) }
+    is SwitchYieldCase -> buildList { ownReturns(value.statement, emptySet()) { returned, known -> returned.expression?.let { add(it to known) } } }
+        .any { (result, known) -> !isCastNotNull(result, value.type) && resultsInNullable(operandOf(result), { it in known || isNotNull(it) }, isAssigned, operandOf, isNullable) }
+    else -> isNullable(value) && stableName(value)?.let { isNotNull(it) && !isAssigned(it) } != true
+}
+
+/** Whether a result is cast or converted to the type of its conditional or switch, which throws for null but where the result is typed nullable. */
+private fun isCastNotNull(result: ExpressionDef, type: TypeDef): Boolean = isWrittenAsItsType(result, type) && !result.type().isNullable
+
+/** Whether what holds a value of a type variable is declared nullable for it: what is of another type the model types as not null. */
+internal fun takesNullableVariables(type: TypeDef): Boolean = !type.isNullable && !type.isPrimitive && TypeHierarchy.unwrap(type) !is TypeDef.TypeVariable
+
+/** Whether Kotlin types a value as nullable where it is written: by its type or the one of a result, where no condition tells that it is not null. */
+internal fun KotlinWriteContext.isKotlinNullable(value: ExpressionDef, objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope): Boolean {
+    if (isPrimitiveType(value.type()) || isNullLiteral(value) || isKnownNotNull(value, scope)) {
+        return false
+    }
+    val functions = functionsAround(methodDef, objectDef)
+    return value.type().isNullable || resultsInNullable(withoutUnwrittenCasts(value), scope::isNotNull, { name -> functions.any { name in assignedLocals(it) } }, ::withoutUnwrittenCasts) {
+        isNullableVariable(it.type(), functions, objectDef)
+    }
+}
+
+/**
+ * Whether a local of a function is written nullable: one the model assigns `null` or a value of a type variable that can be null, and
+ * one of a wrapper.
+ */
+internal fun KotlinWriteContext.isNullableLocal(local: VariableDef.Local, method: MethodDef, objectDef: ObjectDef?): Boolean =
+    local.name in nullableLocals(method) || takesNullableVariables(local.type) && local.name in variableLocals(method, objectDef)
+
+private fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> = nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
+
+/** The locals the statements of a function assign after they are declared, those of its lambdas and cases among them. */
+internal fun KotlinWriteContext.assignedLocals(method: MethodDef): Set<String> = assignedLocalsCache.getOrPut(method) { computeAssignedLocals(method) }
+
+/** The same, where no rendering keeps them. */
+internal fun computeAssignedLocals(method: MethodDef): Set<String> = buildSet {
+    forEachStatement(Multi(method.statements)) { statement ->
+        if (statement is Assign) {
+            add(statement.variable.name)
+        }
+    }
+}
+
+private fun computeNullableLocals(method: MethodDef): Set<String> {
+    val result = LinkedHashSet<String>()
+    forEachStatement(Multi(method.statements)) { statement ->
+        when (statement) {
+            is DefineAndAssign -> if (declaresNullableLocal(statement)) {
+                result.add(statement.variable.name)
+            }
+            is Assign -> if (holdsNullLiteral(statement.expression)) {
+                result.add(statement.variable.name)
+            }
+            else -> Unit
         }
     }
     return result
 }
 
 /** Whether a local declared not null is assigned `null` or is a wrapper. */
-private fun KotlinWriteContext.declaresNullableLocal(statement: DefineAndAssign): Boolean =
+private fun declaresNullableLocal(statement: DefineAndAssign): Boolean =
     !statement.variable.type.isNullable && !statement.variable.type.isPrimitive
         && (holdsNullLiteral(statement.expression) || isBoxed(statement.variable.type))
 
@@ -234,7 +390,7 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
         }
         is VariableDef.StaticField -> generationScope.definitionOf(value.ownerType, objectDef)
             ?.let { value.name in nullifiedFields(it) } == true
-        is VariableDef.Local -> scope?.isNullableLocal(value.name) ?: (method != null && value.name in nullableLocals(method))
+        is VariableDef.Local -> scope?.isNullableLocal(value.name) ?: (method != null && isNullableLocal(value, method, objectDef))
         is VariableDef.MethodParameter -> isBoxedParameter(method, value.name, scope)
         is InvokeInstanceMethod -> !value.method.isConstructor && (isNullableJavaResult(value, objectDef, method)
             || generatedReturnsNullable(ownerOf(objectDef, value.instance.type()), objectDef, value.method))
@@ -342,10 +498,14 @@ internal fun KotlinWriteContext.nullifiedFields(objectDef: ObjectDef): Set<Strin
         } else {
             emptyList()
         }
-        return (fields + properties).filter { isNullified(objectDef, it) }.map { it.name }.toSet()
+        return (fields + properties).filter { isNullified(objectDef, it, variableFields(objectDef)) }.map { it.name }.toSet()
     }
     return nullifiedFieldsCache.getOrPut(objectDef) { compute() }
 }
+
+/** The names of the fields of a definition that hold a value of a type variable that can be null. */
+internal fun KotlinWriteContext.variableFields(objectDef: ObjectDef?): Set<String> =
+    if (objectDef == null) emptySet() else variableFieldsCache.getOrPut(objectDef) { KotlinFieldRules.fieldsOfNullableVariables(objectDef) }
 
 /** Whether a compiled class is a Kotlin one, whose parameters are not the platform types a Java one has. */
 internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup.reflective()): Boolean {

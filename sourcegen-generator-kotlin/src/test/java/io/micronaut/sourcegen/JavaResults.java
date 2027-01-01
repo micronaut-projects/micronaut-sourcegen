@@ -41,6 +41,11 @@ public final class JavaResults {
     @org.jspecify.annotations.Nullable
     public static StringBuilder missing;
 
+    /** The nullable type of a variable. */
+    public static <T> @org.jspecify.annotations.Nullable T orNull(T value) {
+        return value;
+    }
+
     /** A class with a field. */
     public static class Held {
         public String text = "text";
@@ -90,6 +95,72 @@ public final class JavaResults {
         return value -> { };
     }
 
+    /** Gives a value, or none. */
+    public interface Giver {
+        Object give();
+    }
+
+    /** Gives a text, or null for all that its declaration says. */
+    public interface TextGiver extends Marked.VariableGiver<String> {
+    }
+
+    /** Gives what its own variable says, or null for all that its declaration says. */
+    public interface RenamedGiver<R> extends Marked.VariableGiver<R> {
+    }
+
+    /** Says something of a method that has nothing to do with null. */
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Label {
+        Kind when();
+
+        /** A test removes the constant where the annotation is read. */
+        enum Kind {
+            CURRENT
+        }
+    }
+
+    /** Is named as an annotation that Kotlin knows, and is another one. */
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface NotNull {
+        Label.Kind when();
+    }
+
+    /** Gives no null, as an annotation says whose value is the default one. */
+    public interface NonnullGiver {
+        @javax.annotation.Nonnull
+        Object give();
+    }
+
+    /** Gives an object or null, as the value of the annotation says. */
+    public interface MaybeGiver {
+        @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)
+        Object give();
+    }
+
+    /** Gives what its own variable says, which is not null. */
+    public interface BoundedGiver<R extends @org.jspecify.annotations.NonNull Object> extends Marked.VariableGiver<R> {
+    }
+
+    /** Gives a text that is not null, as an annotation says that is not there at runtime. */
+    public interface AnnotatedGiver extends Marked.VariableGiver<@org.eclipse.jdt.annotation.NonNull String> {
+    }
+
+    /** Gives a text that is not null, whatever it says of the variable of the one between. */
+    public interface InheritedTextGiver extends Marked.NonNullGiver<@org.jspecify.annotations.Nullable String> {
+    }
+
+    /** Gives a text or null, as the one between says. */
+    public interface InheritedNullableGiver extends Marked.OptionalGiver<String> {
+    }
+
+    /** Gives no null for a text, and has a method of the same name that can. */
+    public interface OverloadedConverter extends Marked.Converter {
+        @org.jspecify.annotations.Nullable
+        default Object convert(Integer number) {
+            return null;
+        }
+    }
+
     /** Takes an array. */
     public interface Taker {
         boolean take(String[] values);
@@ -114,6 +185,113 @@ public final class JavaResults {
         @org.jetbrains.annotations.Nullable
         public static String annotatedForCompiler(boolean flag) {
             return flag ? "text" : null;
+        }
+
+        /** Takes no null. */
+        public static String take(Object value) {
+            return "taken " + value.hashCode();
+        }
+
+        /** Gives no null. */
+        public interface Giver {
+            Object give();
+        }
+
+        /** Gives what its variable says. */
+        public interface VariableGiver<T extends @org.jspecify.annotations.Nullable Object> {
+            T give();
+        }
+
+        /** Gives what its own variable says. */
+        public interface RenamedGiver<R extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<R> {
+        }
+
+        /** Gives what its own variable says, which is not null. */
+        public interface BoundedGiver<R> extends VariableGiver<R> {
+        }
+
+        /** Gives what a variable says that the one of another bounds. */
+        public interface NestedGiver<R extends @org.jspecify.annotations.Nullable Object, Q extends R> extends VariableGiver<Q> {
+        }
+
+        /** Gives what a variable says that is not null, whatever the one that bounds it is. */
+        public interface QualifiedGiver<R extends @org.jspecify.annotations.Nullable Object, Q extends @org.jspecify.annotations.NonNull R> extends VariableGiver<Q> {
+        }
+
+        /** Gives what a variable says that is not null, as one of its bounds is not. */
+        public interface IntersectionGiver<R extends @org.jspecify.annotations.Nullable CharSequence & java.io.Serializable> extends VariableGiver<R> {
+        }
+
+        /** Gives what a variable says whose bounds are all nullable. */
+        public interface NullableIntersectionGiver<R extends @org.jspecify.annotations.Nullable CharSequence & java.io.@org.jspecify.annotations.Nullable Serializable> extends VariableGiver<R> {
+        }
+
+        /** Gives an object or null, and has another annotation. */
+        public interface LabelledGiver {
+            @Label(when = Label.Kind.CURRENT)
+            @NotNull(when = Label.Kind.CURRENT)
+            @org.jspecify.annotations.Nullable
+            Object give();
+        }
+
+        /** Gives a text, or null as the one between is not null-marked. */
+        public interface PlatformGiver extends JavaResults.RenamedGiver<String> {
+        }
+
+        /** Gives what its own variable says, whatever the one between does. */
+        public interface PassedGiver<Q extends @org.jspecify.annotations.Nullable Object> extends JavaResults.RenamedGiver<Q> {
+        }
+
+        /** Gives no null, whatever its variable says. */
+        public interface NonNullGiver<T extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<@org.jspecify.annotations.NonNull T> {
+        }
+
+        /** Gives null too, whatever its variable says. */
+        public interface OptionalGiver<T extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<@org.jspecify.annotations.Nullable T> {
+        }
+
+        /** Gives a text or null. */
+        public interface NullableGiver extends VariableGiver<@org.jspecify.annotations.Nullable String> {
+        }
+
+        /** Gives an object or null. */
+        public interface AnnotatedNullableGiver {
+            @org.jspecify.annotations.Nullable
+            Object give();
+        }
+
+        /** Gives a text that is not null. */
+        public interface TextGiver extends VariableGiver<String> {
+        }
+
+        /** Takes what its variable says, and what is not null. */
+        public static class Taking<T extends @org.jspecify.annotations.Nullable Object> {
+            public boolean take(T value) {
+                return value == null;
+            }
+
+            public boolean takeValue(@org.jspecify.annotations.NonNull T value) {
+                return value == null;
+            }
+        }
+
+        /** Gives no null, whatever its variable says. */
+        public interface ObjectMapper<T extends @org.jspecify.annotations.Nullable Object> {
+            Object map(T input);
+        }
+
+        /** Takes a text. */
+        public interface TextMapper extends ObjectMapper<String> {
+        }
+
+        /** Gives a number that is not null. */
+        public interface Numbers {
+            Long give();
+        }
+
+        /** Gives no null for a text. */
+        public interface Converter {
+            Object convert(String text);
         }
 
         /** A variable that takes null, as its bound says. */
