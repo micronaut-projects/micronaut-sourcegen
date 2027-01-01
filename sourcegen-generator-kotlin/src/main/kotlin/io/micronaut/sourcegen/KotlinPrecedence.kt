@@ -146,3 +146,37 @@ internal fun getOpType(opType: ComparisonOperation.OpType): String {
         ComparisonOperation.OpType.LESS_THAN_OR_EQUAL -> " <= "
     }
 }
+
+/*
+ * After any expression, Kotlin first reads a `<` as the start of type arguments, and takes it for that if it gets to a `>`.
+ */
+
+private val TYPE_ARGUMENTS_END = Regex("(?<!-)>(?!=)")
+
+/** A name is of letters and digits of any script, or in backticks. */
+private val LESS_THAN_NAME = Regex(" < (`[^`]+`|[\\p{L}\\p{Nd}_.])+$")
+
+/**
+ * The second operand of a `<`. One that starts with a parenthesis could be a type, and to find out Kotlin reads on after it,
+ * to the `>` of `a < (-b) && c > d` too. Arithmetic needs none, and the others start with a `when`, which is no type.
+ *
+ * @param rendered The operand, without parentheses around it
+ */
+internal fun secondOperandOfLessThan(operand: ExpressionDef, rendered: CodeBlock): CodeBlock =
+    if (unwrapCasts(operand) is IfElse || sourceOf(rendered).startsWith("(")) CodeBlock.of("when { else -> %L }", rendered) else rendered
+
+/**
+ * Joins arguments or elements. A comparison with a name is put in parentheses where a `>` follows, `a < b, c > (d)` would be a
+ * call with two type arguments.
+ */
+internal fun joinValues(values: List<CodeBlock>): CodeBlock {
+    val sources = values.map { sourceOf(it) }
+    val last = sources.indexOfLast { TYPE_ARGUMENTS_END.containsMatchIn(it) }
+    return values.mapIndexed { index, value ->
+        if (index < last && LESS_THAN_NAME.containsMatchIn(sources[index])) addParentheses(value) else value
+    }.joinToCode(", ")
+}
+
+/** The source of a value as it is in a statement: a block in it can rely on the two levels its continuation lines are indented by. */
+private fun sourceOf(value: CodeBlock): String =
+    CodeBlock.builder().indent().indent().add(value).unindent().unindent().build().toString().trim()

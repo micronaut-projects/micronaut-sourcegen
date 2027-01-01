@@ -1219,7 +1219,9 @@ private fun KotlinWriteContext.renderComparison(
     return CodeBlock.builder()
         .add(renderComparisonOperand(objectDef, methodDef, scope, expressionDef.left))
         .add("%L", getOpType(expressionDef.opType))
-        .add(renderComparisonOperand(objectDef, methodDef, scope, expressionDef.right))
+        .add(if (expressionDef.opType == ComparisonOperation.OpType.LESS_THAN)
+            secondOperandOfLessThan(expressionDef.right, renderExpressionCode(objectDef, methodDef, scope, expressionDef.right))
+            else renderComparisonOperand(objectDef, methodDef, scope, expressionDef.right))
         .build()
 }
 
@@ -1263,23 +1265,12 @@ private fun KotlinWriteContext.renderNewArrayInitialized(
     expressionDef: NewArrayInitialized
 ): CodeBlock {
     val componentType = arrayElementType(expressionDef.type)
-    val builder: CodeBlock.Builder = CodeBlock.builder()
-    if (TypeHierarchy.unwrap(componentType) is TypeDef.Primitive) {
-        builder.add("%L(", arrayOfFunction(componentType))
-    } else {
-        builder.add("arrayOf<%T>(", asType(componentType, objectDef, methodDef))
-    }
-    val iterator: Iterator<ExpressionDef> = expressionDef.expressions.iterator()
-    while (iterator.hasNext()) {
-        val expression = iterator.next()
-        builder.add(checkedElement(KotlinConversions.coerce(expression, componentType),
-            renderAssigned(objectDef, methodDef, scope, expression, componentType), asType(componentType, objectDef, methodDef)))
-        if (iterator.hasNext()) {
-            builder.add(", ")
-        }
-    }
-    builder.add(")")
-    return builder.build()
+    val elements = joinValues(expressionDef.expressions.map { expression ->
+        checkedElement(KotlinConversions.coerce(expression, componentType),
+            renderAssigned(objectDef, methodDef, scope, expression, componentType), asType(componentType, objectDef, methodDef))
+    })
+    return if (TypeHierarchy.unwrap(componentType) is TypeDef.Primitive) CodeBlock.of("%L(%L)", arrayOfFunction(componentType), elements)
+        else CodeBlock.of("arrayOf<%T>(%L)", asType(componentType, objectDef, methodDef), elements)
 }
 
 /**

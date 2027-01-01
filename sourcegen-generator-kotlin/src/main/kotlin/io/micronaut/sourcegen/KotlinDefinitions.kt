@@ -287,17 +287,11 @@ private fun KotlinWriteContext.addPrimaryConstructor(
     classBuilder.primaryConstructor(constructorFunSpecBuilder.build())
 }
 
-private fun KotlinWriteContext.renderEnumConstantArguments(objectDef: ObjectDef?, method: MethodDef, arguments: List<ExpressionDef>, types: List<TypeDef>?): CodeBlock {
-    val builder = CodeBlock.builder()
-    for ((index, arg) in arguments.withIndex()) {
+private fun KotlinWriteContext.renderEnumConstantArguments(objectDef: ObjectDef?, method: MethodDef, arguments: List<ExpressionDef>, types: List<TypeDef>?): CodeBlock =
+    joinValues(arguments.mapIndexed { index, arg ->
         val type = types?.get(index)?.takeIf { namesComparableOfJava(it) && !isNullLiteral(arg) }?.let { asTypeOfJava(it, objectDef, method) }
-        builder.add(castToTypeOfJava(renderExpressionCode(objectDef, method, KotlinRenderScope.root(method), arg), type))
-        if (index < arguments.size - 1) {
-            builder.add(", ")
-        }
-    }
-    return builder.build()
-}
+        castToTypeOfJava(renderExpressionCode(objectDef, method, KotlinRenderScope.root(method), arg), type)
+    })
 
 private fun KotlinWriteContext.getRecordBuilder(recordDef: RecordDef): TypeSpec.Builder {
     val canonical = canonicalConstructorOf(recordDef)

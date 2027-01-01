@@ -113,7 +113,7 @@ private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
     call.values.mapIndexed { index, value -> Argument(call, index, value, sourceTypeOf(value, call.methodDef, call.objectDef)) }
 
 private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeBlock =
-    arguments.map { argument -> comparableArgument(argument, ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) }) }.joinToCode(", ")
+    joinValues(arguments.map { argument -> comparableArgument(argument, ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) }) })
 
 /** An argument cast to the type of the parameter of a method that takes Java's `Comparable`. */
 private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: CodeBlock): CodeBlock = with(argument) {
