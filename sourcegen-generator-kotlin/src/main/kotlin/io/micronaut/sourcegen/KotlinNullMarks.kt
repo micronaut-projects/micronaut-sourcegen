@@ -75,6 +75,7 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
             ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) || infersNullable(it, index, nullableResult) }
         KotlinJavaMappings.isKotlinMember(owner, methodName) -> if (methodName == "equals") true else null
+        isDeclaredNotNull(owner, methodName, parameterTypes, index) -> false
         isKotlinClass(owner, generationScope.typeLookup()) ->
             declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())
         else -> annotationsAllowNull(owner, methodName, parameterTypes, index, nullableResult)
@@ -153,6 +154,21 @@ private fun KotlinWriteContext.annotationsAllowNull(
         null
     } catch (e: TypeNotPresentException) {
         null
+    }
+}
+
+/** Whether an annotation of a parameter of a compiled method says that it is not null, whatever a variable it is of stands for: `T & Any` in Kotlin. */
+internal fun KotlinWriteContext.isDeclaredNotNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean {
+    val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
+    return try {
+        compiledExecutable(type, methodName, parameterTypes)?.let { executable ->
+            knownNullness(annotationsOfParameter(executable, index).orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) })
+        } == false
+    } catch (e: LinkageError) {
+        // A type of a signature is not there
+        false
+    } catch (e: TypeNotPresentException) {
+        false
     }
 }
 

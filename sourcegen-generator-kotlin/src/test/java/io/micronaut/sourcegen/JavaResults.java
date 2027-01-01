@@ -181,6 +181,17 @@ public final class JavaResults {
         public interface TextGiver extends VariableGiver<String> {
         }
 
+        /** Takes what its variable says, and what is not null. */
+        public static class Taking<T extends @org.jspecify.annotations.Nullable Object> {
+            public boolean take(T value) {
+                return value == null;
+            }
+
+            public boolean takeValue(@org.jspecify.annotations.NonNull T value) {
+                return value == null;
+            }
+        }
+
         /** Gives no null, whatever its variable says. */
         public interface ObjectMapper<T extends @org.jspecify.annotations.Nullable Object> {
             Object map(T input);

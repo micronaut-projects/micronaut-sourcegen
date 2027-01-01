@@ -397,6 +397,23 @@ class StrictTypeTest {
         }
     }
 
+    /** A parameter that is declared not null takes no null of a receiver whose type argument is nullable, which another one of the variable takes. */
+    @Test
+    fun parameterOfAVariableIsDeclaredNotNull() {
+        for (type in listOf(JavaResults.Marked.Taking::class.java, Taking::class.java)) {
+            for (argument in listOf(NULLABLE_STRING, TypeDef.wildcardSupertypeOf(NULLABLE_STRING))) {
+                for ((method, expected) in listOf("take" to true, "takeValue" to FAILED)) {
+                    val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN)
+                        .addParameter("receiver", TypeDef.parameterized(ClassTypeDef.of(type), argument)).addParameter("value", NULLABLE_STRING)
+                        .build { _, (receiver, value) -> receiver.invoke(method, listOf<TypeDef>(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(value)).returning() }).build()
+                    val receiver = type.getConstructor().newInstance()
+                    assertEquals(false, invokeRun(definition, receiver, "ab"), render(definition))
+                    assertEquals(expected, outcomeOf { invokeRun(definition, receiver, null) }, render(definition))
+                }
+            }
+        }
+    }
+
     /** A lambda in the condition or the selector of a statement holds a value as one in any other statement does. */
     @Test
     fun lambdaInAConditionHoldsAValue() {
@@ -1022,3 +1039,10 @@ interface OptionalGiver<T> : VariableGiver<T?>
 
 /** Gives a text or null, as the one between says. */
 fun interface InheritedOptionalGiver : OptionalGiver<String>
+
+/** Takes what its variable says, and what is not null. */
+class Taking<T> {
+    fun take(value: T): Boolean = value == null
+
+    fun takeValue(value: T & Any): Boolean = value == "null"
+}

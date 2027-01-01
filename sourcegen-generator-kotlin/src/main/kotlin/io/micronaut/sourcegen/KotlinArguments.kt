@@ -675,9 +675,13 @@ private fun KotlinWriteContext.takesVariable(argument: Argument): Boolean = with
     parameterKind is TypeDef.TypeVariable && call.inferredVariable(index) == null || isReceiverArgumentNullable(argument)
 }
 
-/** Whether the parameter is a variable of the receiver's class that stands for a type that can be null, as the one of a `Holder<String?>`. */
+/**
+ * Whether the parameter is a variable of the receiver's class that stands for a type that can be null, as the one of a `Holder<String?>`,
+ * where its declaration does not say that it is not null.
+ */
 private fun KotlinWriteContext.isReceiverArgumentNullable(argument: Argument, annotated: Boolean = false): Boolean = with(argument) {
-    call.receiverArgument(index)?.let { isNullableArgument(call, it, annotated) } == true
+    call.receiverArgument(index)?.let { isNullableArgument(call, (it as? TypeDef.Wildcard)?.lowerBounds?.firstOrNull() ?: it, annotated) } == true
+        && (call.generated || call.sameArityTypes == null || !isDeclaredNotNull(call.owner, call.methodName, call.sameArityTypes, index))
 }
 
 /**
