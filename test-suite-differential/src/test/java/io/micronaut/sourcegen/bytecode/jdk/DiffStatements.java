@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.IntBinaryOperator;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import static io.micronaut.sourcegen.bytecode.jdk.DiffModels.*;
@@ -349,6 +350,34 @@ final class DiffStatements {
             TypeDef.parameterized(Function.class, Integer.class, Object.class).getLambda()
                 .implement((ls, lp) -> lp.get(0).cast(TypeDef.Primitive.INT).math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, constant(1)).cast(TypeDef.OBJECT).returning())
                 .invoke("apply", TypeDef.OBJECT, p.get(0).cast(TypeDef.of(Integer.class))).returning());
+        m.add("lambda declares a local", STRING, List.of(STRING), (self, p) ->
+            supplier.getLambda().implement((ls, lp) -> p.get(0).stringConcat(constant("!"))
+                .newLocal("inner", inner -> inner.stringConcat(inner).returning())).invoke().cast(TypeDef.STRING).returning());
+        m.add("lambda assigns a local in a loop", LONG, List.of(LONG), (self, p) -> {
+            VariableDef.Local total = new VariableDef.Local("total", TypeDef.Primitive.LONG);
+            VariableDef.Local i = new VariableDef.Local("i", TypeDef.Primitive.INT);
+            return ClassTypeDef.of(LongSupplier.class).getLambda().implement((ls, lp) -> StatementDef.multi(
+                total.defineAndAssign(p.get(0)),
+                i.defineAndAssign(constant(0)),
+                i.compare(ExpressionDef.ComparisonOperation.OpType.LESS_THAN, constant(3)).whileLoop(StatementDef.multi(
+                    total.assign(total.math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, p.get(0))),
+                    i.assign(i.math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, constant(1))))),
+                total.returning())).invoke().returning();
+        });
+        m.add("lambda reads the exception it catches", STRING, List.of(STRING), (self, p) ->
+            supplier.getLambda().implement((ls, lp) -> StatementDef.doTry(
+                    ClassTypeDef.of(IllegalStateException.class).instantiate(p.get(0)).doThrow())
+                .doCatch(IllegalStateException.class, e -> e.invoke("getMessage", TypeDef.STRING).returning()))
+                .invoke().cast(TypeDef.STRING).returning());
+        m.add("lambda in a lambda reads the variables around both", STRING, List.of(STRING, INT), (self, p) ->
+            supplier.getLambda().implement((ls, lp) -> p.get(0).stringConcat(constant("-")).newLocal("outer", outer ->
+                supplier.getLambda().implement((is, ip) -> outer.stringConcat(p.get(1)).returning())
+                    .invoke().cast(TypeDef.STRING).returning())).invoke().cast(TypeDef.STRING).returning());
+        m.add("switch block in a lambda declares a local", STRING, List.of(INT, STRING), (self, p) ->
+            supplier.getLambda().implement((ls, lp) -> p.get(0).asExpressionSwitch(TypeDef.STRING,
+                Map.of(constant(7), new ExpressionDef.SwitchYieldCase(TypeDef.STRING,
+                    p.get(1).stringConcat(constant("!")).newLocal("inner", inner -> inner.returning()))),
+                constant("default")).returning()).invoke().cast(TypeDef.STRING).returning());
     }
 
     // ------------------------------------------------------------------ invocations by name

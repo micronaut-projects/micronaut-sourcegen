@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.bytecode.expression;
 
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
+import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
 import io.micronaut.sourcegen.bytecode.statement.TryCatchStatementWriter;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.TypeDef;
@@ -34,8 +35,8 @@ final class VariableExpressionWriter implements ExpressionWriter {
 
     @Override
     public void write(GeneratorAdapter generatorAdapter, MethodContext context) {
-        if (context.isLambda()) {
-            writeLambdaVariable(generatorAdapter, context);
+        if (isLambdaParameter(context)) {
+            writeParameterVariable(generatorAdapter, context, Objects.requireNonNull(LambdaCaptures.nameOf(variableDef)));
             return;
         }
         if (variableDef instanceof VariableDef.ExceptionVar) {
@@ -109,32 +110,20 @@ final class VariableExpressionWriter implements ExpressionWriter {
             TypeUtils.getType(fieldType, io.micronaut.sourcegen.bytecode.core.TypeUtils.fieldScope(owner, context.objectDef(), field.name()), context.enclosingScope()));
     }
 
-    public void writeLambdaVariable(GeneratorAdapter generatorAdapter, MethodContext context) {
-        if (variableDef instanceof VariableDef.StaticField field) {
-            writeStaticField(generatorAdapter, context, field);
-            return;
-        } else if (variableDef instanceof VariableDef.Field field) {
-            writeField(generatorAdapter, context, field);
-            return;
-        }
-        String name = null;
-        if (variableDef instanceof VariableDef.ExceptionVar) {
-            name = LambdaExpressionWriter.EXCEPTION_VAR_NAME;
-        } else if (variableDef instanceof VariableDef.This) {
-            name = LambdaExpressionWriter.THIS_VAR_NAME;
-        } else if (variableDef instanceof VariableDef.Super) {
-            name = LambdaExpressionWriter.SUPER_VAR_NAME;
-        } else if (variableDef instanceof VariableDef.Local local) {
-            name = local.name();
-        } else if (variableDef instanceof VariableDef.MethodParameter methodParameter) {
-            name = methodParameter.name();
-        }
-
-        if (name != null) {
-            writeParameterVariable(generatorAdapter, context, name);
-            return;
-        }
-        throw new UnsupportedOperationException("Unrecognized lambda variable: " + variableDef);
+    /**
+     * Whether this is a variable a lambda body reads from a parameter of the method it is written as: a captured one, or a
+     * parameter of the lambda. The locals the body declares and the exceptions it catches are locals of that method.
+     */
+    private boolean isLambdaParameter(MethodContext context) {
+        return context.isLambda() && switch (variableDef) {
+            case VariableDef.Local local ->
+                context.methodDef().getParameters().stream().anyMatch(parameter -> parameter.getName().equals(local.name()));
+            case VariableDef.ExceptionVar ignored -> !context.locals().containsKey(TryCatchStatementWriter.EXCEPTION_NAME);
+            case VariableDef.MethodParameter ignored -> true;
+            case VariableDef.This ignored -> true;
+            case VariableDef.Super ignored -> true;
+            case VariableDef.Field ignored -> false;
+            case VariableDef.StaticField ignored -> false;
+        };
     }
-
 }

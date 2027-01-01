@@ -85,11 +85,16 @@ public final class TryCatchStatementWriter implements StatementWriter {
             int local = generatorAdapter.newLocal(exceptionType);
             generatorAdapter.storeLocal(local);
             String varName = EXCEPTION_NAME;
-            context.locals().put(varName, new MethodContext.LocalData(varName, exceptionType, catchBlock.from, local));
+            MethodContext.LocalData enclosing = context.locals().put(varName, new MethodContext.LocalData(varName, exceptionType, catchBlock.from, local));
 
             StatementWriter.of(aCatch.statement()).writeScoped(generatorAdapter, context, exit(generatorAdapter, context, finallyBlock, catchBlock.gaps));
 
-            context.locals().remove(varName);
+            if (enclosing == null) {
+                context.locals().remove(varName);
+            } else {
+                // The try is in a catch block, which goes on reading its own exception
+                context.locals().put(varName, enclosing);
+            }
 
             if (catchBlock.to != null) {
                 generatorAdapter.visitLabel(catchBlock.to);
