@@ -384,8 +384,8 @@ private fun KotlinWriteContext.renderReturned(
         else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
     val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
     return when {
-        if (yieldedType == null) returnsComparableOfJava(objectDef, methodDef) else scope.returnsComparableOfJava ->
-            CodeBlock.of("(%L) as %T", rendered, asResultOfJava(if (acceptsNull) returnType.makeNullable() else returnType, objectDef, methodDef))
+        if (yieldedType == null) declaresComparableOfJava(objectDef, methodDef) { it.returnType } else scope.returnsComparableOfJava ->
+            castToTypeOfJava(rendered, if (acceptsNull) returnType.makeNullable() else returnType, objectDef, methodDef)
         yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef) ->
             // The result of Kotlin's is not null, which is not checked of an element of a list
             asType(returnType, objectDef, methodDef).copy(nullable = false).let { type ->

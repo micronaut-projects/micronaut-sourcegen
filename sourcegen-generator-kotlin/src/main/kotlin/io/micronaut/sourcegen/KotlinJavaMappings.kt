@@ -364,9 +364,11 @@ internal object KotlinJavaMappings {
         }
     }
 
-    /** Whether a generated definition is of a compiled type, also through a type that only the compiler knows yet. */
-    fun inherits(scope: GenerationScope, definition: ObjectDef, type: Class<*>): Boolean =
-        compiledSupertypes(scope, definition).any { type.isAssignableFrom(it) } || TypeHierarchy.inherits(definition.asTypeDef(), type.name, scope.hierarchyLookup())
+    /** Whether a generated definition is of a type Kotlin has its own for, itself or through types that are not compiled yet. */
+    fun inherits(scope: GenerationScope, definition: ObjectDef, type: Class<*>): Boolean {
+        val compiled = compiledSupertypes(scope, definition)
+        return type in compiled || compiled.none { type.isAssignableFrom(it) } && TypeHierarchy.inherits(definition.asTypeDef(), type.name, scope.hierarchyLookup())
+    }
 
     /** The property Kotlin maps a Java method without parameters to, or `null`. */
     fun mappedProperty(owner: Class<*>?, method: MethodDef): String? {

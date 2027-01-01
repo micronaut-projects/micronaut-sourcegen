@@ -41,8 +41,8 @@ internal class KotlinWriteContext(
     /** The private members of the nested types that the rest of the file uses. */
     val nestAccess: KotlinNestAccess = KotlinNestAccess.of(writtenDefinition)
 
-    /** Whether the type being written is the result of a function, which Java sees. */
-    var writesResult = false
+    /** Whether the type being written is one of a signature that has Java's `Comparable`. */
+    var writesJavaType = false
 
     /** The functions being written, the innermost first. */
     val enclosingFunctions = ArrayDeque<MethodDef>()

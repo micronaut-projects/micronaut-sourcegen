@@ -195,9 +195,9 @@ internal fun KotlinWriteContext.renderExpressionCode(
     takesNullable: Boolean = acceptsNull
 ): CodeBlock = when (expressionDef) {
     is NewInstance -> renderNewInstance(objectDef, methodDef, scope, expressionDef, null)
-    is InvokeInstanceMethod -> asResultOfKotlin(objectDef, methodDef, scope, expressionDef, acceptsNull, renderInvokeInstanceMethod(objectDef, methodDef, scope, expressionDef, acceptsNull))
+    is InvokeInstanceMethod -> asResultOfKotlin(objectDef, methodDef, scope, ownerOf(objectDef, expressionDef.instance.type()), expressionDef, acceptsNull, renderInvokeInstanceMethod(objectDef, methodDef, scope, expressionDef, acceptsNull))
     is GetPropertyValue -> renderGetPropertyValue(objectDef, methodDef, scope, expressionDef)
-    is InvokeStaticMethod -> asResultOfKotlin(objectDef, methodDef, scope, expressionDef, acceptsNull, renderInvokeStaticMethod(objectDef, methodDef, scope, expressionDef, acceptsNull))
+    is InvokeStaticMethod -> asResultOfKotlin(objectDef, methodDef, scope, expressionDef.classDef, expressionDef, acceptsNull, renderInvokeStaticMethod(objectDef, methodDef, scope, expressionDef, acceptsNull))
     is ArrayElement -> renderArrayElement(objectDef, methodDef, scope, expressionDef)
     is Cast -> renderCast(objectDef, methodDef, scope, expressionDef, isRef, acceptsNull, takesNullable)
     is VariableDef -> renderVariable(objectDef, methodDef, scope, expressionDef, acceptsNull)
@@ -1307,20 +1307,18 @@ private fun KotlinWriteContext.asResultOfKotlin(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     scope: KotlinRenderScope,
+    owner: ClassTypeDef?,
     call: ExpressionDef,
     acceptsNull: Boolean,
     rendered: CodeBlock
 ): CodeBlock {
-    if (!namesComparableOfJava(call.type())) {
+    val method = if (call is InvokeInstanceMethod) call.method else (call as InvokeStaticMethod).method
+    if (!namesComparableOfJava(call.type()) && (call.type() == TypeDef.OBJECT || typeOfJava(owner, objectDef, method) { it.returnType } == null)) {
         return rendered
     }
     val nullable = !rendered.toString().endsWith("!!") && (acceptsNull || isKotlinNullable(call, objectDef, methodDef, scope))
     return CodeBlock.of(CAST_FORMAT, rendered, asType(call.type(), objectDef, methodDef).copy(nullable = nullable))
 }
-
-/** Whether the interface a lambda implements gives Java's `Comparable`: a generated one that does not have it from a type argument. */
-private fun KotlinWriteContext.givesComparableOfJava(lambda: Lambda): Boolean =
-    namesComparableOfJava(lambda.implementation.returnType) && !namesComparableOfJava(lambda.type) && loadedClass(lambda.type, generationScope.typeLookup()) == null
 
 /** A lambda or a reference that implements Java's `Comparable`, which is no Kotlin one before it is cast. */
 private fun KotlinWriteContext.asModelType(type: ClassTypeDef, objectDef: ObjectDef?, methodDef: MethodDef, implementation: CodeBlock): CodeBlock {
@@ -1345,16 +1343,16 @@ private fun KotlinWriteContext.renderLambda(
     lambdaScope.yieldsNullable = implementation.returnType.isNullable
         || takesNullableVariables(implementation.returnType) && (takesNull ?: givesNullableVariable(implementation, objectDef))
     lambdaScope.refusesNull = takesNull == false
-    lambdaScope.returnsComparableOfJava = givesComparableOfJava(expressionDef)
+    lambdaScope.returnsComparableOfJava = typeOfJava(expressionDef.type, objectDef, expressionDef.target) { it.returnType } != null
     // A renamed parameter does not take the name of a local the body declares
     implementation.statements.forEach { declaredLocals(it).forEach(lambdaScope::declare) }
     val builder = CodeBlock.builder()
         .add("%T ", asSamType(expressionDef.type, objectDef, methodDef))
         .add("{")
     val parameterless = implementation.parameters.isEmpty()
-    addLambdaParameters(objectDef, methodDef, scope, lambdaScope, implementation, builder)
+    val comparables = addLambdaParameters(objectDef, methodDef, scope, lambdaScope, expressionDef, builder)
     // A lambda without parameters has no arrow: `{ () -> value }` is not Kotlin
-    builder.add(if (parameterless) " " else " -> ")
+    builder.add(if (parameterless) " " else " -> ").add(comparables)
     val statements: List<StatementDef> = implementation.statements
     if (!isBlockBody(expressionDef)) {
         builder.add(renderExpressionBody(objectDef, implementation, lambdaScope, statements[0] as Return))
@@ -1433,25 +1431,27 @@ private fun withCaptureCopies(scope: KotlinRenderScope, copies: Map<String, Stri
     return builder.add("%L\n", lambda).unindent().add("}").build()
 }
 
-/** The parameters of a lambda, renamed where the enclosing scope takes their names. */
+/** The parameters of a lambda, renamed where the enclosing scope takes their names. The result casts those of Java's `Comparable` to Kotlin's, which the body has. */
 private fun KotlinWriteContext.addLambdaParameters(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     lambdaScope: KotlinRenderScope,
-    implementation: MethodDef,
+    lambda: Lambda,
     builder: CodeBlock.Builder
-) {
-    val parameter: Iterator<ParameterDef> = implementation.parameters.iterator()
-    while (parameter.hasNext()) {
-        val param = parameter.next()
+): CodeBlock {
+    val comparables = CodeBlock.builder()
+    for ((index, param) in lambda.implementation.parameters.withIndex()) {
         val emittedName = if (scope.isTaken(param.name)) lambdaScope.allocate(param.name) else param.name
         lambdaScope.rename(param.name, emittedName)
-        builder.add("%N: %T", emittedName, asType(param.type, objectDef, methodDef))
-        if (parameter.hasNext()) {
-            builder.add(", ")
+        val type = asType(param.type, objectDef, methodDef)
+        val ofJava = typeOfJava(lambda.type, objectDef, lambda.target) { it.parameters[index].type } != null
+        builder.add(if (index > 0) ", %N: %T" else "%N: %T", emittedName, if (ofJava) asTypeOfJava(param.type, objectDef, methodDef) else type)
+        if (ofJava) {
+            comparables.add("val %N = %N as %T\n", emittedName, emittedName, type)
         }
     }
+    return comparables.build()
 }
 
 /** The result of an expression lambda, whose null throws where the interface is known to take none. */
@@ -1467,7 +1467,7 @@ private fun KotlinWriteContext.renderExpressionBody(
     result?.let { renderVariableConstant(objectDef, implementation, lambdaScope, it, type) }?.let { return it }
     val rendered = if (result != null && lambdaScope.refusesNull && takesNullableVariables(type)) renderAssigned(objectDef, implementation, lambdaScope, result, type)
         else renderExpressionCode(objectDef, implementation, lambdaScope, result, acceptsNull = lambdaScope.yieldsNullable)
-    return if (lambdaScope.returnsComparableOfJava) CodeBlock.of("(%L) as %T", rendered, asResultOfJava(type, objectDef, implementation)) else rendered
+    return if (lambdaScope.returnsComparableOfJava) castToTypeOfJava(rendered, type, objectDef, implementation) else rendered
 }
 
 /** Whether a lambda results in a value of a type variable that can be null. */
@@ -2043,7 +2043,7 @@ private fun KotlinWriteContext.renderSuper(objectDef: ObjectDef?, variableDef: V
 }
 
 /**
- * A reference to a generated method that override resolution narrowed, or that gives Java's `Comparable`, as a lambda converting its
+ * A reference to a generated method that override resolution narrowed, or that has Java's `Comparable` where the interface has Kotlin's or the other way round, as a lambda converting its
  * arguments and result. A receiver other than `this` or a parameter, which the model never assigns, is
  * read once where the reference is created, as the reference would.
  */
@@ -2056,12 +2056,12 @@ private fun KotlinWriteContext.renderAdaptedReference(
 ): CodeBlock? {
     val owner = if (instance != null) ownerOf(objectDef, instance.type()) else reference.owner()
     val adaptation = if (instance != null) OverrideResolver.adaptReference(owner, objectDef, methodDef, reference, generationScope, true) else null
-    val givesComparable = namesComparableOfJava(reference.method().returnType) && namesComparableOfJava(reference.type())
-        && loadedClass(owner, generationScope.typeLookup()) == null
-    if (adaptation == null && !givesComparable) {
+    val comparables = reference.method().parameters.indices.map { index -> convertedComparable(owner, objectDef, methodDef, reference, true) { it.parameters[index].type } }
+    val comparableResult = convertedComparable(owner, objectDef, methodDef, reference, false) { it.returnType }
+    if (adaptation == null && (comparables + comparableResult).all { it == null }) {
         return null
     }
-    val argumentTypes = adaptation?.argumentTypes() ?: List(reference.method().parameters.size) { null }
+    val argumentTypes = adaptation?.argumentTypes() ?: List(comparables.size) { null }
     val lambdaScope = scope.nested(null)
     // A parameter is read as the reference would - unless it is nullable, which is checked where the reference
     // is created
@@ -2075,13 +2075,10 @@ private fun KotlinWriteContext.renderAdaptedReference(
             .also { lambdaScope.declare(it) }
     }
     val arguments = argumentTypes.mapIndexed { index, type ->
-        if (type == null) {
-            CodeBlock.of("%N", names[index])
-        } else {
-            // A parameter the model declares nullable is written nullable, as the method is, and takes `null`
-            val nullable = reference.method().parameters.getOrNull(index)?.type?.isNullable == true
-            CodeBlock.of("%N as %T", names[index], asType(if (nullable) type.makeNullable() else type, objectDef, methodDef))
-        }
+        // A parameter the model declares nullable is written nullable, as the method is, and takes `null`
+        val nullable = reference.method().parameters.getOrNull(index)?.type?.isNullable == true
+        val cast = comparables.getOrNull(index) ?: type?.let { asType(if (nullable) it.makeNullable() else it, objectDef, methodDef) }
+        if (cast == null) CodeBlock.of("%N", names[index]) else CodeBlock.of("%N as %T", names[index], cast)
     }
     var call = CodeBlock.of(
         "%L.%N(%L)",
@@ -2090,8 +2087,7 @@ private fun KotlinWriteContext.renderAdaptedReference(
         reference.method().name,
         arguments.joinToCode(", ")
     )
-    (adaptation?.resultType() ?: if (givesComparable) reference.method().returnType else null)
-        ?.let { call = CodeBlock.of(CAST_FORMAT, call, asType(it, objectDef, methodDef)) }
+    (comparableResult ?: adaptation?.resultType()?.let { asType(it, objectDef, methodDef) })?.let { call = CodeBlock.of(CAST_FORMAT, call, it) }
     val lambda = CodeBlock.of(
         "%T { %L -> %L }", asSamType(reference.type(), objectDef, null), names.joinToString(", "), call
     )

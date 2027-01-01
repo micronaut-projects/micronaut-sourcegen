@@ -81,7 +81,13 @@ private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
     call.values.mapIndexed { index, value -> Argument(call, index, value, sourceTypeOf(value, call.methodDef, call.objectDef)) }
 
 private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeBlock =
-    arguments.map { argument -> ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) } }.joinToCode(", ")
+    arguments.map { argument -> comparableArgument(argument, ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) }) }.joinToCode(", ")
+
+/** An argument cast to the type of the parameter of a generated method that takes Java's `Comparable`. */
+private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: CodeBlock): CodeBlock = with(argument) {
+    val method = call.callMethod?.takeIf { it.parameters.size == call.values.size && !vararg && !isNullLiteral(value) }
+    method?.let { called -> typeOfJava(call.owner, objectDef, called) { it.parameters[index].type } }?.let { castToTypeOfJava(rendered, it, objectDef, methodDef) } ?: rendered
+}
 
 /**
  * The type argument of the invoked method that another argument fixes, where the method and an overload both take a
@@ -176,7 +182,7 @@ private class Call(
     private fun declaredVariable(index: Int): String? = (declaredTypes?.get(index)?.let { TypeHierarchy.unwrap(it) } as? TypeDef.TypeVariable)?.name
 }
 
-private fun KotlinWriteContext.isComparison(call: Call): Boolean = isComparison(call.owner, call.objectDef, call.methodName, call.values.size)
+private fun KotlinWriteContext.isComparison(call: Call): Boolean = isComparison(call.owner, call.objectDef, call.methodName, call.sameArityTypes)
 
 private fun KotlinWriteContext.callOf(
     objectDef: ObjectDef?,

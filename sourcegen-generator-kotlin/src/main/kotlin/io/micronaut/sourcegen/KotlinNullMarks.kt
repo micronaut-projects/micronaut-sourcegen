@@ -75,28 +75,14 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
         parameterTypes[index].isNullable || declaredType?.isNullable == true -> true
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
             ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) || infersNullable(it, index, nullableResult) }
-            ?: if (isComparison(owner, objectDef, methodName, parameterTypes.size)) false else null
-        isComparison(owner, objectDef, methodName, parameterTypes.size) -> false
+            ?: if (isComparison(owner, objectDef, methodName, parameterTypes)) false else null
+        isComparison(owner, objectDef, methodName, parameterTypes) -> false
         KotlinJavaMappings.isKotlinMember(owner, methodName) -> if (methodName == "equals") true else null
         isDeclaredNotNull(owner, methodName, parameterTypes, index) -> false
         isKotlinClass(owner, generationScope.typeLookup()) ->
             declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())
         else -> annotationsAllowNull(owner, methodName, parameterTypes, index, nullableResult)
     }
-}
-
-/**
- * Whether a method is the one of Kotlin's `Comparable`, which takes no null where Java's is declared to throw for it: called on one, on a
- * generated type that inherits it, or on a type that is not compiled yet and that the compiler knows to be one.
- */
-internal fun KotlinWriteContext.isComparison(owner: ClassTypeDef?, objectDef: ObjectDef?, methodName: String?, arity: Int): Boolean {
-    if (owner == null || methodName != "compareTo" || arity != 1) {
-        return false
-    }
-    val definition = generationScope.definitionOf(owner, objectDef)
-    return if (definition != null) KotlinJavaMappings.inherits(generationScope, definition, Comparable::class.java)
-        else owner.name == KotlinJavaMappings.JAVA_COMPARABLE || loadedClass(owner, generationScope.typeLookup()) == null
-            && TypeHierarchy.inherits(owner, KotlinJavaMappings.JAVA_COMPARABLE, generationScope.hierarchyLookup())
 }
 
 /**
