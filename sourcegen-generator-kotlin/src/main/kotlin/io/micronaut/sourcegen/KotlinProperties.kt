@@ -94,12 +94,16 @@ internal fun KotlinWriteContext.buildFields(
     for (field in fields) {
         val modifiers = field.modifiers
         if (modifiers.contains(Modifier.STATIC)) {
-            companion.members.addProperty(buildProperty(field, stripStatic(modifiers), field.javadoc, objectDef))
+            buildStaticField(objectDef, field, companion)
         } else {
             builder.addProperty(buildProperty(field, modifiers, field.javadoc, objectDef))
         }
     }
 }
+
+/** Adds a static field as a property of the companion object. */
+internal fun KotlinWriteContext.buildStaticField(objectDef: ObjectDef, field: FieldDef, companion: CompanionMembers) =
+    companion.addProperty(field, buildProperty(field, stripStatic(field.modifiers), field.javadoc, objectDef))
 
 internal fun KotlinWriteContext.buildProperty(
     name: String,
@@ -186,7 +190,12 @@ internal fun KotlinWriteContext.buildProperty(
         field.name,
         if (declaration.nullified) field.type.makeNullable() else field.type,
         (if (declaration.reassigned && !declaration.lateInit || declaration.constant) modifiers - Modifier.FINAL else modifiers),
-        if (declaration.jvmField) field.annotations + AnnotationDef.builder(ClassTypeDef.of(JvmField::class.java)).build() else field.annotations,
+        when {
+            declaration.jvmField -> field.annotations + AnnotationDef.builder(ClassTypeDef.of(JvmField::class.java)).build()
+            // A constant is a static field of the class without it, and Kotlin rejects it on one
+            declaration.constant -> field.annotations.filter { it.type.name != JvmField::class.java.name }
+            else -> field.annotations
+        },
         docs,
         field.initializer.orElse(if (declaration.nullified) null else defaultOf(field, objectDef)),
         objectDef,

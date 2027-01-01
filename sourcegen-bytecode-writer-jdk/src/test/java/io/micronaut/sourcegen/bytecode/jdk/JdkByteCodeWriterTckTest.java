@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.bytecode.jdk;
 
 import io.micronaut.sourcegen.bytecode.tck.BridgeTck;
 import io.micronaut.sourcegen.bytecode.tck.ByteCodeWriterTck;
+import io.micronaut.sourcegen.bytecode.tck.ConstantFieldTck;
 import io.micronaut.sourcegen.bytecode.tck.ControlFlowTck;
 import io.micronaut.sourcegen.bytecode.tck.ConversionTck;
 import io.micronaut.sourcegen.bytecode.tck.ExpressionTck;
@@ -52,6 +53,15 @@ class JdkByteCodeWriterTckTest {
 
     @Nested
     class Statements extends ByteCodeWriterTck {
+
+        @Override
+        protected byte[] write(ObjectDef definition) {
+            return writeDirectly(definition);
+        }
+    }
+
+    @Nested
+    class ConstantFields extends ConstantFieldTck {
 
         @Override
         protected byte[] write(ObjectDef definition) {

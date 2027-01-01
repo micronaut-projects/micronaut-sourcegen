@@ -21,6 +21,7 @@ import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.sourcegen.bytecode.core.AnnotationTargetUtils;
 import io.micronaut.sourcegen.bytecode.core.BridgeResolver;
+import io.micronaut.sourcegen.bytecode.core.ConstantFields;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
 import io.micronaut.sourcegen.bytecode.core.ModifierUtils;
 import io.micronaut.sourcegen.bytecode.statement.StatementWriter;
@@ -65,6 +66,7 @@ import java.lang.annotation.Annotation;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.lang.constant.ConstantDesc;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -274,13 +276,17 @@ public final class ByteCodeWriter {
      * @param fieldDef     The field definition
      */
     public void writeField(ClassVisitor classVisitor, ObjectDef objectDef, FieldDef fieldDef) {
+        writeField(classVisitor, objectDef, fieldDef, ConstantFields.of(objectDef, enclosingScope).valueOf(fieldDef));
+    }
+
+    private void writeField(ClassVisitor classVisitor, ObjectDef objectDef, FieldDef fieldDef, @Nullable ConstantDesc constantValue) {
         int modifiersFlag = ModifierUtils.fieldFlags(objectDef, fieldDef);
         FieldVisitor fieldVisitor = classVisitor.visitField(
             modifiersFlag,
             fieldDef.getName(),
             TypeUtils.getType(fieldDef.getType(), objectDef, enclosingScope).getDescriptor(),
             SignatureWriterUtils.getFieldSignature(objectDef, fieldDef, enclosingScope),
-            null
+            constantValue
         );
         for (AnnotationDef annotation : declarationAnnotations(fieldDef.getAnnotations(), ElementType.FIELD)) {
             writeAnnotation(annotation, fieldVisitor::visitAnnotation);
@@ -350,11 +356,15 @@ public final class ByteCodeWriter {
             writeAnnotation(annotation, classVisitor::visitAnnotation);
         }
         List<StatementDef> staticInitStatements = new ArrayList<>();
+        ConstantFields constants = ConstantFields.of(annotationDef, enclosingScope);
         for (FieldDef field : annotationDef.getFields()) {
-            writeField(classVisitor, annotationDef, field);
-            // A constant of an annotation type is implicitly static, wherever it is assigned from
-            field.getInitializer().ifPresent(initializer ->
-                staticInitStatements.add(typeDef.getStaticField(field).put(initializer)));
+            ConstantDesc constantValue = constants.valueOf(field);
+            writeField(classVisitor, annotationDef, field, constantValue);
+            if (constantValue == null) {
+                // A constant of an annotation type is implicitly static, wherever it is assigned from
+                field.getInitializer().ifPresent(initializer ->
+                    staticInitStatements.add(typeDef.getStaticField(field).put(initializer)));
+            }
         }
         if (!staticInitStatements.isEmpty()) {
             writeMethod(classVisitor, annotationDef,
@@ -460,7 +470,7 @@ public final class ByteCodeWriter {
             writeRecordComponent(classVisitor, recordDef, components.get(i), componentFields.get(i));
         }
         for (FieldDef componentField : componentFields) {
-            writeField(classVisitor, recordDef, componentField);
+            writeField(classVisitor, recordDef, componentField, null);
         }
         List<TypeDef> componentTypes = components.stream().map(PropertyDef::getType).toList();
         if (!io.micronaut.sourcegen.bytecode.core.TypeUtils.declaresMethod(recordDef, MethodDef.CONSTRUCTOR, componentTypes, enclosingScope)) {
@@ -699,10 +709,12 @@ public final class ByteCodeWriter {
         writeSupertypeAnnotations(classDef.getSuperclass(), classDef.getSuperinterfaces(), classVisitor::visitTypeAnnotation);
 
         List<StatementDef> staticInitStatements = new ArrayList<>();
+        ConstantFields constants = ConstantFields.of(classDef, enclosingScope);
         for (FieldDef field : classDef.getFields()) {
-            writeField(classVisitor, classDef, field);
+            ConstantDesc constantValue = constants.valueOf(field);
+            writeField(classVisitor, classDef, field, constantValue);
             field.getInitializer().ifPresent(expressionDef -> {
-                if (field.getModifiers().contains(Modifier.STATIC)) {
+                if (field.getModifiers().contains(Modifier.STATIC) && constantValue == null) {
                     staticInitStatements.add(typeDef.getStaticField(field).put(expressionDef));
                 }
             });
@@ -905,7 +917,7 @@ public final class ByteCodeWriter {
             .addAnnotations(property.getAnnotations())
             .build();
 
-        writeField(classWriter, objectDef, propertyField);
+        writeField(classWriter, objectDef, propertyField, null);
 
         String capitalizedPropertyName = NameUtils.capitalize(property.getName());
 

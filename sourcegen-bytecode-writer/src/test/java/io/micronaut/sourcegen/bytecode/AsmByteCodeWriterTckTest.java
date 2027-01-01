@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.bytecode;
 
 import io.micronaut.sourcegen.bytecode.tck.BridgeTck;
 import io.micronaut.sourcegen.bytecode.tck.ByteCodeWriterTck;
+import io.micronaut.sourcegen.bytecode.tck.ConstantFieldTck;
 import io.micronaut.sourcegen.bytecode.tck.ControlFlowTck;
 import io.micronaut.sourcegen.bytecode.tck.ConversionTck;
 import io.micronaut.sourcegen.bytecode.tck.ExpressionTck;
@@ -56,6 +57,15 @@ class AsmByteCodeWriterTckTest {
         @Disabled("The ASM backend writes no MethodParameters attribute, so a parameter reflects as arg0")
         public void writesCatchVariablesThrowsAndDeclarationMetadata() {
             // Empty on purpose: the override exists only to disable the inherited test.
+        }
+    }
+
+    @Nested
+    class ConstantFields extends ConstantFieldTck {
+
+        @Override
+        protected byte[] write(ObjectDef definition) {
+            return writeWithAsm(definition);
         }
     }
 

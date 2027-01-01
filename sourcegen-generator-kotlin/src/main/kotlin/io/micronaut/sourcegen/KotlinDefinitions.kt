@@ -83,7 +83,7 @@ private fun KotlinWriteContext.getAnnotationObjectBuilder(def: AnnotationObjectD
     }
     val companion = CompanionMembers()
     for (field in def.fields) {
-        companion.members.addProperty(buildProperty(field, stripStatic(field.modifiers), field.javadoc, def))
+        buildStaticField(def, field, companion)
     }
     companion.addTo(builder)
     addInnerTypes(def.innerTypes, builder)
@@ -433,18 +433,41 @@ private fun KotlinWriteContext.getEnumBuilder(enumDef: EnumDef): TypeSpec.Builde
  */
 internal class CompanionMembers {
     private var builder: TypeSpec.Builder? = null
+    private val getters = KotlinConstantGetters()
 
     /** The builder of the companion object, created on first use. */
     val members: TypeSpec.Builder
         get() = builder ?: TypeSpec.companionObjectBuilder().also { builder = it }
 
     /**
-     * Adds the companion object to the type, where a static member was added to it.
+     * Adds a static field of the definition.
+     *
+     * @param field    The field
+     * @param property The property it is written as
+     */
+    fun addProperty(field: FieldDef, property: PropertySpec) {
+        members.addProperty(property)
+        getters.addProperty(field, property)
+    }
+
+    /**
+     * Adds a static method of the definition.
+     *
+     * @param jvmName  The name the JVM knows the method by, or `null` where that is not known
+     * @param function The function it is written as
+     */
+    fun addFunction(jvmName: String?, function: FunSpec) {
+        members.addFunction(function)
+        getters.addFunction(jvmName, function)
+    }
+
+    /**
+     * Adds the companion object to the type, where a static member was added to it, with the getters of its constants.
      *
      * @param type The type
      */
     fun addTo(type: TypeSpec.Builder) {
-        builder?.let { type.addType(it.build()) }
+        builder?.let { type.addType(it.addFunctions(getters.build()).build()) }
     }
 }
 
@@ -460,7 +483,7 @@ private fun KotlinWriteContext.addMethods(
 ) {
     for (method in OverloadRules.writtenMethods(definition, generationScope, true)) {
         if (method.modifiers.contains(Modifier.STATIC)) {
-            companion.members.addFunction(buildFunction(definition, method, stripStatic(method.modifiers)))
+            companion.addFunction(jvmNameOf(definition, method), buildFunction(definition, method, stripStatic(method.modifiers)))
         } else {
             addInstanceMethod(method)
         }
