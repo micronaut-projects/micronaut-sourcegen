@@ -15,6 +15,8 @@
  */
 package io.micronaut.sourcegen
 
+import com.squareup.kotlinpoet.TypeName
+import com.squareup.kotlinpoet.UNIT
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.TypeDef
 
@@ -35,31 +37,34 @@ internal class KotlinRenderScope private constructor(
     private val renames = LinkedHashMap<String, String>()
     private val taken = LinkedHashSet<String>()
     private val smartCasts = LinkedHashSet<String>()
-    private val nullableLocals = LinkedHashSet<String>()
+    private val locals = LinkedHashMap<String, Boolean>()
     private val localCopies = LinkedHashMap<String, String>()
 
     /**
-     * Records a local declared nullable where the model types it as not null.
+     * Records a local that is declared here, from where on it hides another of its name.
      *
-     * @param name The name
+     * @param name     The name
+     * @param nullable Whether it is declared nullable where the model types it as not null
      */
-    fun markNullableLocal(name: String) {
-        nullableLocals.add(name)
+    fun declareLocal(name: String, nullable: Boolean) {
+        locals[name] = nullable
+        declare(name)
     }
 
     /**
      * @param name The name of a local
-     * @return True if this scope or an enclosing one declared it nullable
+     * @return Whether this scope or an enclosing one declared it nullable, or null where none declared it: one of a value
+     * that is not rendered yet
      */
-    fun isNullableLocal(name: String): Boolean {
+    fun isNullableLocal(name: String): Boolean? {
+        var declared = false
         var scope: KotlinRenderScope? = this
         while (scope != null) {
-            if (scope.nullableLocals.contains(name)) {
-                return true
-            }
+            scope.locals[name]?.let { return it }
+            declared = declared || scope.taken.contains(name)
             scope = scope.parent
         }
-        return false
+        return if (declared) false else null
     }
 
     /**
@@ -99,15 +104,58 @@ internal class KotlinRenderScope private constructor(
         get() = ownReturnType ?: parent?.returnType
         set(value) {
             ownReturnType = value
+            ownYieldsNullable = false
+            ownRefusesNull = false
+            ownComparableOfJava = NO_COMPARABLE
+        }
+
+    private var ownYieldsNullable: Boolean? = null
+
+    /** Whether a `return` of the case of a switch expression, which is its value, can be `null` where Kotlin takes it. */
+    var yieldsNullable: Boolean
+        get() = ownYieldsNullable ?: parent?.yieldsNullable ?: false
+        set(value) {
+            ownYieldsNullable = value
+        }
+
+    private var ownRefusesNull: Boolean? = null
+
+    /** Whether a `return` of the scope is the result of a lambda whose interface is known to take no `null`. */
+    var refusesNull: Boolean
+        get() = ownRefusesNull ?: parent?.refusesNull ?: false
+        set(value) {
+            ownRefusesNull = value
+        }
+
+    private var ownComparableOfJava: TypeName? = null
+
+    /** The type with Java's `Comparable` that the interface of a lambda gives, whose result a `return` of the scope is, or `null`. */
+    var comparableOfJava: TypeName?
+        get() = (ownComparableOfJava ?: parent?.comparableOfJava)?.takeIf { it != NO_COMPARABLE }
+        set(value) {
+            ownComparableOfJava = value ?: NO_COMPARABLE
+        }
+
+    private var ownReadsParameters: Boolean? = null
+
+    /** Whether what is rendered reads the parameters of a constructor as it declares them, which its body has with Kotlin's types. */
+    var readsParameters: Boolean
+        get() = ownReadsParameters ?: parent?.readsParameters ?: false
+        set(value) {
+            ownReadsParameters = value
         }
 
     /**
-     * Records that a statement of the scope cast a parameter or a local, which Kotlin smart casts after it.
+     * Records that a statement of the scope cast a parameter or a local, which Kotlin smart casts after it. After a switch
+     * expression too, where each of its cases casts it.
      *
      * @param name The name
      */
     fun markSmartCast(name: String) {
         smartCasts.add(name)
+        if (returnType != null) {
+            parent?.markSmartCast(name)
+        }
     }
 
     /**
@@ -125,11 +173,57 @@ internal class KotlinRenderScope private constructor(
         return false
     }
 
+    private var notNull: Set<String> = emptySet()
+
+    /**
+     * Renders what a condition leads to, where it tells that variables are not null. What is recorded in it holds no longer after it.
+     *
+     * @param names  The names of the variables
+     * @param render Renders it
+     * @return What is rendered
+     */
+    fun <T> whereNotNull(names: Set<String>, render: () -> T): T {
+        val outer = notNull
+        notNull = outer + names
+        try {
+            return render()
+        } finally {
+            notNull = outer
+        }
+    }
+
+    /**
+     * Records that parameters and locals are not null in the statements that follow.
+     *
+     * @param names The names
+     */
+    fun markNotNull(names: Set<String>) {
+        notNull = notNull + names
+    }
+
+    /**
+     * @param name The name of a parameter or a local
+     * @return Whether a condition tells that it is not null here
+     */
+    fun isNotNull(name: String): Boolean {
+        var scope: KotlinRenderScope? = this
+        while (scope != null) {
+            if (scope.notNull.contains(name)) {
+                return true
+            }
+            // Another variable of the name hides it
+            scope = if (scope.taken.contains(name)) null else scope.parent
+        }
+        return false
+    }
+
     init {
         owner?.parameters?.forEach { taken.add(it.name) }
     }
 
     companion object {
+        private val NO_COMPARABLE: TypeName = UNIT
+
         /**
          * @param owner The method the scope belongs to
          * @return A root scope

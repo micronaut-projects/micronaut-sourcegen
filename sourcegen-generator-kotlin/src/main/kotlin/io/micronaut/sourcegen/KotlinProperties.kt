@@ -76,7 +76,7 @@ internal fun KotlinWriteContext.buildProperties(
                     .map { prop: PropertyDef ->
                         ParameterSpec.builder(
                             prop.name,
-                            asType(prop.type, objectDef)
+                            withJavaWildcards(asTypeOfJava(prop.type, objectDef, null), true)
                         ).build()
                     }.toList()
             ).build()
@@ -116,7 +116,7 @@ internal fun KotlinWriteContext.buildProperty(
 ): PropertySpec {
     val propertyBuilder = PropertySpec.builder(
         name,
-        asType(typeDef, objectDef, staticContext).let { if (nullified) it.copy(nullable = true) else it },
+        withJavaWildcards(asTypeOfJava(typeDef, objectDef, null, staticContext), Modifier.FINAL !in modifiers).let { if (nullified) it.copy(nullable = true) else it },
         asKModifiers(modifiers)
     )
     docs.forEach(Consumer { format: String -> propertyBuilder.addKdoc(format) })
@@ -137,9 +137,9 @@ internal fun KotlinWriteContext.buildProperty(
     }
     if (initializer != null) {
         val init = MethodDef.builder(name).returns(typeDef).build()
-        propertyBuilder.initializer(
-            renderAssigned(objectDef, init, KotlinRenderScope.root(init), initializer, typeDef)
-        )
+        val value = renderAssigned(objectDef, init, KotlinRenderScope.root(init), initializer, typeDef)
+        val comparable = typeDef.takeIf { namesComparableOfJava(it) && !isNullLiteral(initializer) }?.let { asTypeOfJava(it, objectDef, null, staticContext) }
+        propertyBuilder.initializer(castToTypeOfJava(value, comparable))
     } else if ((typeDef.isNullable || nullified) && nullInitializer) {
         propertyBuilder.initializer("null")
     }
@@ -156,7 +156,7 @@ internal fun KotlinWriteContext.buildConstructorProperty(
 ): PropertySpec {
     val propertyBuilder = PropertySpec.builder(
         name,
-        asType(typeDef, objectDef),
+        withJavaWildcards(asTypeOfJava(typeDef, objectDef, null), true),
         asKModifiers(modifiers)
     )
     docs.forEach(Consumer { format: String -> propertyBuilder.addKdoc(format) })
@@ -181,7 +181,7 @@ internal fun KotlinWriteContext.buildProperty(
     objectDef: ObjectDef?
 ): PropertySpec {
     val modifiers = exposedToNest(objectDef, field.name, declaredModifiers)
-    val declaration = KotlinFieldRules.declarationOf(objectDef, field, modifiers)
+    val declaration = KotlinFieldRules.declarationOf(objectDef, field, modifiers, variableFields(objectDef))
     return buildProperty(
         field.name,
         if (declaration.nullified) field.type.makeNullable() else field.type,

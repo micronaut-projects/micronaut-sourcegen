@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen
 
+import com.squareup.kotlinpoet.TypeName
 import io.micronaut.sourcegen.KotlinFieldRules.isNullified
 import io.micronaut.sourcegen.generator.OverrideResolver
 import io.micronaut.sourcegen.model.*
@@ -144,7 +145,7 @@ internal fun declaresOwnSignature(method: MethodDef): Boolean = !method.isOverri
  */
 internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: MethodDef): Boolean {
     if (method.isConstructor || method.isOverride || method.returnType.isPrimitive || method.returnType.isNullable
-        || method.returnType == TypeDef.VOID) {
+        || method.returnType == TypeDef.VOID || overridesClone(objectDef, method)) {
         return false
     }
     nullableReturnsCache[method]?.let { return it }
@@ -152,9 +153,11 @@ internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: M
     nullableReturnsCache[method] = false
     var nullable = isBoxed(method.returnType)
     if (!nullable) {
-        ownReturns(Multi(method.statements)) { returned ->
+        val variables = if (takesNullableVariables(method.returnType)) nullableVariables(method, objectDef) else null
+        ownReturns(Multi(method.statements), emptySet()) { returned, notNull ->
             val expression = returned.expression
-            if (!nullable && expression != null && isMaybeNull(objectDef, method, expression)) {
+            if (!nullable && expression != null
+                && (isMaybeNull(objectDef, method, expression) || variables?.has(expression, notNull) == true)) {
                 nullable = true
             }
         }
@@ -164,31 +167,197 @@ internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: M
 }
 
 /**
- * The locals of a function written nullable: one the model assigns `null`, and one of a wrapper.
+ * Whether Kotlin takes a value of a type variable as one that can be null: of a variable without a bound, or whose bounds are
+ * nullable. One that is not declared where it is used is written as its bound.
+ *
+ * @param functions The functions that can declare it, the innermost first
  */
-internal fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> =
-    nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
+internal fun isNullableVariable(type: TypeDef, functions: List<MethodDef>, objectDef: ObjectDef?): Boolean =
+    isNullableVariable(type, functions.map { it.typeVariables } + listOf(objectDef?.let { TypeOperations.typeVariablesOf(it) }.orEmpty()))
 
-private fun KotlinWriteContext.computeNullableLocals(method: MethodDef): Set<String> {
-    val result = LinkedHashSet<String>()
-    method.statements.forEach { body ->
-        forEachStatement(body) { statement ->
-            when (statement) {
-                is DefineAndAssign -> if (declaresNullableLocal(statement)) {
-                    result.add(statement.variable.name)
-                }
-                is Assign -> if (holdsNullLiteral(statement.expression)) {
-                    result.add(statement.variable.name)
-                }
-                else -> Unit
+/** The same of the variables each scope declares, the innermost first: a bound names one of the scope it is declared in, or of one around it. */
+private fun isNullableVariable(type: TypeDef, scopes: List<List<TypeDef.TypeVariable>>): Boolean {
+    val name = (TypeHierarchy.unwrap(type) as? TypeDef.TypeVariable)?.name ?: return false
+    val around = scopes.dropWhile { variables -> variables.none { it.name == name } }
+    val (named, others) = around.firstOrNull()?.partition { it.name == name } ?: return false
+    return named.first().bounds.all { it.isNullable || isNullableVariable(it, listOf(others) + around.drop(1)) }
+}
+
+/** The name of the type a value is cast to where null is taken: the nullable one, but for a variable that can be null, which every type names as it is. */
+internal fun takingNull(type: TypeDef, name: TypeName, functions: List<MethodDef>, objectDef: ObjectDef?): TypeName =
+    if (isNullableVariable(type, functions, objectDef)) name else name.copy(nullable = true)
+
+/** The functions whose type variables a function can name: its own, and for a lambda those of the functions it is written in. */
+internal fun KotlinWriteContext.functionsAround(methodDef: MethodDef?, objectDef: ObjectDef?): List<MethodDef> = when {
+    methodDef == null -> emptyList()
+    objectDef != null && objectDef.methods.any { it === methodDef } -> listOf(methodDef)
+    else -> enclosingFunctions.dropWhile { it !== methodDef }.ifEmpty { listOf(methodDef) + enclosingFunctions }
+}
+
+/**
+ * The values of type variables that Kotlin takes as ones that can be null, and the locals of other types that hold them.
+ *
+ * @param functions The functions whose statements have the values, the innermost first
+ * @param objectDef The definition
+ * @param locals    The locals that hold them
+ * @param assigned  The locals a function assigns after they are declared, which can be null again after a condition
+ */
+internal class NullableVariables(
+    private val functions: List<MethodDef>,
+    private val objectDef: ObjectDef?,
+    private val locals: Set<String>,
+    private val assigned: (MethodDef) -> Set<String>
+) {
+    /**
+     * Whether a value is one, or a result of a conditional or a switch.
+     *
+     * @param notNull The variables that conditions tell are not null where the value is written
+     */
+    fun has(value: ExpressionDef, notNull: Set<String>): Boolean =
+        resultsInNullable(operandOf(value), { it in notNull }, { name -> functions.any { name in assigned(it) } }, ::operandOf) {
+            it is VariableDef.Local && it.name in locals || isNullableVariable(it.type(), functions, objectDef)
+        }
+
+    /** A cast to an Object is not written where null is taken. */
+    private fun operandOf(value: ExpressionDef): ExpressionDef =
+        if (value is Cast && value.type == TypeDef.OBJECT) unwrapCasts(value) else withoutUnwrittenCasts(value)
+}
+
+/** The values in the statements of a function. */
+internal fun KotlinWriteContext.nullableVariables(method: MethodDef, objectDef: ObjectDef?): NullableVariables =
+    NullableVariables(functionsAround(method, objectDef), objectDef, variableLocals(method, objectDef), ::assignedLocals)
+
+/** The locals of a function, and those it captures, that hold a value of a type variable that can be null, or another such local. */
+private fun KotlinWriteContext.variableLocals(method: MethodDef, objectDef: ObjectDef?): Set<String> {
+    val functions = functionsAround(method, objectDef)
+    // Those of a lambda are kept with the ones of the function it is written in, which has those it captures itself
+    val captured = functions.getOrNull(1)?.let { variableLocals(it, objectDef) }.orEmpty()
+    return variableLocalsCache[method] ?: keepVariableLocals(functions, objectDef, captured, emptySet())
+}
+
+/** Keeps them for a function and the lambdas in it. */
+private fun KotlinWriteContext.keepVariableLocals(functions: List<MethodDef>, objectDef: ObjectDef?, captured: Set<String>, notNull: Set<String>): Set<String> {
+    // A lambda that is written in several places holds what it does in any of them
+    val locals = computeVariableLocals(functions, objectDef, captured, notNull, ::assignedLocals) + variableLocalsCache[functions.first()].orEmpty()
+    variableLocalsCache[functions.first()] = locals
+    forEachStatement(Multi(functions.first().statements), notNull, { lambda, known -> keepVariableLocals(listOf(lambda) + functions, objectDef, locals, known) }) { _, _ -> }
+    return locals
+}
+
+/**
+ * The same, where no rendering keeps them.
+ *
+ * @param functions The function, and those it is written in
+ * @param captured  The ones of the functions it is written in
+ * @param notNull   The variables that conditions tell are not null where the function is written
+ */
+internal fun computeVariableLocals(
+    functions: List<MethodDef>,
+    objectDef: ObjectDef?,
+    captured: Set<String>,
+    notNull: Set<String>,
+    assigned: (MethodDef) -> Set<String>
+): Set<String> {
+    val body = Multi(functions.first().statements)
+    val locals = HashSet(captured)
+    // A parameter of the function hides the one it is named as. A local does from where it is declared, so that the name can stand for both
+    functions.first().parameters.forEach { locals.remove(it.name) }
+    val variables = NullableVariables(functions, objectDef, locals, assigned)
+    do {
+        val found = locals.size
+        forEachStatement(body, notNull, { _, _ -> }) { statement, known ->
+            val (local, value) = when (statement) {
+                is DefineAndAssign -> statement.variable to statement.expression
+                is Assign -> statement.variable to statement.expression
+                else -> return@forEachStatement
             }
+            if (takesNullableVariables(local.type()) && variables.has(value, known)) {
+                locals.add(local.name)
+            }
+        }
+        // A local can hold one that is assigned further down in a loop
+    } while (locals.size > found)
+    return locals
+}
+
+/**
+ * Whether a value, or a result of a conditional or a switch, is of a nullable type, where no condition tells that it is not null.
+ *
+ * @param operandOf What is written of a value
+ */
+private fun resultsInNullable(
+    value: ExpressionDef,
+    isNotNull: (String) -> Boolean,
+    isAssigned: (String) -> Boolean,
+    operandOf: (ExpressionDef) -> ExpressionDef,
+    isNullable: (ExpressionDef) -> Boolean
+): Boolean = when (value) {
+    is IfElse -> listOf(true to value.ifExpression, false to value.elseExpression).any { (outcome, result) ->
+        val known = notNullWhen(value.condition, outcome)
+        !isCastNotNull(result, value.type) && resultsInNullable(operandOf(result), { it in known || isNotNull(it) }, isAssigned, operandOf, isNullable)
+    }
+    is Switch -> resultsOf(value).any { !isCastNotNull(it, value.type) && resultsInNullable(operandOf(it), isNotNull, isAssigned, operandOf, isNullable) }
+    is SwitchYieldCase -> buildList { ownReturns(value.statement, emptySet()) { returned, known -> returned.expression?.let { add(it to known) } } }
+        .any { (result, known) -> !isCastNotNull(result, value.type) && resultsInNullable(operandOf(result), { it in known || isNotNull(it) }, isAssigned, operandOf, isNullable) }
+    else -> isNullable(value) && stableName(value)?.let { isNotNull(it) && !isAssigned(it) } != true
+}
+
+/** Whether a result is cast or converted to the type of its conditional or switch, which throws for null but where the result is typed nullable. */
+private fun isCastNotNull(result: ExpressionDef, type: TypeDef): Boolean = isWrittenAsItsType(result, type) && !result.type().isNullable
+
+/** Whether what holds a value of a type variable is declared nullable for it: what is of another type the model types as not null. */
+internal fun takesNullableVariables(type: TypeDef): Boolean = !type.isNullable && !type.isPrimitive && TypeHierarchy.unwrap(type) !is TypeDef.TypeVariable
+
+/** Whether Kotlin types a value as nullable where it is written: by its type or the one of a result, where no condition tells that it is not null. */
+internal fun KotlinWriteContext.isKotlinNullable(value: ExpressionDef, objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope): Boolean {
+    if (isPrimitiveType(value.type()) || isNullLiteral(value) || isKnownNotNull(value, scope)) {
+        return false
+    }
+    val functions = functionsAround(methodDef, objectDef)
+    return value.type().isNullable || resultsInNullable(withoutUnwrittenCasts(value), scope::isNotNull, { name -> functions.any { name in assignedLocals(it) } }, ::withoutUnwrittenCasts) {
+        isNullableVariable(it.type(), functions, objectDef)
+    }
+}
+
+/**
+ * Whether a local of a function is written nullable: one the model assigns `null` or a value of a type variable that can be null, and
+ * one of a wrapper.
+ */
+internal fun KotlinWriteContext.isNullableLocal(local: VariableDef.Local, method: MethodDef, objectDef: ObjectDef?): Boolean =
+    local.name in nullableLocals(method) || takesNullableVariables(local.type) && local.name in variableLocals(method, objectDef)
+
+private fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> = nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
+
+/** The locals the statements of a function assign after they are declared, those of its lambdas and cases among them. */
+internal fun KotlinWriteContext.assignedLocals(method: MethodDef): Set<String> = assignedLocalsCache.getOrPut(method) { computeAssignedLocals(method) }
+
+/** The same, where no rendering keeps them. */
+internal fun computeAssignedLocals(method: MethodDef): Set<String> = buildSet {
+    forEachStatement(Multi(method.statements)) { statement ->
+        if (statement is Assign) {
+            add(statement.variable.name)
+        }
+    }
+}
+
+private fun computeNullableLocals(method: MethodDef): Set<String> {
+    val result = LinkedHashSet<String>()
+    forEachStatement(Multi(method.statements)) { statement ->
+        when (statement) {
+            is DefineAndAssign -> if (declaresNullableLocal(statement)) {
+                result.add(statement.variable.name)
+            }
+            is Assign -> if (holdsNullLiteral(statement.expression)) {
+                result.add(statement.variable.name)
+            }
+            else -> Unit
         }
     }
     return result
 }
 
 /** Whether a local declared not null is assigned `null` or is a wrapper. */
-private fun KotlinWriteContext.declaresNullableLocal(statement: DefineAndAssign): Boolean =
+private fun declaresNullableLocal(statement: DefineAndAssign): Boolean =
     !statement.variable.type.isNullable && !statement.variable.type.isPrimitive
         && (holdsNullLiteral(statement.expression) || isBoxed(statement.variable.type))
 
@@ -204,6 +373,9 @@ private fun holdsNullLiteral(expression: ExpressionDef): Boolean = when (val val
  * where Kotlin needs a value, as it is where it takes `null`.
  */
 internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: MethodDef?, expression: ExpressionDef, scope: KotlinRenderScope? = null): Boolean {
+    if (isPrimitiveType(expression.type())) {
+        return false
+    }
     var value = expression
     // A cast the source does not write keeps the value as it is
     while (value is Cast && (value.type == value.expressionDef.type() || value.type == TypeDef.OBJECT)) {
@@ -218,7 +390,7 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
         }
         is VariableDef.StaticField -> generationScope.definitionOf(value.ownerType, objectDef)
             ?.let { value.name in nullifiedFields(it) } == true
-        is VariableDef.Local -> scope?.isNullableLocal(value.name) ?: (method != null && value.name in nullableLocals(method))
+        is VariableDef.Local -> scope?.isNullableLocal(value.name) ?: (method != null && isNullableLocal(value, method, objectDef))
         is VariableDef.MethodParameter -> isBoxedParameter(method, value.name, scope)
         is InvokeInstanceMethod -> !value.method.isConstructor && (isNullableJavaResult(value, objectDef, method)
             || generatedReturnsNullable(ownerOf(objectDef, value.instance.type()), objectDef, value.method))
@@ -226,15 +398,22 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
         is IfElse -> isMaybeNull(objectDef, method, value.ifExpression, scope) || isMaybeNull(objectDef, method, value.elseExpression, scope)
         is Switch -> value.cases.values.any { isMaybeNull(objectDef, method, it, scope) }
             || value.defaultCase?.let { isMaybeNull(objectDef, method, it, scope) } == true
+        is SwitchYieldCase -> yieldedBy(value).any { isMaybeNull(objectDef, method, it, scope) }
         else -> false
     }
 }
+
+/** Whether a value can be null, by its type or the one of a result, or though Kotlin does not know of it. */
+internal fun KotlinWriteContext.canBeNull(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?, scope: KotlinRenderScope): Boolean =
+    !isPrimitiveType(value.type()) && (canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+        || anyResult(value) { it.type().isNullable || isOfPlatformType(withoutUnwrittenCasts(it), objectDef)
+            || it is Cast && !isPrimitiveType(it.type) && canBeNull(it.expressionDef, methodDef, objectDef, scope) })
 
 /**
  * Whether a value can be null though Kotlin does not type it as nullable: a result or a field of a compiled class, and an
  * element of an array.
  */
-internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !value.type().isPrimitive && when (value) {
+internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !isPrimitiveType(value.type()) && when (value) {
     is InvokeInstanceMethod -> !value.method.isConstructor && generationScope.definitionOf(ownerOf(objectDef, value.instance.type()), objectDef) == null
     is InvokeStaticMethod -> generationScope.definitionOf(value.classDef, objectDef) == null
     is VariableDef.Field -> value.declaringType != TypeDef.THIS
@@ -263,13 +442,18 @@ internal fun KotlinWriteContext.generatedReturnsNullable(owner: ClassTypeDef?, o
 }
 
 /** The method of a generated definition a call invokes, `<init>` for a constructor. */
-internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? =
-    definition.methods.firstOrNull { declared ->
-        (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name)
-            && declared.parameters.size == parameterTypes.size
-            && declared.parameters.map { TypeHierarchy.erasedName(it.type, definition) } ==
-            parameterTypes.map { TypeHierarchy.erasedName(it, definition) }
+internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? {
+    val named = definition.methods.filter { declared ->
+        (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name) && declared.parameters.size == parameterTypes.size
     }
+    return named.firstOrNull { declared -> declared.parameters.map { it.type } == parameterTypes } ?: named.firstOrNull { declared ->
+        // A variable the call names without its bounds has those the method declares
+        fun erased(types: List<TypeDef>) = types.map { type ->
+            TypeHierarchy.erasedName(TypeOperations.erase(type, declared.typeVariables, TypeOperations.typeVariablesOf(definition)), definition)
+        }
+        erased(declared.parameters.map { it.type }) == erased(parameterTypes)
+    }
+}
 
 /**
  * Whether the parameter an argument is passed to takes `null` in Kotlin: one declared nullable, one of a
@@ -314,10 +498,14 @@ internal fun KotlinWriteContext.nullifiedFields(objectDef: ObjectDef): Set<Strin
         } else {
             emptyList()
         }
-        return (fields + properties).filter { isNullified(objectDef, it) }.map { it.name }.toSet()
+        return (fields + properties).filter { isNullified(objectDef, it, variableFields(objectDef)) }.map { it.name }.toSet()
     }
     return nullifiedFieldsCache.getOrPut(objectDef) { compute() }
 }
+
+/** The names of the fields of a definition that hold a value of a type variable that can be null. */
+internal fun KotlinWriteContext.variableFields(objectDef: ObjectDef?): Set<String> =
+    if (objectDef == null) emptySet() else variableFieldsCache.getOrPut(objectDef) { KotlinFieldRules.fieldsOfNullableVariables(objectDef) }
 
 /** Whether a compiled class is a Kotlin one, whose parameters are not the platform types a Java one has. */
 internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup.reflective()): Boolean {
@@ -330,30 +518,40 @@ internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup
 }
 
 /**
- * Whether a parameter of a compiled Kotlin function or constructor is declared nullable. The metadata is read by kotlin-reflect
- * where the processor has it, which is looked up by name: it is no dependency of the generator.
+ * Whether a parameter of a compiled Kotlin function or constructor is declared nullable, or `null` where that is not known. The
+ * metadata is read by kotlin-reflect where the processor has it, which is looked up by name: it is no dependency of the
+ * generator. Whether one of a type variable is null depends on what it is inferred of. A method it inherits of a Java class
+ * says so by its annotations.
  */
-@Suppress("NO_REFLECTION_IN_CLASS_PATH")
 internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int,
-                                       lookup: TypeLookup = TypeLookup.reflective()): Boolean {
-    val name = owner?.name ?: return false
-    val type = lookup.loadClass(name) ?: return false
+                                       lookup: TypeLookup = TypeLookup.reflective()): Boolean? {
+    val name = owner?.name ?: return null
+    val type = lookup.loadClass(name) ?: return null
     return try {
-        val erased = parameterTypes.map { TypeHierarchy.erasedName(it, null) }
+        val erased = erasedNames(parameterTypes)
         val named = executablesOf(type, methodName).filter { it.parameterCount == erased.size }
         // The overload of the signature, or each where the signature is of none
         val candidates = named.filter { method -> method.parameterTypes.map { it.typeName } == erased }.ifEmpty { named }
-        candidates.isNotEmpty() && candidates.all { method ->
-            // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
-            val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
-                .getMethod("getKotlinFunction", method.javaClass)
-                .invoke(null, method) as? kotlin.reflect.KFunction<*>
-            val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
-            parameters != null && parameters.size == erased.size && parameters[index].type.isMarkedNullable
-        }
+        val nullable = candidates.map { method ->
+            if (method.declaringClass.isAnnotationPresent(Metadata::class.java)) declaresNullableParameter(method, index) else annotationsAllowNull(method, index)
+        }.distinct()
+        // Not nullable where one of several is not
+        if (false in nullable) false else nullable.singleOrNull()
     } catch (e: Throwable) {
-        false
+        null
     }
+}
+
+@Suppress("NO_REFLECTION_IN_CLASS_PATH")
+private fun declaresNullableParameter(method: java.lang.reflect.Executable, index: Int): Boolean? {
+    // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
+    val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
+        .getMethod("getKotlinFunction", method.javaClass)
+        .invoke(null, method) as? kotlin.reflect.KFunction<*>
+    val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
+    val type = parameters?.takeIf { it.size == method.parameterCount }?.get(index)?.type ?: return null
+    val bounds = (type.classifier as? kotlin.reflect.KTypeParameter)?.upperBounds
+    return if (type.isMarkedNullable) true else if (bounds != null && bounds.all { it.isMarkedNullable }) null else false
 }
 
 /**
@@ -430,7 +628,9 @@ private fun KotlinWriteContext.branchesType(
     if (results.any { it is Constant && it.value == null }) {
         return modelType
     }
-    val types = results.map { if (isTypedResult(it, modelType, methodDef, objectDef)) modelType else sourceTypeOf(it, methodDef, objectDef) }.distinct()
+    val types = results.map {
+        if (castsBranch(it, modelType) || isTypedResult(it, modelType, methodDef, objectDef)) modelType else sourceTypeOf(it, methodDef, objectDef)
+    }.distinct()
     if (results.any { isTypedResult(it, modelType, methodDef, objectDef) } || retypesIntegerLiterals(results, modelType, methodDef, objectDef)) {
         // What it has in common with the others is the type of the model, or an Object the model casts implicitly
         return if (TypeDef.OBJECT in types) TypeDef.OBJECT else modelType
@@ -449,26 +649,20 @@ internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: 
     if (types.isEmpty()) {
         return sourceTypeOf(value, methodDef, objectDef)
     }
-    val type = conditional.type()
-    // A result of a switch that is no such number leaves the switch of a box wider than its type
-    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
+    return types.singleOrNull() ?: conditional.type()
 }
 
 /** The different types the results of a conditional or a switch are written as, without `null`: none of another value. */
 internal fun KotlinWriteContext.resultTypes(conditional: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): List<TypeDef> {
     val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
     val type = conditional.type()
-    if (conditional is IfElse && results.isNotEmpty() && primitiveOf(type) != null) {
-        // Its branches are converted
+    if (results.isNotEmpty() && primitiveOf(type) != null) {
+        // Its results are converted
         return listOf(type)
     }
     // Kotlin has one type for a primitive and its box
     return results.map {
-        val cast = when (conditional) {
-            is IfElse -> castsBranch(it, TypeHierarchy.unwrap(type))
-            is SwitchYieldCase -> yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
-            else -> false
-        }
+        val cast = castsBranch(it, type) || conditional is SwitchYieldCase && yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
         // Written converted: the int of a `Long` switch is a long
         if (cast || isTypedResult(it, type, methodDef, objectDef)) type else receiverTypeOf(KotlinConversions.coerce(it, type), methodDef, objectDef)
     }.distinctBy { primitiveOf(it) ?: TypeHierarchy.unwrap(it) }
@@ -484,11 +678,62 @@ internal fun resultsOf(value: ExpressionDef): List<ExpressionDef> = when (value)
 
 /** Whether a value is a conditional or a switch that results in `null`, also in a nested one. */
 internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCasts(value).let { conditional ->
-    !conditional.type().isPrimitive && resultsOf(conditional).any(::canBeNullLiteral)
+    !isPrimitiveType(conditional.type()) && resultsOf(conditional).any(::canBeNullLiteral)
 }
 
 /** Whether the receiver of a method reference can be null, by its type or by one of its results. */
 internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.type().isNullable || resultsInNull(instance)
+
+/** Whether Kotlin knows that a value is not null where it is written: a parameter or a local that is assigned once, by a condition. */
+internal fun KotlinWriteContext.isKnownNotNull(value: ExpressionDef, scope: KotlinRenderScope): Boolean {
+    val name = stableName(value) ?: return false
+    return scope.isNotNull(name) && enclosingFunctions.none { name in assignedLocals(it) }
+}
+
+/** The parameters and locals that are not null where a condition has the outcome. The casts of one, and of what it checks, are not written. */
+internal fun notNullWhen(condition: ExpressionDef, outcome: Boolean): Set<String> = when (condition) {
+    is Cast -> notNullWhen(condition.expressionDef, outcome)
+    is IsNull -> if (outcome) emptySet() else setOfNotNull(stableName(unwrapCasts(condition.expression)))
+    is IsNotNull -> if (outcome) setOfNotNull(stableName(unwrapCasts(condition.expression))) else emptySet()
+    is And -> if (outcome) notNullWhen(condition.left, true) + notNullWhen(condition.right, true) else emptySet()
+    is Or -> if (outcome) emptySet() else notNullWhen(condition.left, false) + notNullWhen(condition.right, false)
+    is IsTrue -> notNullWhen(condition.expression, outcome)
+    is IsFalse -> notNullWhen(condition.expression, !outcome)
+    else -> emptySet()
+}
+
+/** The parameters and locals that are not null after a statement, as it does not complete where they are. */
+internal fun notNullAfter(statement: StatementDef): Set<String> = when (statement) {
+    is StatementDef.If -> if (Completion.KOTLIN.cannotCompleteNormally(statement.statement)) notNullWhen(statement.condition, false) else emptySet()
+    is StatementDef.IfElse -> when {
+        Completion.KOTLIN.cannotCompleteNormally(statement.statement) -> notNullWhen(statement.condition, false)
+        Completion.KOTLIN.cannotCompleteNormally(statement.elseStatement) -> notNullWhen(statement.condition, true)
+        else -> emptySet()
+    }
+    else -> emptySet()
+}
+
+/** Whether evaluating an argument has no effect and does not fail, nor may a cast to the type of the parameter. */
+internal fun isInertArgument(call: InvokeInstanceMethod, index: Int): Boolean {
+    val value = call.values[index]
+    val type = value.type()
+    val parameter = call.method.parameters.getOrNull(index)?.type
+    val isCast = parameter != null && parameter != TypeDef.OBJECT
+        && (type == TypeDef.OBJECT || type is TypeDef.TypeVariable || type is TypeDef.Array && type != parameter || narrowsSupertypeConstant(parameter, value)
+        // The method of a Number, which a class of its own overrides
+        || parameter.isPrimitive && primitiveOf(type) == null)
+    return isInert(value) && (!isCast || isNullLiteral(value))
+}
+
+/** Whether evaluating a value has no effect and does not fail, but for a `null`: nothing tells when it is evaluated. */
+internal fun isInert(value: ExpressionDef): Boolean = when (value) {
+    is Constant, is VariableDef.This, is VariableDef.Super, is VariableDef.Local, is VariableDef.MethodParameter, is Lambda -> true
+    // An instance of another type is cast to the one that declares the field
+    is VariableDef.Field -> isInert(value.instance) && (value.instance is VariableDef.This || value.instance.type() == value.declaringType)
+    // A cast of a primitive converts it, or boxes it where the type is one of its box
+    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || isPrimitiveType(value.expressionDef.type()) && !castCanFail(value))
+    else -> false
+}
 
 /** Whether a value is `null`, or a conditional or a switch one of whose results is, also of a nested one. */
 internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
@@ -498,7 +743,7 @@ internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
 internal fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
     var operand = value
     while (operand is Cast) {
-        val cast = collapseNestedCasts(operand.expressionDef)
+        val cast = collapseNestedCasts(operand.expressionDef, operand.type)
         if (operand.type != cast.type()) {
             break
         }

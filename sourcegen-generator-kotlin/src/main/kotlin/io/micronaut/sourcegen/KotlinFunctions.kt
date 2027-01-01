@@ -42,7 +42,7 @@ internal fun KotlinWriteContext.buildFunction(objectDef: ObjectDef?, declaredMet
         .addModifiers(asKModifiers(method, modifiers))
         .addTypeVariables(method.typeVariables.map { asTypeVariable(it, objectDef, method) })
         .addParameters(functionParameters(objectDef, method))
-    if (method.isOverride) {
+    if (method.isOverride || overridesClone(objectDef, method)) {
         funBuilder.modifiers += KModifier.OVERRIDE
     }
     if (isOverridable(objectDef, method, modifiers)) {
@@ -74,6 +74,15 @@ internal fun KotlinWriteContext.buildFunction(objectDef: ObjectDef?, declaredMet
     return funBuilder.build()
 }
 
+/**
+ * Whether a method is the `clone` of a class that is `Cloneable`: Kotlin declares it there, and not in `Any`, where the model need not say
+ * that it overrides one. Its result is not null.
+ */
+internal fun KotlinWriteContext.overridesClone(objectDef: ObjectDef?, method: MethodDef): Boolean =
+    objectDef != null && method.name == "clone" && method.parameters.isEmpty() && Modifier.STATIC !in method.modifiers
+        && (KotlinJavaMappings.compiledSupertypes(generationScope, objectDef).any { Cloneable::class.java.isAssignableFrom(it) }
+        || KotlinJavaMappings.inherits(generationScope, objectDef, Cloneable::class.java))
+
 /** The builder of a function or a constructor, with the name and the result type Kotlin overrides it with. */
 private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: MethodDef): FunSpec.Builder {
     return if (method.isConstructor) {
@@ -88,7 +97,7 @@ private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: Me
 
 /** The result type of a function: the iterator of a Java `Iterable` is the mutable one, and a result can be null. */
 private fun KotlinWriteContext.functionReturnType(objectDef: ObjectDef?, method: MethodDef): TypeName {
-    val type = asType(method.returnType, objectDef, method)
+    val type = withJavaWildcards(declaredType(method.returnType, objectDef, method, SignaturePart.resultOf(method)), false)
     // The iterator of a Java `Iterable` is the mutable one, which the read-only type does not override
     val raw = ((method.returnType as? ClassTypeDef.Parameterized)?.rawType ?: method.returnType as? ClassTypeDef)?.name
     return if (method.isOverride && (raw == "java.util.Iterator" || raw == "java.util.ListIterator")) {
@@ -99,7 +108,7 @@ private fun KotlinWriteContext.functionReturnType(objectDef: ObjectDef?, method:
         // A result that can be null, as the JVM's is, where the model does not say so
         type.copy(nullable = true)
     } else {
-        type
+        type.copy(nullable = type.isNullable && !overridesClone(objectDef, method))
     }
 }
 
@@ -112,14 +121,15 @@ private fun KotlinWriteContext.functionParameters(objectDef: ObjectDef?, method:
         val array = param.type as? TypeDef.Array
         if (array != null && index == method.parameters.size - 1 && overridesVarargs(objectDef, method)) {
             // `vararg parts: String` is the array the body reads
-            ParameterSpec.builder(param.name, asType(if (array.dimensions == 1) array.componentType
-                else TypeDef.array(array.componentType, array.dimensions - 1), objectDef, method), KModifier.VARARG).build()
+            ParameterSpec.builder(param.name, withJavaWildcards(declaredType(if (array.dimensions == 1) array.componentType
+                else TypeDef.array(array.componentType, array.dimensions - 1), objectDef, method, SignaturePart.parameterOf(method, index)), false), KModifier.VARARG).build()
         } else {
             // A wrapper is nullable, as the JVM type Java takes, where the function declares its own signature
             val nullable = overridesEquals || declaresOwnSignature(method) && isBoxed(param.type)
+            val type = if (nullable) param.type.makeNullable() else param.type
             ParameterSpec.builder(
                 param.name,
-                asType(if (nullable) param.type.makeNullable() else param.type, objectDef, method)
+                withJavaWildcards(declaredType(type, objectDef, method, SignaturePart.parameterOf(method, index)), true)
             ).addAnnotations(param.annotations.filter(::appliesToParameter).map { asAnnotationSpec(it) }).build()
         }
     }
@@ -131,21 +141,32 @@ private fun isOverridable(objectDef: ObjectDef?, method: MethodDef, modifiers: S
         && !method.modifiers.contains(Modifier.STATIC) && Modifier.PRIVATE !in modifiers
         && Modifier.FINAL !in modifiers && Modifier.ABSTRACT !in modifiers
 
-private fun KotlinWriteContext.renderBody(funBuilder: FunSpec.Builder, objectDef: ObjectDef?, renderingObjectDef: ObjectDef?, method: MethodDef, scope: KotlinRenderScope) {
-    // A constructor delegates in its header, `constructor() : this("d")`, not by a statement of its body
+/** Renders the call of another constructor, if it is the first statement of one: in its header, `constructor() : this("d")`, and not in its body. */
+private fun KotlinWriteContext.renderDelegation(funBuilder: FunSpec.Builder, objectDef: ObjectDef?, method: MethodDef, scope: KotlinRenderScope): Boolean {
     val delegation = if (method.isConstructor) method.statements.firstOrNull() else null
-    var delegated = false
     if (delegation is InvokeSuperConstructor) {
         funBuilder.callSuperConstructor(renderArguments(objectDef, method, scope, (objectDef as? ClassDef)?.superclass,
             MethodDef.CONSTRUCTOR, delegation.method, delegation.method.parameters.map { it.type }, delegation.values))
-        delegated = true
-    } else if (delegation is InvokeInstanceMethod && delegation.method.isConstructor
+        return true
+    }
+    if (delegation is InvokeInstanceMethod && delegation.method.isConstructor
         && (delegation.instance is VariableDef.Super || delegation.instance is VariableDef.This)) {
         val arguments = renderArguments(objectDef, method, scope,
             if (delegation.instance is VariableDef.Super) (objectDef as? ClassDef)?.superclass else objectDef?.asTypeDef(),
             MethodDef.CONSTRUCTOR, delegation.method, delegation.method.parameters.map { it.type }, delegation.values)
         if (delegation.instance is VariableDef.Super) funBuilder.callSuperConstructor(arguments) else funBuilder.callThisConstructor(arguments)
-        delegated = true
+        return true
+    }
+    return false
+}
+
+private fun KotlinWriteContext.renderBody(funBuilder: FunSpec.Builder, objectDef: ObjectDef?, renderingObjectDef: ObjectDef?, method: MethodDef, scope: KotlinRenderScope) {
+    scope.readsParameters = true
+    val delegated = renderDelegation(funBuilder, objectDef, method, scope)
+    scope.readsParameters = false
+    if (method.statements.size > if (delegated) 1 else 0) {
+        method.parameters.filterIndexed { index, _ -> declaresComparableOfJava(objectDef, method, SignaturePart.parameterOf(method, index)) }
+            .forEach { funBuilder.addCode(asParameterOfKotlin(it.name, asType(it.type, objectDef, method))) }
     }
     for ((index, statement) in method.statements.withIndex()) {
         if (delegated && index == 0) {

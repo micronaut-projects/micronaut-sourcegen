@@ -90,6 +90,9 @@ internal fun promotedType(left: TypeDef.Primitive, right: TypeDef.Primitive): Ty
     return TypeDef.Primitive.INT
 }
 
+/** Whether a type is a primitive beneath its annotations. */
+internal fun isPrimitiveType(type: TypeDef): Boolean = TypeHierarchy.unwrap(type) is TypeDef.Primitive
+
 /** Whether Kotlin types a value of the type as one of its value types, a primitive or the box of one. */
 internal fun isKotlinValueType(type: TypeDef): Boolean {
     val unwrapped = TypeHierarchy.unwrap(type)
@@ -143,7 +146,7 @@ internal fun castCanFail(cast: Cast): Boolean {
     val target = TypeHierarchy.unwrap(cast.type)
     val source = TypeHierarchy.unwrap(cast.expressionDef.type())
     if (target is TypeDef.Primitive || isNullLiteral(cast.expressionDef)
-        || boxedNumericConversion(target, collapseNestedCasts(cast.expressionDef)) != null) {
+        || boxedNumericConversion(target, collapseNestedCasts(cast.expressionDef, cast.type)) != null) {
         return false
     }
     // A primitive is checked as its box: an int cast to a String throws
@@ -152,9 +155,78 @@ internal fun castCanFail(cast: Cast): Boolean {
     return !targetClass.isAssignableFrom(sourceClass)
 }
 
+/**
+ * Whether a reference cast is not known to succeed: to a type the value's is not known to be a subtype of, or where one of the
+ * two cannot be loaded.
+ *
+ * @param value The value the cast is written of
+ */
+internal fun isCheckedCast(cast: Cast, value: ExpressionDef = collapseNestedCasts(cast.expressionDef, cast.type)): Boolean {
+    if (isPrimitiveType(cast.type) || isNullLiteral(cast.expressionDef) || boxedNumericConversion(cast.type, value) != null) {
+        return false
+    }
+    if (isOnlyNamed(cast.type)) {
+        return namedVariable(cast.type) != namedVariable(cast.expressionDef.type())
+    }
+    val target = TypeOperations.erase(cast.type)
+    val source = TypeOperations.erase(cast.expressionDef.type())
+    val targetClass = javaClassOf(target)
+    val sourceClass = javaClassOf(source)
+    return if (targetClass != null && sourceClass != null) {
+        !targetClass.isAssignableFrom(sourceClass)
+    } else {
+        targetClass != Any::class.java && TypeHierarchy.erasedName(target) != TypeHierarchy.erasedName(source)
+    }
+}
+
+/** The name of a variable, or of the one an array is of, with the dimensions of the array. */
+private fun namedVariable(type: TypeDef): Pair<String, Int>? = variableOf(type)?.let { it.name to ((TypeHierarchy.unwrap(type) as? TypeDef.Array)?.dimensions ?: 0) }
+
+/** Whether a type is a variable, or an array of one, without the bounds that its declaration can have. */
+private fun isOnlyNamed(type: TypeDef): Boolean = variableOf(type)?.let { it.bounds.isEmpty() || isOnlyNamed(it.bounds.first()) } == true
+
+private fun variableOf(type: TypeDef): TypeDef.TypeVariable? {
+    val unwrapped = TypeHierarchy.unwrap(type)
+    return (if (unwrapped is TypeDef.Array) TypeHierarchy.unwrap(unwrapped.componentType) else unwrapped) as? TypeDef.TypeVariable
+}
+
+/** A cast as it is written: of the value below the casts it stands for. */
+internal fun writtenCast(cast: Cast): Cast = Cast(cast.type, collapseNestedCasts(cast.expressionDef, cast.type))
+
+/** A cast that converts a number or a char to the box of another. */
+internal fun isBoxedNumericCast(cast: Cast): Boolean =
+    boxedNumericConversion(cast.type, collapseNestedCasts(cast.expressionDef, cast.type)) != null
+
+/**
+ * Whether a cast below another one checks or converts the value, as the bytecode writers have it: one to a primitive converts it,
+ * and one of a primitive to a reference is left out.
+ *
+ * @param value The value the cast is written of
+ */
+private fun checksOrConverts(cast: Cast, value: ExpressionDef): Boolean = when {
+    cast.type.isPrimitive -> cast.expressionDef.type() != TypeDef.OBJECT
+    isPrimitiveType(cast.expressionDef.type()) -> false
+    else -> isCheckedCast(cast, value) || boxedNumericConversion(cast.type, value) != null
+}
+
+/**
+ * Whether a cast to a type also makes the check of the one below it.
+ *
+ * @param value The value the one below is written of
+ */
+private fun makesCheckOf(type: TypeDef, below: Cast, value: ExpressionDef): Boolean {
+    if (below.type.isPrimitive || isOnlyNamed(below.type) || KotlinConversions.unboxed(value.type()) == TypeDef.Primitive.CHAR) {
+        // A Character is converted to a number as a char, not as a Number
+        return false
+    }
+    // A number is unboxed through Number
+    val target = if ((TypeHierarchy.unwrap(type) as? TypeDef.Primitive)?.isNumber == true) Number::class.java else javaClassOf(type)
+    return target != null && javaClassOf(TypeOperations.erase(below.type))?.isAssignableFrom(target) == true
+}
+
 /** The type of the value written for an operand read as it is, whose casts are left out. */
 internal fun referencedType(operand: ExpressionDef): TypeDef =
-    (if (operand is Cast) collapseNestedCasts(operand.expressionDef) else operand).let { if (it is Constant) literalTypeOf(it) else it.type() }
+    (if (operand is Cast) collapseNestedCasts(operand.expressionDef, TypeDef.OBJECT) else operand).let { if (it is Constant) literalTypeOf(it) else it.type() }
 
 internal fun unwrapCasts(expressionDef: ExpressionDef): ExpressionDef {
     var expression = expressionDef
@@ -164,19 +236,24 @@ internal fun unwrapCasts(expressionDef: ExpressionDef): ExpressionDef {
     return expression
 }
 
-internal fun collapseNestedCasts(expressionDef: ExpressionDef): ExpressionDef {
-    var expression = expressionDef
-    while (expression is Cast) {
-        if (expression.type().isPrimitive) {
-            val previousCastType = expression.expressionDef().type()
-            if (previousCastType != TypeDef.OBJECT) {
-                break
-            }
+/**
+ * The value a cast is written of: without the casts below it that it stands for.
+ *
+ * @param outer The type of the cast, an Object where it is not written
+ */
+internal fun collapseNestedCasts(expressionDef: ExpressionDef, outer: TypeDef): ExpressionDef {
+    val value = unwrapCasts(expressionDef)
+    // With the value each is written of
+    val kept = mutableListOf<Pair<Cast, ExpressionDef>>()
+    val writtenBelow = { type: TypeDef -> kept.lastOrNull { (cast, below) -> !makesCheckOf(type, cast, below) }?.first ?: value }
+    // The innermost one first: whether a cast checks the value depends on what is written below it
+    for (cast in generateSequence(expressionDef as? Cast) { it.expressionDef as? Cast }.toList().asReversed()) {
+        val below = writtenBelow(cast.type)
+        if (checksOrConverts(cast, below)) {
+            kept += cast to below
         }
-        // Only keep the last cast
-        expression = expression.expressionDef()
     }
-    return expression
+    return writtenBelow(outer)
 }
 
 /**

@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
+import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
@@ -31,12 +32,15 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Collections
 import java.util.Objects
+import java.util.concurrent.atomic.AtomicReference
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
 
@@ -197,6 +201,267 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** The method that takes null is told from one of the same shape by the bound of its variable, to which it is erased. */
+    @Test
+    fun conditionalSelectsTheMethodOfABoundedVariable() {
+        val number = TypeDef.of(Number::class.java)
+        val variable = TypeDef.variable("T", number)
+        val named = MethodDef.builder("named").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(variable)
+            .addParameter("number", variable).addParameter("value", TypeDef.OBJECT).returns(STRING_TYPE).build()
+        for ((flag, expected) in mapOf(true to "Number 6", false to "Number null")) {
+            assertEquals(expected, runMethod("test.BoundedVariable", STRING_TYPE, listOf(TypeDef.Primitive.BOOLEAN), flag) { _, (isSix) ->
+                ClassTypeDef.of(Generics::class.java).invokeStatic(named, FIVE, either(isSix, SIX, nullValue())).returning()
+            })
+        }
+    }
+
+    /** A variable is inferred of the arguments of a generated method too, which the model calls by its erased signature. */
+    @Test
+    fun integerBesideALongStaysAnIntegerForAGeneratedMethod() {
+        for ((name, bound) in mapOf("Object" to TypeDef.OBJECT, "Number" to TypeDef.of(Number::class.java))) {
+            val variable = if (bound == TypeDef.OBJECT) TypeDef.variable("T") else TypeDef.variable("T", bound)
+            val definition = ClassDef.builder("test.Generic$name").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("first").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                    .addParameter("one", variable).addParameter("two", variable).returns(variable)
+                    .build { _, (one) -> one.returning() })
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                    .build { self, _ -> self.invoke("first", listOf(bound, bound), bound, listOf(FIVE, SIX)).returning() })
+                .build()
+            compile(definition).use { loader ->
+                val cls = loader.loadClass(definition.name)
+                assertEquals(5, cls.getMethod("run").invoke(cls.getConstructor().newInstance()), name)
+            }
+        }
+    }
+
+    /** A generated method that takes a variable is called, not its overload, also with null. */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun conditionalSelectsTheVariableOfAGeneratedMethod(nullable: Boolean) {
+        val variable = TypeDef.variable("T")
+        val definition = ClassDef.builder("test.Variable$nullable").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                .addParameter("value", if (nullable) variable.makeNullable() else variable).returns(STRING_TYPE).build { _, _ -> constant("variable").returning() })
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", STRING_TYPE.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("String").returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(STRING_TYPE)
+                .build { self, (flag) -> self.invoke("pick", listOf(TypeDef.OBJECT), STRING_TYPE, listOf(either(flag, constant("text"), nullValue()))).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            for (flag in listOf(true, false)) {
+                assertEquals("variable", cls.getMethod("run", Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag), "$flag")
+            }
+        }
+    }
+
+    /** A generated method that returns what it takes returns null, where the model says that the result can be null. */
+    @Test
+    fun nullIsPassedThroughAGeneratedMethod() {
+        val variable = TypeDef.variable("T")
+        val definitionBuilder = ClassDef.builder("test.Identity").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                .addParameter("value", variable).returns(variable).build { _, (value) -> value.returning() })
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", STRING_TYPE.makeNullable()).returns(STRING_TYPE).build { _, _ -> constant("overload").returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT.makeNullable())
+                .build { self, (flag) -> self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
+                    listOf(either(flag, constant("text"), nullValue()))).returning() })
+            .addMethod(MethodDef.builder("bounded").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.variable("T", TypeDef.OBJECT))
+                .addParameter("value", TypeDef.variable("T", TypeDef.OBJECT)).returns(TypeDef.OBJECT).build { _, (value) -> value.returning() })
+            .addMethod(MethodDef.builder("consume").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", TypeDef.OBJECT).returns(TypeDef.OBJECT).build { _, (value) -> value.returning() })
+        val objects = TypeDef.parameterized(AtomicReference::class.java, Any::class.java)
+        definitionBuilder.addMethod(MethodDef.builder("fixed").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+            .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), variable)).returns(TypeDef.OBJECT)
+            .build { _, _ -> constant("text").returning() })
+        val map = TypeDef.parameterized(Map::class.java, Any::class.java, String::class.java)
+        definitionBuilder.addMethod(MethodDef.builder("keys").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+            .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(Map::class.java), variable, TypeDef.STRING)).returns(TypeDef.OBJECT)
+            .build { _, _ -> constant("text").returning() })
+        val lists = TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), TypeDef.parameterized(List::class.java, Any::class.java))
+        definitionBuilder.addMethod(MethodDef.builder("nested").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+            .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), TypeDef.parameterized(ClassTypeDef.of(List::class.java), variable)))
+            .returns(TypeDef.OBJECT).build { _, _ -> constant("text").returning() })
+        val strings = TypeDef.parameterized(List::class.java, String::class.java)
+        definitionBuilder.addMethod(MethodDef.builder("covariant").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+            .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(List::class.java), variable)).returns(TypeDef.STRING)
+            .build { _, (value) -> ClassTypeDef.of(Objects::class.java).invokeStatic("toString", listOf(TypeDef.OBJECT), TypeDef.STRING, value).returning() })
+        val consumers = mapOf<String, (VariableDef.This, ExpressionDef) -> ExpressionDef>(
+            "generated" to { self, value -> self.invoke("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(value)) },
+            "compiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("consume", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
+            "nullable" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("accept", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
+            "boundedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("bounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
+            "boundedGenerated" to { self, value -> self.invoke("bounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, listOf(value)) },
+            "unboundedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("unbounded", listOf(TypeDef.OBJECT), TypeDef.OBJECT, value) },
+            "fixed" to { self, value -> self.invoke("fixed", listOf(TypeDef.OBJECT, objects), TypeDef.OBJECT,
+                listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("other", objects))) },
+            "covariantRun" to { self, value -> self.invoke("covariant", listOf(TypeDef.OBJECT, strings), TypeDef.STRING,
+                listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))) },
+            "fixedCompiled" to { _, value -> ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, objects), TypeDef.STRING, value,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("other", objects)) },
+            "keysRun" to { self, value -> self.invoke("keys", listOf(TypeDef.OBJECT, map), TypeDef.OBJECT,
+                listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("map", map))) },
+            "nestedRun" to { self, value -> self.invoke("nested", listOf(TypeDef.OBJECT, lists), TypeDef.OBJECT,
+                listOf(value, ClassTypeDef.of(Generics::class.java).invokeStatic("lists", lists))) },
+            "equality" to { _, value -> STRING_TYPE.invokeStatic("valueOf", listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING,
+                constant("text").invoke("equals", listOf(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(value))) }
+        )
+        for ((name, consume) in consumers) {
+            definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
+                .build { self, (flag) -> consume(self, self.invoke("pick", listOf(TypeDef.OBJECT), TypeDef.OBJECT.makeNullable(),
+                    listOf(either(flag, constant("text"), nullValue())))).returning() })
+        }
+        val results = mapOf("maybe" to "generated", "maybeBounded" to "boundedCompiled", "maybeFixed" to "fixed").mapValues { (_, consumer) -> Triple(consumer, Generics::class.java, "maybe") } +
+            listOf("annotated", "annotatedForCompiler", "platform").associateWith { Triple("fixed", JavaResults::class.java, it) } +
+            ("marked" to Triple("fixed", JavaResults.Marked::class.java, "annotatedForCompiler"))
+        // The model of a reflected method does not say that its result can be null
+        for ((name, result) in mapOf("reflected" to ("fixed" to JavaResults::class.java.getMethod("annotatedForCompiler", Boolean::class.java)),
+            "reflectedKotlin" to ("fixed" to Generics::class.java.getMethod("maybe", Boolean::class.java)),
+            "reflectedNotNull" to ("generated" to JavaResults::class.java.getMethod("annotated", Boolean::class.java)))) {
+            val (consumer, method) = result
+            definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
+                .build { self, (flag) -> consumers.getValue(consumer)(self, ClassTypeDef.of(method.declaringClass).invokeStatic(method, flag)).returning() })
+        }
+        for ((name, result) in results) {
+            val (consumer, owner, method) = result
+            definitionBuilder.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN).returns(TypeDef.OBJECT)
+                .build { self, (flag) -> consumers.getValue(consumer)(self, ClassTypeDef.of(owner)
+                    .invokeStatic(method, listOf(TypeDef.Primitive.BOOLEAN), TypeDef.STRING.makeNullable(), flag)).returning() })
+        }
+        val definition = definitionBuilder.build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            fun outcome(name: String, flag: Boolean) = outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), flag) }
+            assertEquals(listOf("text", null), listOf(outcome("run", true), outcome("run", false)))
+            for ((name, result) in mapOf("generated" to "text", "maybe" to "text", "compiled" to "text", "boundedCompiled" to "text", "boundedGenerated" to "text",
+                "fixed" to "text", "keysRun" to "text", "nestedRun" to "text", "maybeBounded" to "text", "maybeFixed" to "text", "annotated" to "text", "annotatedForCompiler" to "text", "marked" to "text", "reflected" to "text", "reflectedKotlin" to "text", "reflectedNotNull" to "text",
+                "fixedCompiled" to "variable")) {
+                assertEquals(listOf(result, NullPointerException::class.java), listOf(outcome(name, true), outcome(name, false)), name)
+            }
+            for (name in listOf("nullable", "unboundedCompiled", "covariantRun")) {
+                assertEquals(listOf("text", "null"), listOf(outcome(name, true), outcome(name, false)), name)
+            }
+            assertEquals(listOf("text", "text"), listOf(outcome("platform", true), outcome("platform", false)))
+            assertEquals(listOf("true", "false"), listOf(outcome("equality", true), outcome("equality", false)))
+        }
+    }
+
+    /** A variable that a reference fixes is not inferred as a nullable type. */
+    @Test
+    fun conditionalIsOfTheVariableAReferenceFixes() {
+        val variable = TypeDef.variable("T")
+        val objects = TypeDef.parameterized(AtomicReference::class.java, Any::class.java)
+        val definition = ClassDef.builder("test.FixedVariable").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addParameter("value", variable)
+                .addParameter("other", TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), variable)).returns(STRING_TYPE)
+                .build { _, _ -> constant("variable").returning() })
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addParameter("value", STRING_TYPE.makeNullable())
+                .addParameter("other", objects).returns(STRING_TYPE).build { _, _ -> constant("String").returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .addParameter("other", objects).returns(STRING_TYPE)
+                .build { self, (flag, other) -> self.invoke("pick", listOf(TypeDef.OBJECT, objects), STRING_TYPE,
+                    listOf(either(flag, constant("text"), nullValue()), other)).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            assertEquals("variable", cls.getMethod("run", Boolean::class.java, AtomicReference::class.java)
+                .invoke(cls.getConstructor().newInstance(), true, AtomicReference<Any>("other")))
+        }
+    }
+
+    /** A checked field of a type that an overload takes is passed to the method of a variable, whether it is generated or compiled. */
+    @Test
+    fun checkedFieldSelectsTheMethodOfAVariable() {
+        val sequence = ClassTypeDef.of(CharSequence::class.java)
+        val held = FieldDef.builder("held", sequence).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build()
+        fun taken(owner: String, call: (VariableDef.This, ExpressionDef) -> ExpressionDef): Any? {
+            val definition = ClassDef.builder("test.Checked$owner").addModifiers(Modifier.PUBLIC).addField(held)
+                .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("held", sequence)
+                    .build { self, (value) -> self.field(held).assign(value) })
+                .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.variable("T"))
+                    .addParameter("value", TypeDef.variable("T")).returns(STRING_TYPE).build { _, _ -> constant("variable").returning() })
+                .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                    .addParameter("value", sequence).returns(STRING_TYPE).build { _, _ -> constant("CharSequence").returning() })
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(STRING_TYPE).build { self, _ -> StatementDef.multi(
+                    self.field(held).instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                    call(self, self.field(held)).returning()) })
+                .build()
+            return compile(definition).use { loader ->
+                val cls = loader.loadClass(definition.name)
+                cls.getMethod("run").invoke(cls.getConstructor(CharSequence::class.java).newInstance("text"))
+            }
+        }
+        val parameter = listOf(TypeDef.OBJECT)
+        assertEquals("variable", taken("Generated") { self, field -> self.invoke("pick", parameter, STRING_TYPE, listOf(field)) })
+        assertEquals("variable", taken("Compiled") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("pick", parameter, STRING_TYPE, field)
+        })
+        val strings = TypeDef.parameterized(List::class.java, String::class.java)
+        assertEquals("variable", taken("Covariant") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("covariant", listOf(TypeDef.OBJECT, strings), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))
+        })
+        assertEquals("variable", taken("Listed") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("listed", listOf(TypeDef.OBJECT, strings), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings))
+        })
+        val sequences = TypeDef.parameterized(AtomicReference::class.java, CharSequence::class.java)
+        val nested = TypeDef.parameterized(ClassTypeDef.of(AtomicReference::class.java), sequences)
+        assertEquals("variable", taken("Nested") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("inner", listOf(TypeDef.OBJECT, nested), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("nested", nested))
+        })
+        val subclass = ClassTypeDef.of(Sequences::class.java)
+        assertEquals("variable", taken("Subclass") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("strict", listOf(TypeDef.OBJECT, sequences), STRING_TYPE, field, subclass.instantiate())
+        })
+        assertEquals("variables", taken("TwoVariables") { _, field ->
+            ClassTypeDef.of(Generics::class.java).invokeStatic("two", listOf(TypeDef.OBJECT, sequences, TypeDef.OBJECT), STRING_TYPE, field,
+                ClassTypeDef.of(Generics::class.java).invokeStatic("reference", sequences), constant("last"))
+        })
+        assertEquals("variable", runMethod("test.CovariantParameter", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
+            StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                ClassTypeDef.of(Generics::class.java).invokeStatic("listed", listOf(TypeDef.OBJECT, strings), STRING_TYPE, value,
+                    ClassTypeDef.of(Generics::class.java).invokeStatic("strings", strings)).returning())
+        })
+        for ((type, name) in mapOf(CharSequence::class.java to "reference", Any::class.java to "other")) {
+            val reference = TypeDef.parameterized(AtomicReference::class.java, type)
+            assertEquals("variable", taken("Fixed${type.simpleName}") { _, field ->
+                ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, field,
+                    ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference))
+            })
+            val arguments = mapOf<String, (ExpressionDef) -> ExpressionDef>("Parameter" to { it },
+                "Conditional" to { either(it.instanceOf(STRING_TYPE), it, it, sequence) })
+            for ((kind, argument) in arguments) {
+                assertEquals("variable", runMethod("test.Fixed$kind${type.simpleName}", STRING_TYPE, listOf(sequence), "text") { _, (value) ->
+                    StatementDef.multi(value.instanceOf(STRING_TYPE).isFalse.doIf(constant("other").returning()),
+                        ClassTypeDef.of(Generics::class.java).invokeStatic("fixed", listOf(TypeDef.OBJECT, reference), STRING_TYPE, argument(value),
+                            ClassTypeDef.of(Generics::class.java).invokeStatic(name, reference)).returning())
+                })
+            }
+        }
+    }
+
+    /** The method whose result is null is told from an overload that takes any value, where its parameter names the variable without its bound. */
+    @Test
+    fun resultOfAMethodOfABoundedVariableIsNullable() {
+        val bounded = MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+            .addTypeVariable(TypeDef.variable("T", TypeDef.of(Number::class.java))).addParameter("value", TypeDef.variable("T"))
+            .returns(STRING_TYPE).build { _, _ -> nullValue().returning() }
+        val definition = ClassDef.builder("test.NamedVariable").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("pick").addModifiers(Modifier.PUBLIC)
+                .addParameter("value", TypeDef.OBJECT).returns(STRING_TYPE).build { _, _ -> constant("Object").returning() })
+            .addMethod(bounded)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(STRING_TYPE)
+                .build { self, _ -> self.invoke(bounded, FIVE).returning() })
+            .build()
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            assertEquals(null, cls.getMethod("run").invoke(cls.getConstructor().newInstance()))
+        }
+    }
+
     /** A generated class passes null to a method it inherits of Java, whose overloads take primitives. */
     @Test
     fun nullIsPassedToAnInheritedMethod() {
@@ -252,6 +517,69 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** A method that takes no null is selected by the type of the whole conditional, where Kotlin knows of its null. */
+    @Test
+    fun nullOrAPlatformValueIsCastForAMethodThatTakesNoNull() {
+        val property = ClassTypeDef.of(System::class.java).invokeStatic("getProperty", listOf(STRING_TYPE), STRING_TYPE, constant("java.version"))
+        val definition = ClassDef.builder("test.NullOrPlatform").addModifiers(Modifier.PUBLIC)
+        for (type in listOf(TypeDef.OBJECT, STRING_TYPE.makeNullable())) {
+            definition.addMethod(MethodDef.builder("take").addModifiers(Modifier.PUBLIC).addParameter("value", type).returns(STRING_TYPE)
+                .build { _, _ -> constant(if (type.isNullable) "String" else "Any").returning() })
+        }
+        val conditionals = mapOf<String, (ExpressionDef) -> ExpressionDef>(
+            "nullFirst" to { either(it, nullValue(), property) }, "nullLast" to { either(it.isFalse, property, nullValue()) })
+        for ((name, conditional) in conditionals) {
+            definition.addMethod(MethodDef.builder(name).addModifiers(Modifier.PUBLIC).addParameter("isNull", TypeDef.Primitive.BOOLEAN).returns(STRING_TYPE)
+                .build { self, (isNull) -> self.invoke("take", listOf(TypeDef.OBJECT), STRING_TYPE, listOf(conditional(isNull))).returning() })
+        }
+        compile(definition.build()).use { loader ->
+            val cls = loader.loadClass("test.NullOrPlatform")
+            for (name in conditionals.keys) {
+                val run = { isNull: Boolean -> outcomeOf { cls.getMethod(name, Boolean::class.java).invoke(cls.getConstructor().newInstance(), isNull) } }
+                assertEquals("Any", run(false), name)
+                assertEquals(NullPointerException::class.java, run(true), name)
+            }
+        }
+    }
+
+    /** Kotlin knows the annotations of some libraries; what it makes of another one is up to its settings. */
+    @Test
+    fun annotationsOfAParameterTellWhetherItTakesNull() {
+        val retained = "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)"
+        val sources = mapOf(
+            "Constraint" to "$retained public @interface Constraint {}",
+            "NotNull" to "@Constraint $retained public @interface NotNull {}",
+            "NonNull" to "$retained public @interface NonNull {}",
+            "Nullable" to "$retained public @interface Nullable {}",
+            "Outer" to "public class Outer { public class Inner {} }",
+            "When" to "public enum When { ALWAYS, MAYBE, NEVER, UNKNOWN }",
+            "Qualifiers" to "public interface Qualifiers { $retained @interface Nonnull { When when() default When.ALWAYS; } }",
+            "Annotated" to """public interface Annotated {
+                void known(@org.jspecify.annotations.NonNull Object value);
+                void other(@NonNull Object value);
+                void validated(@NotNull Object value);
+                void compiler(@org.jetbrains.annotations.NotNull Object value);
+                void unannotated(Object value);
+                void inner(Outer.@org.jspecify.annotations.NonNull Inner value);
+                void element(java.util.List<@org.jspecify.annotations.NonNull Object> value);
+                void maybe(@Qualifiers.Nonnull(when = When.MAYBE) Object value);
+                void unknown(@Qualifiers.Nonnull(when = When.UNKNOWN) Object value);
+                void always(@Qualifiers.Nonnull(when = When.ALWAYS) Object value);
+                void nullable(@Nullable Object value);
+                @org.jspecify.annotations.NullMarked void marked(@NonNull Object value);
+                @org.jspecify.annotations.NullMarked void markedNullable(@Nullable Object value);
+                @org.jspecify.annotations.NullMarked void knownNullable(@org.jspecify.annotations.Nullable Object value);
+            }""")
+        withCompiledJava(sources) { directory, loader ->
+            // Kotlin reads the annotation where its class is not there too
+            Files.delete(directory.resolve("NonNull.class"))
+            val methods = loader.loadClass("Annotated").methods.associate { it.name to annotationsAllowNull(it, 0) }
+            assertEquals(mapOf("known" to false, "other" to null, "validated" to true, "compiler" to false, "unannotated" to true, "inner" to false, "element" to true,
+                "maybe" to true, "unknown" to true, "always" to null, "nullable" to true, "marked" to false,
+                "markedNullable" to false, "knownNullable" to true), methods)
+        }
+    }
+
     /** An integer beside a long is an `Integer` for a Kotlin function too, and its null is passed on. */
     @Test
     fun nullBesideALongIsPassedToAKotlinFunction() {
@@ -300,16 +628,50 @@ class ArgumentOverloadTest {
     /** The types of a generic signature need not be there, as they are not to call the method. */
     @Test
     fun missingTypeOfASignatureTellsNothing() {
-        val directory = Files.createTempDirectory("sourcegen-missing-type")
-        try {
-            val sources = mapOf("Missing" to "public class Missing {}",
-                "Owner" to "public class Owner { public static void take(java.util.List<Missing> value) {} }")
-                .map { (name, source) -> directory.resolve("$name.java").also { Files.writeString(it, source) }.toString() }
-            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", directory.toString(), *sources.toTypedArray()))
+        val sources = mapOf("Missing" to "public class Missing {}",
+            "Owner" to "public class Owner { public static void take(java.util.List<Missing> value) {} }")
+        withCompiledJava(sources) { directory, loader ->
             Files.delete(directory.resolve("Missing.class"))
-            URLClassLoader(arrayOf(directory.toUri().toURL()), null).use { loader ->
-                assertEquals(true, annotationsAllowNull(loader.loadClass("Owner").getMethod("take", List::class.java), 0))
+            val take = loader.loadClass("Owner").getMethod("take", List::class.java)
+            assertEquals(true, annotationsAllowNull(take, 0))
+        }
+        withCompiledJava(sources) { directory, loader ->
+            val take = loader.loadClass("Owner").getMethod("take", List::class.java)
+            Files.delete(directory.resolve("Owner.class"))
+            assertEquals(null, annotationsAllowNull(take, 0))
+        }
+    }
+
+    /** Nor need the type of another field, and nothing is known of a class whose file is not there. */
+    @Test
+    fun missingTypeOfAFieldIsNotRead() {
+        val sources = mapOf("Missing" to "public class Missing {}",
+            "Owner" to """public class Owner {
+                public Missing missing;
+                @org.jspecify.annotations.Nullable public String nullable;
+                public String text;
+            }""",
+            "Heir" to "public class Heir extends Owner {}")
+        withCompiledJava(sources) { directory, loader ->
+            Files.delete(directory.resolve("Missing.class"))
+            for (name in listOf("Owner", "Heir")) {
+                val type = loader.loadClass(name)
+                assertEquals(listOf(true, false), listOf("nullable", "text").map { isDeclaredNullable(type, it) }, name)
             }
+            // The class can hide the field of its supertype
+            val heir = loader.loadClass("Heir")
+            Files.delete(directory.resolve("Heir.class"))
+            assertEquals(true, isDeclaredNullable(heir, "text"))
+        }
+    }
+
+    private fun withCompiledJava(sources: Map<String, String>, action: (Path, ClassLoader) -> Unit) {
+        val directory = Files.createTempDirectory("sourcegen-java")
+        try {
+            val files = sources.map { (name, source) -> directory.resolve("$name.java").also { Files.writeString(it, source) }.toString() }
+            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-classpath", System.getProperty("java.class.path"),
+                "-d", directory.toString(), *files.toTypedArray()))
+            URLClassLoader(arrayOf(directory.toUri().toURL()), javaClass.classLoader).use { action(directory, it) }
         } finally {
             directory.toFile().deleteRecursively()
         }
@@ -368,6 +730,8 @@ class ArgumentOverloadTest {
         fun text(): String = out.toString()
     }
 
+    class Sequences : AtomicReference<CharSequence>("other")
+
     class Generics {
         companion object {
             @JvmStatic fun accept(value: Any?): String = value.toString()
@@ -375,6 +739,34 @@ class ArgumentOverloadTest {
             @JvmStatic fun overloaded(value: Long): String = "Long $value"
             @JvmStatic fun <T> pair(first: T, second: T): String = "${first?.javaClass?.simpleName} ${second?.javaClass?.simpleName}"
             @JvmStatic fun <T : Number> numbers(first: T, second: T): String = "${first.javaClass.simpleName} ${second.javaClass.simpleName}"
+            @JvmStatic fun <T : Number> named(number: T, value: Any?): String = "Number $value"
+            @JvmStatic fun named(number: Any, value: Any): String = "Any $value"
+            @JvmStatic fun <T : Number> named(number: T, value: Long?): String = "Long $value"
+            @JvmStatic fun <T> pick(@Suppress("unused") value: T): String = "variable"
+            @JvmStatic fun pick(@Suppress("unused") value: CharSequence): String = "CharSequence"
+            @JvmStatic fun reference(): AtomicReference<CharSequence> = AtomicReference("other")
+            @JvmStatic fun strings(): List<String> = listOf("other")
+            @JvmStatic fun <T> covariant(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
+            @JvmStatic fun covariant(@Suppress("unused") value: CharSequence, @Suppress("unused") other: Collection<Int>): String = "CharSequence"
+            @JvmStatic fun <T> listed(@Suppress("unused") value: T, @Suppress("unused") other: List<@JvmSuppressWildcards T>): String = "variable"
+            @JvmStatic fun listed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: List<String>): String = "CharSequence"
+            @JvmStatic fun consume(value: Any): Any = value
+            @JvmStatic fun maybe(flag: Boolean): String? = if (flag) "text" else null
+            @JvmStatic fun <T> strict(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
+            @JvmStatic fun strict(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<CharSequence>): String = "CharSequence"
+            @JvmStatic fun map(): Map<Any, String> = HashMap()
+            @JvmStatic fun lists(): AtomicReference<List<Any>> = AtomicReference(strings())
+            @JvmStatic fun <T : Any> bounded(value: T): Any = value
+            @JvmStatic fun <T> unbounded(value: T): Any = value.toString()
+            @JvmStatic fun nested(): AtomicReference<AtomicReference<CharSequence>> = AtomicReference(reference())
+            @JvmStatic fun <T> inner(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<AtomicReference<T>>): String = "variable"
+            @JvmStatic fun inner(@Suppress("unused") value: CharSequence, @Suppress("unused") other: Any): String = "CharSequence"
+            @JvmStatic fun <R, T> two(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>, @Suppress("unused") last: R): String = "variables"
+            @JvmStatic fun two(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<CharSequence>, @Suppress("unused") last: Any): String = "CharSequence"
+            @JvmStatic fun other(): AtomicReference<Any> = AtomicReference("other")
+            @JvmStatic fun <T> fixed(@Suppress("unused") value: T, @Suppress("unused") other: AtomicReference<T>): String = "variable"
+            @JvmStatic fun fixed(@Suppress("unused") value: String, @Suppress("unused") other: AtomicReference<CharSequence>): String = "String"
+            @JvmStatic fun fixed(@Suppress("unused") value: CharSequence, @Suppress("unused") other: AtomicReference<out Any>): String = "CharSequence"
             @JvmStatic fun <T> both(value: T): String where T : CharSequence, T : java.io.Serializable = value.toString()
         }
     }

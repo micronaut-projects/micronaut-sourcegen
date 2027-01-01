@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen
 
+import com.squareup.kotlinpoet.COMPARABLE
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.ParameterizedTypeName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
@@ -67,6 +68,7 @@ internal object KotlinJavaMappings {
         data class Property(val name: String, val boxed: Boolean) : MappedCall
     }
 
+    const val JAVA_COMPARABLE = "java.lang.Comparable"
     private const val JAVA_STRING = "java.lang.String"
     private const val JAVA_OBJECT = "java.lang.Object"
     private const val JAVA_COLLECTION = "java.util.Collection<*>"
@@ -149,7 +151,9 @@ internal object KotlinJavaMappings {
     // The Java classes Kotlin maps onto its own: only kotlin.Throwable can be caught or thrown
     private val KOTLIN_CLASSES = mapOf(
         "java.lang.Throwable" to ClassName("kotlin", "Throwable"),
-        "java.lang.Number" to ClassName("kotlin", "Number")
+        "java.lang.Number" to ClassName("kotlin", "Number"),
+        JAVA_COMPARABLE to COMPARABLE,
+        "java.lang.Cloneable" to ClassName("kotlin", "Cloneable")
     )
 
     /**
@@ -296,7 +300,7 @@ internal object KotlinJavaMappings {
      * `kotlin.String.compareTo(String)`
      */
     fun isKotlinBuiltIn(owner: ClassTypeDef?): Boolean =
-        owner?.name == "java.lang.String" || owner?.name == "java.lang.Comparable"
+        owner?.name == JAVA_STRING || owner?.name == JAVA_COMPARABLE
 
     /**
      * @param owner      The owner of a called method
@@ -304,7 +308,7 @@ internal object KotlinJavaMappings {
      * @return Whether Kotlin declares the method in the class it maps the owner onto: not `String.valueOf`, which is Java's
      */
     fun isKotlinMember(owner: ClassTypeDef?, methodName: String?): Boolean =
-        isKotlinBuiltIn(owner) && (owner?.name != "java.lang.String" || methodName in KOTLIN_STRING_MEMBERS)
+        isKotlinBuiltIn(owner) && (owner?.name != JAVA_STRING || methodName in KOTLIN_STRING_MEMBERS)
 
     /**
      * @param javaClass The name of a Java class
@@ -358,6 +362,12 @@ internal object KotlinJavaMappings {
             val generated = scope.definitionOf(TypeHierarchy.unwrap(superType) as? ClassTypeDef)
             if (generated != null) compiledSupertypes(scope, generated, visited) else listOfNotNull(loadedClass(superType, scope.typeLookup()))
         }
+    }
+
+    /** Whether a generated definition is of a type Kotlin has its own for, itself or through types that are not compiled yet. */
+    fun inherits(scope: GenerationScope, definition: ObjectDef, type: Class<*>): Boolean {
+        val compiled = compiledSupertypes(scope, definition)
+        return type in compiled || compiled.none { type.isAssignableFrom(it) } && TypeHierarchy.inherits(definition.asTypeDef(), type.name, scope.hierarchyLookup())
     }
 
     /** The property Kotlin maps a Java method without parameters to, or `null`. */

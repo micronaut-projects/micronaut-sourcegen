@@ -20,11 +20,14 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.NullUnmarked;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 /**
- * The methods the models of {@link DiffArguments} call: each says which overload it is, and what it was given.
+ * The methods the models of {@link DiffArguments} and {@link DiffNulls} call: each says which overload it is, and what it was given.
  * They say nothing about nulls, as most of Java does not.
  */
 @NullUnmarked
@@ -98,6 +101,22 @@ public final class DiffOverloads {
         return classOf(first) + " " + classOf(second);
     }
 
+    public static <T> String variable(T value) {
+        return classOf(value);
+    }
+
+    public static <T extends Number> String bounded(T value) {
+        return classOf(value);
+    }
+
+    public static String number(Number value) {
+        return classOf(value);
+    }
+
+    public static List<String> strings() {
+        return new ArrayList<>();
+    }
+
     public static String all(Object... values) {
         return "Object " + elements(Arrays.asList(values));
     }
@@ -128,6 +147,10 @@ public final class DiffOverloads {
         public static String notNull(Integer value) {
             return "Integer";
         }
+
+        public static String length(String value) {
+            return "length " + value.length();
+        }
     }
 
     /** Overloads that take no null, as their parameters say. */
@@ -143,6 +166,60 @@ public final class DiffOverloads {
         public static String notNull(Integer value) {
             return "Integer";
         }
+    }
+
+    /** Overloads that take null, as an annotation of values that are not null always says of others. */
+    public static final class Maybe {
+
+        private Maybe() {
+        }
+
+        public static String nullable(@Nonnull(when = When.MAYBE) Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String nullable(Integer value) {
+            return "Integer";
+        }
+    }
+
+    /** Overloads that take null, which only what validates them refuses. */
+    public static final class Validated {
+
+        private Validated() {
+        }
+
+        public static String nullable(@Validation.NotNull Object value) {
+            return "Object " + classOf(value);
+        }
+
+        public static String nullable(Integer value) {
+            return "Integer";
+        }
+    }
+
+    /** The annotations of a library that validates values. */
+    private static final class Validation {
+
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface Constraint {
+        }
+
+        @Constraint
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface NotNull {
+        }
+    }
+
+    /** When a value is not null, as in the annotations of JSR 305. */
+    public enum When {
+        ALWAYS, MAYBE
+    }
+
+    /** The annotation of JSR 305, of a package that keeps it to itself. */
+    @Retention(RetentionPolicy.RUNTIME)
+    @interface Nonnull {
+        When when() default When.ALWAYS;
     }
 
     /** Overloads that take no null, as their parameters say to the compiler alone. */

@@ -41,6 +41,9 @@ internal class KotlinWriteContext(
     /** The private members of the nested types that the rest of the file uses. */
     val nestAccess: KotlinNestAccess = KotlinNestAccess.of(writtenDefinition)
 
+    /** Whether the type being written is one of a signature that has Java's `Comparable`. */
+    var writesJavaType = false
+
     /** The functions being written, the innermost first. */
     val enclosingFunctions = ArrayDeque<MethodDef>()
 
@@ -49,12 +52,19 @@ internal class KotlinWriteContext(
      * definition.
      */
     val nullifiedFieldsCache = IdentityHashMap<ObjectDef, Set<String>>()
+    val variableFieldsCache = IdentityHashMap<ObjectDef, Set<String>>()
 
     /** Whether a method of the file returns a value Kotlin types as nullable, where the model does not, by method. */
     val nullableReturnsCache = IdentityHashMap<MethodDef, Boolean>()
 
     /** The locals a method of the file declares nullable, by method. */
     val nullableLocalsCache = IdentityHashMap<MethodDef, Set<String>>()
+
+    /** The locals the statements of a function assign again, by function. */
+    val assignedLocalsCache = IdentityHashMap<MethodDef, Set<String>>()
+
+    /** The locals of a function, and those it captures, that hold a value of a type variable that can be null, by function. */
+    val variableLocalsCache = IdentityHashMap<MethodDef, Set<String>>()
 
     /** The type arguments of the supertypes of a definition that are nullable, by definition. */
     val nullableArgumentsCache = IdentityHashMap<ObjectDef, Set<TypeDef>>()

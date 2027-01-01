@@ -251,8 +251,10 @@ private fun KotlinWriteContext.addConstructor(
     val superMethod = superCallStatement2?.method ?: superCallStatement?.method
     val superValues = superCallStatement2?.values ?: superCallStatement?.values
     if (primary && superMethod != null && superValues != null) {
+        val scope = KotlinRenderScope.root(method)
+        scope.readsParameters = true
         addPrimaryConstructor(classBuilder, classDef, method, modifiers, renderArguments(classDef, method,
-            KotlinRenderScope.root(method), classDef.superclass, MethodDef.CONSTRUCTOR, superMethod,
+            scope, classDef.superclass, MethodDef.CONSTRUCTOR, superMethod,
             superMethod.parameters.map { it.type }, superValues))
     } else {
         classBuilder.addFunction(
@@ -277,7 +279,7 @@ private fun KotlinWriteContext.addPrimaryConstructor(
                 .map { param: ParameterDef ->
                     ParameterSpec.builder(
                         param.name,
-                        asType(if (isBoxed(param.type)) param.type.makeNullable() else param.type, classDef)
+                        withJavaWildcards(asTypeOfJava(if (isBoxed(param.type)) param.type.makeNullable() else param.type, classDef, null), true)
                     ).addAnnotations(param.annotations.filter(::appliesToParameter).map { asAnnotationSpec(it) }).build()
                 }.toList()
         )
@@ -285,10 +287,11 @@ private fun KotlinWriteContext.addPrimaryConstructor(
     classBuilder.primaryConstructor(constructorFunSpecBuilder.build())
 }
 
-private fun KotlinWriteContext.renderEnumConstantArguments(objectDef: ObjectDef?, method: MethodDef, arguments: List<ExpressionDef>): CodeBlock {
+private fun KotlinWriteContext.renderEnumConstantArguments(objectDef: ObjectDef?, method: MethodDef, arguments: List<ExpressionDef>, types: List<TypeDef>?): CodeBlock {
     val builder = CodeBlock.builder()
     for ((index, arg) in arguments.withIndex()) {
-        builder.add(renderExpressionCode(objectDef, method, KotlinRenderScope.root(method), arg))
+        val type = types?.get(index)?.takeIf { namesComparableOfJava(it) && !isNullLiteral(arg) }?.let { asTypeOfJava(it, objectDef, method) }
+        builder.add(castToTypeOfJava(renderExpressionCode(objectDef, method, KotlinRenderScope.root(method), arg), type))
         if (index < arguments.size - 1) {
             builder.add(", ")
         }
@@ -364,7 +367,7 @@ private fun KotlinWriteContext.addRecordComponents(recordDef: RecordDef, classBu
                     .map { prop: PropertyDef ->
                         ParameterSpec.builder(
                             prop.name,
-                            asType(prop.type, recordDef)
+                            withJavaWildcards(asTypeOfJava(prop.type, recordDef, null), true)
                         ).build()
                     }.toList()
             ).build()
@@ -381,6 +384,11 @@ private fun KotlinWriteContext.renderRecordInitializer(
     val scope = KotlinRenderScope.root(canonical)
     canonical.parameters.forEachIndexed { index, parameter -> scope.rename(parameter.name, recordDef.properties[index].name) }
     val block = CodeBlock.builder()
+    canonical.parameters.forEachIndexed { index, parameter ->
+        if (namesComparableOfJava(parameter.type)) {
+            block.add(asParameterOfKotlin(recordDef.properties[index].name, asType(parameter.type, recordDef, canonical)))
+        }
+    }
     for (statement in initializer) {
         block.add(renderStatementCodeBlock(recordDef, canonical, scope, statement))
         if (Completion.KOTLIN.cannotCompleteNormally(statement)) {
@@ -403,15 +411,13 @@ private fun KotlinWriteContext.getEnumBuilder(enumDef: EnumDef): TypeSpec.Builde
         if (!enumConstant.constructorArgs.isNullOrEmpty()) {
             val constantInit = MethodDef.builder("").returns(TypeDef.VOID).build()
             // The arguments are converted to the parameters of the constructor they are passed to
-            val constructor = enumDef.methods.singleOrNull { it.isConstructor && it.parameters.size == enumConstant.constructorArgs.size }
+            val parameterTypes = constructorTypesOf(enumDef, enumConstant)
             val arguments = enumConstant.constructorArgs.mapIndexed { index, argument ->
-                if (constructor == null) argument else KotlinConversions.coerce(argument, constructor.parameters[index].type)
+                if (parameterTypes == null) argument else KotlinConversions.coerce(argument, parameterTypes[index])
             }
             enumBuilder.addEnumConstant(
                 enumConstant.name,
-                TypeSpec.companionObjectBuilder()
-                    .addSuperclassConstructorParameter(renderEnumConstantArguments(null, constantInit, arguments))
-                    .build()
+                TypeSpec.companionObjectBuilder().addSuperclassConstructorParameter(renderEnumConstantArguments(null, constantInit, arguments, parameterTypes)).build()
             )
         } else {
             enumBuilder.addEnumConstant(enumConstant.name)
@@ -425,6 +431,19 @@ private fun KotlinWriteContext.getEnumBuilder(enumDef: EnumDef): TypeSpec.Builde
     companion.addTo(enumBuilder)
     addInnerTypes(enumDef.innerTypes, enumBuilder)
     return enumBuilder
+}
+
+/** The types of the parameters of the constructor that an enum constant is created with, or `null` where that is not known. */
+private fun constructorTypesOf(enumDef: EnumDef, constant: EnumConstantDef): List<TypeDef>? {
+    val values = constant.constructorArgs
+    val constructors = enumDef.methods.filter { it.isConstructor && it.parameters.size == values.size }
+    val constructor = constructors.singleOrNull() ?: run {
+        // The one that Java takes among those of the size, where none has the very types of the values
+        val named = MethodDef.builder(MethodDef.CONSTRUCTOR).addParameters(values.map { it.type() }).returns(TypeDef.VOID).build()
+        val called = InvocationResolver.resolve(enumDef.asTypeDef(), named, values, emptyMap(), enumDef, true)?.method ?: named
+        declaredCallee(enumDef, MethodDef.CONSTRUCTOR, called.parameters.map { it.type })
+    }
+    return constructor?.parameters?.map { it.type }
 }
 
 /**
