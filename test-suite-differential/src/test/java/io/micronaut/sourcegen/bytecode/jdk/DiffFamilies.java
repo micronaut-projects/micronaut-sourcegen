@@ -92,6 +92,7 @@ final class DiffFamilies {
         }
         if (all || f.contains("equality")) {
             DiffEqualities.generate(m);
+            DiffLessThan.generate(m);
         }
         if (all || f.contains("argument")) {
             DiffArguments.generate(m);
