@@ -72,6 +72,9 @@ final class DiffComparables {
                 }
             }
         }
+        for (TypeDef returned : List.of(TypeDef.OBJECT, TypeDef.OBJECT.makeNullable(), TypeDef.STRING.makeNullable())) {
+            clonedToNull(m, returned);
+        }
     }
 
     private static TypeDef comparableOf(TypeDef type) {
@@ -224,5 +227,16 @@ final class DiffComparables {
                     self.field(held).assign(p.get(1)),
                     self.invoke(clone).cast(type).newLocal("copy", copy -> StatementDef.multi(
                         self.field(held).assign(constant("changed")), copy.field(held).returning()))))), TYPES, INPUTS);
+    }
+
+    /** A class whose own clone gives null for a value that is no text. */
+    private static void clonedToNull(DiffModels m, TypeDef returned) {
+        FieldDef held = FieldDef.builder("held", TypeDef.OBJECT.makeNullable()).addModifiers(Modifier.PUBLIC).build();
+        MethodDef clone = MethodDef.builder("clone").addModifiers(Modifier.PUBLIC).returns(returned).build((self, p) ->
+            new ExpressionDef.IfElse(self.field(held).instanceOf(TypeDef.STRING), self.field(held).cast(TypeDef.STRING), ExpressionDef.nullValue(), returned).returning());
+        m.addClass("comparable, clone that gives null as " + returned,
+            ClassDef.builder(m.nextName()).addModifiers(Modifier.PUBLIC).addSuperinterface(CLONEABLE).addField(held).addMethod(clone)
+                .addMethod(run("run", TypeDef.OBJECT.makeNullable()).build((self, p) -> StatementDef.multi(
+                    self.field(held).assign(p.get(1)), self.invoke(clone).returning()))), TYPES, INPUTS);
     }
 }

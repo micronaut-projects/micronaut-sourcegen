@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import com.squareup.kotlinpoet.*
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import io.micronaut.sourcegen.model.*
 import io.micronaut.sourcegen.model.ExpressionDef.*
 import io.micronaut.sourcegen.model.ExpressionDef.IfElse
@@ -382,8 +383,16 @@ private fun KotlinWriteContext.renderReturned(
     val acceptsNull = if (yieldedType != null) scope.yieldsNullable
         else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
     val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
-    val refusesNull = yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef)
-    return if (refusesNull) CodeBlock.of("(%L)!!", rendered) else rendered
+    return when {
+        if (yieldedType == null) returnsComparableOfJava(objectDef, methodDef) else scope.returnsComparableOfJava ->
+            CodeBlock.of("(%L) as %T", rendered, asResultOfJava(if (acceptsNull) returnType.makeNullable() else returnType, objectDef, methodDef))
+        yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef) ->
+            // The result of Kotlin's is not null, which is not checked of an element of a list
+            asType(returnType, objectDef, methodDef).copy(nullable = false).let { type ->
+                CodeBlock.of("(kotlin.collections.listOf<%T>(%L) as %T)[0]", type.copy(nullable = true), rendered, LIST.parameterizedBy(type))
+            }
+        else -> rendered
+    }
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(

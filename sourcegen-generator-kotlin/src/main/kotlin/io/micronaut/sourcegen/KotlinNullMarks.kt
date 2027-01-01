@@ -87,15 +87,16 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
 
 /**
  * Whether a method is the one of Kotlin's `Comparable`, which takes no null where Java's is declared to throw for it: called on one, on a
- * generated type that inherits it, or on a type that is not compiled yet, which only Kotlin knows to be one.
+ * generated type that inherits it, or on a type that is not compiled yet and that the compiler knows to be one.
  */
 internal fun KotlinWriteContext.isComparison(owner: ClassTypeDef?, objectDef: ObjectDef?, methodName: String?, arity: Int): Boolean {
     if (owner == null || methodName != "compareTo" || arity != 1) {
         return false
     }
     val definition = generationScope.definitionOf(owner, objectDef)
-    return if (definition != null) Comparable::class.java in KotlinJavaMappings.compiledSupertypes(generationScope, definition)
+    return if (definition != null) KotlinJavaMappings.inherits(generationScope, definition, Comparable::class.java)
         else owner.name == KotlinJavaMappings.JAVA_COMPARABLE || loadedClass(owner, generationScope.typeLookup()) == null
+            && TypeHierarchy.inherits(owner, KotlinJavaMappings.JAVA_COMPARABLE, generationScope.hierarchyLookup())
 }
 
 /**

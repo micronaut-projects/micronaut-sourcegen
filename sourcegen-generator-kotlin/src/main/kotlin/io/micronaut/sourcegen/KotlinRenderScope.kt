@@ -104,6 +104,7 @@ internal class KotlinRenderScope private constructor(
             ownReturnType = value
             ownYieldsNullable = false
             ownRefusesNull = false
+            ownReturnsComparableOfJava = false
         }
 
     private var ownYieldsNullable: Boolean? = null
@@ -122,6 +123,15 @@ internal class KotlinRenderScope private constructor(
         get() = ownRefusesNull ?: parent?.refusesNull ?: false
         set(value) {
             ownRefusesNull = value
+        }
+
+    private var ownReturnsComparableOfJava: Boolean? = null
+
+    /** Whether a `return` of the scope is the result of a lambda whose interface gives Java's `Comparable`. */
+    var returnsComparableOfJava: Boolean
+        get() = ownReturnsComparableOfJava ?: parent?.returnsComparableOfJava ?: false
+        set(value) {
+            ownReturnsComparableOfJava = value
         }
 
     /**

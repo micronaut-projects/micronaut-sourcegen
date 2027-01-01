@@ -15,8 +15,12 @@
  */
 package io.micronaut.sourcegen
 
+import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
+import io.micronaut.sourcegen.KotlinCompileAssertions.compileAndLoad
 import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
+import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
 import io.micronaut.sourcegen.KotlinCompileAssertions.outcomeOf
 import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
@@ -29,6 +33,7 @@ import io.micronaut.sourcegen.model.ExpressionDef.nullValue
 import io.micronaut.sourcegen.model.FieldDef
 import io.micronaut.sourcegen.model.InterfaceDef
 import io.micronaut.sourcegen.model.MethodDef
+import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
@@ -39,7 +44,19 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.StringWriter
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
+import java.net.URLClassLoader
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Collections
+import java.util.Optional
+import java.util.function.Supplier
 import javax.lang.model.element.Modifier
+import javax.tools.ToolProvider
 
 /**
  * Programs of `Comparable` and `Cloneable`, which Kotlin maps to types of its own: its values are of those, and not of Java's. Every
@@ -128,11 +145,12 @@ class ComparableTypeTest {
         }
     }
 
-    /** So is an argument of a method that a generated class or interface inherits, whether the generator knows it or not. */
+    /** So is an argument of a method that a generated class or interface inherits, where that is in the same file or only the compiler knows it. */
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     fun nullableArgumentOfAnInheritedMethodIsCompared(known: Boolean) {
         val parent = ClassTypeDef.of("test.Parent")
+        val context = contextOf(parent.name, Comparable::class.java)
         val version = if (known) ClassTypeDef.of("test.Parent\$Version", true) else ClassTypeDef.of("test.Version")
         val compareTo = MethodDef.builder("compareTo").addModifiers(Modifier.PUBLIC).overrides().returns(TypeDef.Primitive.INT).addParameter("other", TypeDef.STRING)
             .build { _, _ -> constant(3).returning() }
@@ -148,10 +166,27 @@ class ComparableTypeTest {
             if (known) arrayOf(abstractClass.addInnerType(ofClass).build()) else arrayOf(abstractClass.build(), ofClass),
             if (known) arrayOf(itself.addInnerType(ofInterface).build()) else arrayOf(itself.build(), ofInterface)
         )) {
-            compile(*definitions).use { loader ->
+            compileAndLoad(*definitions.map { if (known) render(it) else render(it, context) }.toTypedArray()).use { loader ->
                 val cls = loader.loadClass(version.name)
                 val outcome = { value: String? -> outcomeOf { cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), value) } }
                 assertEquals(listOf(3, NullPointerException::class.java), listOf(outcome("ab"), outcome(null)), "${definitions[0].javaClass}")
+            }
+        }
+    }
+
+    /** A method of another class that is named as the one of `Comparable` takes null, also where nothing is known of the class. */
+    @Test
+    fun nullIsPassedToAnotherMethodOfTheName() {
+        val nullable = TypeDef.STRING.makeNullable()
+        val compareTo = MethodDef.builder("compareTo").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.INT).addParameter("other", nullable)
+            .build { _, (other) -> ExpressionDef.IfElse(other.isNull, constant(1), constant(2), TypeDef.Primitive.INT).returning() }
+        val version = ClassDef.builder("test.Version").addModifiers(Modifier.PUBLIC).addMethod(compareTo).build()
+        val caller = ClassDef.builder("test.Caller").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC)
+            .returns(TypeDef.Primitive.INT).addParameter("value", nullable).build { _, (value) -> compared(ClassTypeDef.of(version.name).instantiate(), value) }).build()
+        for (context in listOf(null, contextOf(version.name))) {
+            compileAndLoad(render(version), render(caller, context)).use { loader ->
+                val cls = loader.loadClass(caller.name)
+                assertEquals(listOf(2, 1), listOf("ab", null).map { cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), it) })
             }
         }
     }
@@ -235,16 +270,22 @@ class ComparableTypeTest {
         }
     }
 
-    /** The `clone` of Kotlin gives no null, whatever the model says of the one that overrides it. */
+    /** A `clone` gives null where the model does, which the one of Kotlin is not declared to. */
     @Test
-    fun cloneGivesNoNull() {
-        for (returned in listOf(TypeDef.OBJECT, TypeDef.OBJECT.makeNullable(), TypeDef.STRING.makeNullable(), TypeDef.of(Integer::class.java))) {
+    fun cloneGivesNull() {
+        for (returned in listOf(TypeDef.OBJECT, TypeDef.OBJECT.makeNullable(), TypeDef.STRING.makeNullable(), ClassTypeDef.of("test.Copy"))) {
             val held = FieldDef.builder("held", returned.makeNullable()).addModifiers(Modifier.PUBLIC).build()
-            for (value in listOf<(ExpressionDef) -> ExpressionDef>({ it }, { nullValue() }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, returned) })) {
+            // A value typed nullable is asserted where the model gives a type that is not, as in any method
+            val values = listOf<(ExpressionDef) -> ExpressionDef>({ nullValue() }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, returned) }, { it }).take(if (returned.isNullable) 3 else 2)
+            for (value in values) {
                 val clone = MethodDef.builder("clone").addModifiers(Modifier.PUBLIC).returns(returned).build { self, _ -> value(self.field(held)).returning() }
                 val definition = ClassDef.builder("test.Copy").addModifiers(Modifier.PUBLIC).addSuperinterface(CLONEABLE).addField(held).addMethod(clone)
-                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).build { self, _ -> self.invoke(clone).returning() }).build()
-                assertEquals(NullPointerException::class.java, outcomeOf { invokeRun(definition) }, render(definition))
+                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT.makeNullable()).build { self, _ -> self.invoke(clone).returning() }).build()
+                compile(definition).use { loader ->
+                    val cls = loader.loadClass(definition.name)
+                    val copy = cls.getConstructor().newInstance()
+                    assertEquals(listOf(null, null), listOf("clone", "run").map { cls.getMethod(it).invoke(copy) }, render(definition))
+                }
             }
         }
     }
@@ -281,6 +322,119 @@ class ComparableTypeTest {
         }
     }
 
+    /** So does one of a class whose interface is compiled with it, which only the compiler knows. */
+    @Test
+    fun cloneIsInheritedFromATypeOfTheCompiler() {
+        val parent = InterfaceDef.builder("test.Parent").addModifiers(Modifier.PUBLIC).addSuperinterface(CLONEABLE).build()
+        val copy = ClassDef.builder("test.Copy").addModifiers(Modifier.PUBLIC).addSuperinterface(ClassTypeDef.of(parent.name))
+            .addMethod(MethodDef.builder("clone").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).build { _, _ -> constant("ab").returning() }).build()
+        compileAndLoad(render(parent), render(copy, contextOf(parent.name, Cloneable::class.java))).use { loader ->
+            val cls = loader.loadClass(copy.name)
+            assertEquals("ab", cls.getMethod("clone").invoke(cls.getConstructor().newInstance()))
+        }
+    }
+
+    /** Java is given a `Comparable` with the bound of the model, for which Kotlin's has no argument. */
+    @Test
+    fun resultHasItsBoundInJava() {
+        val bounded = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Number::class.java)))
+        val list = TypeDef.parameterized(ClassTypeDef.of(List::class.java), bounded)
+        val method = { name: String, type: TypeDef -> MethodDef.builder(name).addModifiers(Modifier.PUBLIC).returns(type) }
+        val given = method("given", bounded).addParameter("value", bounded).build { _, (value) -> value.returning() }
+        val number = method("number", bounded).build { _, _ -> constant(5).returning() }
+        val absent = method("absent", bounded.makeNullable()).addParameter("value", bounded.makeNullable()).build { _, (value) ->
+            ExpressionDef.IfElse(value.isNull, nullValue(), value, bounded.makeNullable()).returning()
+        }
+        val listed = method("listed", list).addParameter("value", bounded).build { _, (value) ->
+            ClassTypeDef.of(Collections::class.java).invokeStatic("singletonList", listOf<TypeDef>(TypeDef.OBJECT), list, listOf(value)).returning()
+        }
+        val supplier = TypeDef.parameterized(ClassTypeDef.of(Supplier::class.java), bounded)
+        val shared = method("shared", bounded).addModifiers(Modifier.STATIC).build { _, _ -> constant(8).returning() }
+        val supplied = method("supplied", supplier).build { self, _ -> supplier.getLambda().implement { _, _ -> self.invoke(number).returning() }.returning() }
+        val referred = method("referred", supplier).build { self, _ -> supplier.methodReference(self, number).returning() }
+        val referredStatically = method("referredStatically", supplier).build { _, _ -> supplier.staticMethodReference(ClassTypeDef.of("test.Bounded"), shared).returning() }
+        val called = method("called", TypeDef.OBJECT).build { self, _ ->
+            self.invoke(given, self.invoke(number)).newLocal("local") { local ->
+                StatementDef.multi(local.assign(self.invoke(listed, local).invoke("get", listOf<TypeDef>(TypeDef.Primitive.INT), bounded, listOf(constant(0)))),
+                    self.invoke("given", listOf<TypeDef>(COMPARABLE), bounded, listOf(local)).returning())
+            }
+        }
+        val definition = ClassDef.builder("test.Bounded").addModifiers(Modifier.PUBLIC).addMethods(listOf(given, number, absent, listed, shared, supplied, referred, referredStatically, called)).build()
+        val caller = """
+            package test;
+            public class Caller {
+                public static Object run(Bounded bounded) {
+                    Comparable<? extends Number> given = bounded.given(6);
+                    Comparable<? extends Number> number = bounded.number();
+                    Comparable<? extends Number> absent = bounded.absent(null);
+                    java.util.List<Comparable<? extends Number>> listed = bounded.listed(7);
+                    return java.util.Arrays.asList(given, number, absent, listed.get(0), bounded.supplied().get(), bounded.referred().get(), bounded.referredStatically().get(), bounded.called());
+                }
+            }""".trimIndent()
+        compile(definition).use { loader ->
+            withJava(loader, "Caller" to caller) { java ->
+                assertEquals(listOf(6, 5, null, 7, 5, 5, 8, 5), java.loadClass("test.Caller").methods.first { it.name == "run" }.invoke(null, newInstance(java, definition)))
+            }
+        }
+    }
+
+    /** A method that overrides one gives what that does, whether it is of a compiled type, of a type argument or of a generated one. */
+    @Test
+    fun overrideGivesTheBoundOfTheOverridden() {
+        val bounded = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Number::class.java)))
+        val number = { name: String -> MethodDef.builder(name).addModifiers(Modifier.PUBLIC).overrides().returns(bounded).build { _, _ -> constant(5).returning() } }
+        val giver = InterfaceDef.builder("test.Giver").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("give").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT).returns(bounded).build()).build()
+        val parents = listOf(TypeDef.of(JavaResults.NumberGiver::class.java) to "number", TypeDef.parameterized(ClassTypeDef.of(Supplier::class.java), bounded) to "get",
+            giver.asTypeDef() to "give", ClassTypeDef.of(giver.name) to "give")
+        for ((parent, name) in parents) {
+            val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addSuperinterface(parent).addMethod(number(name)).build()
+            compile(definition, giver).use { loader -> assertEquals(5, loader.loadClass(definition.name).getMethod(name).invoke(newInstance(loader, definition)), "$parent") }
+        }
+        val lambda = ClassDef.builder("test.Lambda").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).build { _, _ ->
+            giver.asTypeDef().getLambda().implement { _, _ -> constant(5).returning() }.invoke(giver.methods[0]).returning()
+        }).build()
+        compile(lambda, giver).use { loader -> assertEquals(5, loader.loadClass(lambda.name).getMethod("run").invoke(newInstance(loader, lambda))) }
+    }
+
+    /** A Java class overrides the methods of a generated one with the types of the model, whose wildcards Kotlin adds and leaves out by the position. */
+    @Test
+    fun javaOverridesMethodsWithTheTypesOfTheModel() {
+        val types = listOf(comparableOf(TypeDef.STRING), comparableOf(TypeDef.wildcardSupertypeOf(TypeDef.STRING)), comparableOf(TypeDef.wildcard()), comparableOf(comparableOf(TypeDef.STRING)))
+            .flatMap { listOf(it, TypeDef.parameterized(ClassTypeDef.of(Supplier::class.java), it)) }
+        val definition = ClassDef.builder("test.Parent").addModifiers(Modifier.PUBLIC)
+        val overrides = types.mapIndexed { index, type ->
+            definition.addMethod(MethodDef.builder("take$index").addModifiers(Modifier.PUBLIC).returns(type).addParameter("value", type).build { _, (value) -> value.returning() })
+            val argument = (type as ClassTypeDef.Parameterized).typeArguments[0]
+            val name = if (type.simpleName == "Supplier") "java.util.function.Supplier<${nameOf(argument)}>" else nameOf(type)
+            "@Override public $name take$index($name value) { return value; }"
+        }
+        val variable = TypeDef.TypeVariable("T", listOf(comparableOf(TypeDef.variable("T"))))
+        definition.addMethod(MethodDef.builder("same").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).returns(variable).addParameter("value", variable).build { _, (value) -> value.returning() })
+        val heir = "package test;\npublic class Heir extends Parent {\n${overrides.joinToString("\n")}\n@Override public <T extends Comparable<T>> T same(T value) { return value; }\n}"
+        compile(definition.build()).use { loader ->
+            withJava(loader, "Heir" to heir) { java -> assertEquals("Parent", java.loadClass("test.Heir").superclass.simpleName) }
+        }
+    }
+
+    private fun nameOf(type: TypeDef): String {
+        val argument = (type as ClassTypeDef.Parameterized).typeArguments[0]
+        return "Comparable<" + when {
+            argument is ClassTypeDef.Parameterized -> nameOf(argument)
+            argument is TypeDef.Wildcard -> if (argument.lowerBounds.isEmpty()) "?" else "? super String"
+            else -> "String"
+        } + ">"
+    }
+
+    /** Compiles Java classes against those of a loader, and loads both. */
+    private fun withJava(loader: URLClassLoader, source: Pair<String, String>, action: (ClassLoader) -> Unit) {
+        val classes = Path.of(loader.urLs[0].toURI())
+        val file = classes.resolve("${source.first}.java").also { Files.writeString(it, source.second) }
+        val errors = ByteArrayOutputStream()
+        val result = ToolProvider.getSystemJavaCompiler().run(null, null, errors, "-classpath", "$classes${File.pathSeparator}${System.getProperty("java.class.path")}", "-d", classes.toString(), file.toString())
+        assertEquals(0, result) { errors.toString() }
+        action(loader)
+    }
+
     /** The classes of the types are Java's, as is an array of them. */
     @Test
     fun classesAreJavas() {
@@ -310,6 +464,21 @@ class ComparableTypeTest {
         private val CLONEABLE = ClassTypeDef.of(Cloneable::class.java)
 
         private fun comparableOf(type: TypeDef): ClassTypeDef = TypeDef.parameterized(COMPARABLE, type)
+
+        /** Renders a definition with a context, or without one. */
+        private fun render(definition: ObjectDef, context: VisitorContext?): String =
+            StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
+
+        /** A context that knows a type compiled with the definition, and its interfaces. */
+        private fun contextOf(name: String, vararg interfaces: Class<*>): VisitorContext {
+            val element = proxy(ClassElement::class.java, mapOf("getName" to { name }, "getInterfaces" to { interfaces.map { ClassElement.of(it) } }))
+            return proxy(VisitorContext::class.java, mapOf("getClassElement" to { arguments -> Optional.ofNullable(element.takeIf { arguments[0] == name }) }))
+        }
+
+        private fun <T> proxy(type: Class<T>, methods: Map<String, (Array<out Any?>) -> Any?>): T = type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { self, method, arguments ->
+            val given = arguments ?: emptyArray()
+            methods[method.name]?.invoke(given) ?: if (method.isDefault) InvocationHandler.invokeDefault(self, method, *given) else null
+        })
 
         private fun compared(first: ExpressionDef, second: ExpressionDef): StatementDef =
             first.invoke("compareTo", listOf<TypeDef>(TypeDef.OBJECT), TypeDef.Primitive.INT, listOf(second)).returning()

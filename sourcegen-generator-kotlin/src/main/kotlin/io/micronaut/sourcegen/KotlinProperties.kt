@@ -76,7 +76,7 @@ internal fun KotlinWriteContext.buildProperties(
                     .map { prop: PropertyDef ->
                         ParameterSpec.builder(
                             prop.name,
-                            asType(prop.type, objectDef)
+                            withJavaWildcards(asType(prop.type, objectDef), true)
                         ).build()
                     }.toList()
             ).build()
@@ -116,7 +116,7 @@ internal fun KotlinWriteContext.buildProperty(
 ): PropertySpec {
     val propertyBuilder = PropertySpec.builder(
         name,
-        asType(typeDef, objectDef, staticContext).let { if (nullified) it.copy(nullable = true) else it },
+        withJavaWildcards(asType(typeDef, objectDef, staticContext), Modifier.FINAL !in modifiers).let { if (nullified) it.copy(nullable = true) else it },
         asKModifiers(modifiers)
     )
     docs.forEach(Consumer { format: String -> propertyBuilder.addKdoc(format) })
@@ -156,7 +156,7 @@ internal fun KotlinWriteContext.buildConstructorProperty(
 ): PropertySpec {
     val propertyBuilder = PropertySpec.builder(
         name,
-        asType(typeDef, objectDef),
+        withJavaWildcards(asType(typeDef, objectDef), true),
         asKModifiers(modifiers)
     )
     docs.forEach(Consumer { format: String -> propertyBuilder.addKdoc(format) })

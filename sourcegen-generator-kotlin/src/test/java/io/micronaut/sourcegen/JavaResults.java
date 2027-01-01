@@ -155,6 +155,11 @@ public final class JavaResults {
         }
     }
 
+    /** Gives a value of a type that Kotlin maps to its own, which has no such argument. */
+    public interface NumberGiver {
+        Comparable<? extends Number> number();
+    }
+
     /** Takes values of types that Kotlin maps to its own. */
     public interface Selector {
         Comparable<String> select(Comparable<String> text, Comparable<? extends Number> number, Comparable<?> any, Cloneable array);

@@ -277,7 +277,7 @@ private fun KotlinWriteContext.addPrimaryConstructor(
                 .map { param: ParameterDef ->
                     ParameterSpec.builder(
                         param.name,
-                        asType(if (isBoxed(param.type)) param.type.makeNullable() else param.type, classDef)
+                        withJavaWildcards(asType(if (isBoxed(param.type)) param.type.makeNullable() else param.type, classDef), true)
                     ).addAnnotations(param.annotations.filter(::appliesToParameter).map { asAnnotationSpec(it) }).build()
                 }.toList()
         )
@@ -364,7 +364,7 @@ private fun KotlinWriteContext.addRecordComponents(recordDef: RecordDef, classBu
                     .map { prop: PropertyDef ->
                         ParameterSpec.builder(
                             prop.name,
-                            asType(prop.type, recordDef)
+                            withJavaWildcards(asType(prop.type, recordDef), true)
                         ).build()
                     }.toList()
             ).build()

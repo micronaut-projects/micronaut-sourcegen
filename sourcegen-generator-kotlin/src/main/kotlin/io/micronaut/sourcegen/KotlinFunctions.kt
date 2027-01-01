@@ -80,7 +80,16 @@ internal fun KotlinWriteContext.buildFunction(objectDef: ObjectDef?, declaredMet
  */
 internal fun KotlinWriteContext.overridesClone(objectDef: ObjectDef?, method: MethodDef): Boolean =
     objectDef != null && method.name == "clone" && method.parameters.isEmpty() && Modifier.STATIC !in method.modifiers
-        && KotlinJavaMappings.compiledSupertypes(generationScope, objectDef).any { Cloneable::class.java.isAssignableFrom(it) }
+        && KotlinJavaMappings.inherits(generationScope, objectDef, Cloneable::class.java)
+
+/**
+ * Whether the result of a function is Java's `Comparable`, as the model has it. An override gives what the overridden method does: Kotlin's, where that is
+ * compiled, or has it from a type argument.
+ */
+internal fun KotlinWriteContext.returnsComparableOfJava(objectDef: ObjectDef?, method: MethodDef): Boolean =
+    namesComparableOfJava(method.returnType) && (objectDef == null || !method.isOverride
+        || TypeHierarchy.superTypesOf(objectDef).none(::namesComparableOfJava) && KotlinJavaMappings.compiledSupertypes(generationScope, objectDef)
+            .none { type -> type.methods.any { it.name == method.name && it.parameterCount == method.parameters.size } })
 
 /** The builder of a function or a constructor, with the name and the result type Kotlin overrides it with. */
 private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: MethodDef): FunSpec.Builder {
@@ -96,7 +105,8 @@ private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: Me
 
 /** The result type of a function: the iterator of a Java `Iterable` is the mutable one, and a result can be null. */
 private fun KotlinWriteContext.functionReturnType(objectDef: ObjectDef?, method: MethodDef): TypeName {
-    val type = asType(method.returnType, objectDef, method)
+    val type = withJavaWildcards(if (returnsComparableOfJava(objectDef, method)) asResultOfJava(method.returnType, objectDef, method)
+        else asType(method.returnType, objectDef, method), false)
     // The iterator of a Java `Iterable` is the mutable one, which the read-only type does not override
     val raw = ((method.returnType as? ClassTypeDef.Parameterized)?.rawType ?: method.returnType as? ClassTypeDef)?.name
     return if (method.isOverride && (raw == "java.util.Iterator" || raw == "java.util.ListIterator")) {
@@ -120,14 +130,14 @@ private fun KotlinWriteContext.functionParameters(objectDef: ObjectDef?, method:
         val array = param.type as? TypeDef.Array
         if (array != null && index == method.parameters.size - 1 && overridesVarargs(objectDef, method)) {
             // `vararg parts: String` is the array the body reads
-            ParameterSpec.builder(param.name, asType(if (array.dimensions == 1) array.componentType
-                else TypeDef.array(array.componentType, array.dimensions - 1), objectDef, method), KModifier.VARARG).build()
+            ParameterSpec.builder(param.name, withJavaWildcards(asType(if (array.dimensions == 1) array.componentType
+                else TypeDef.array(array.componentType, array.dimensions - 1), objectDef, method), false), KModifier.VARARG).build()
         } else {
             // A wrapper is nullable, as the JVM type Java takes, where the function declares its own signature
             val nullable = overridesEquals || declaresOwnSignature(method) && isBoxed(param.type)
             ParameterSpec.builder(
                 param.name,
-                asType(if (nullable) param.type.makeNullable() else param.type, objectDef, method)
+                withJavaWildcards(asType(if (nullable) param.type.makeNullable() else param.type, objectDef, method), true)
             ).addAnnotations(param.annotations.filter(::appliesToParameter).map { asAnnotationSpec(it) }).build()
         }
     }
