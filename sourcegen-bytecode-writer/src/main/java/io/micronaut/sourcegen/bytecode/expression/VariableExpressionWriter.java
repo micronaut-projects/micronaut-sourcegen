@@ -22,6 +22,7 @@ import io.micronaut.sourcegen.bytecode.statement.TryCatchStatementWriter;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.GeneratorAdapter;
 
 import java.util.Objects;
@@ -118,12 +119,23 @@ final class VariableExpressionWriter implements ExpressionWriter {
         return context.isLambda() && switch (variableDef) {
             case VariableDef.Local local ->
                 context.methodDef().getParameters().stream().anyMatch(parameter -> parameter.getName().equals(local.name()));
-            case VariableDef.ExceptionVar ignored -> !context.locals().containsKey(TryCatchStatementWriter.EXCEPTION_NAME);
+            case VariableDef.ExceptionVar exception -> isCapturedException(exception, context);
             case VariableDef.MethodParameter ignored -> true;
             case VariableDef.This ignored -> true;
             case VariableDef.Super ignored -> true;
             case VariableDef.Field ignored -> false;
             case VariableDef.StaticField ignored -> false;
         };
+    }
+
+    /**
+     * Whether an exception is the one caught around the lambda being written: where the body is in no catch block of its
+     * own, or in one for another type.
+     */
+    private static boolean isCapturedException(VariableDef.ExceptionVar exception, MethodContext context) {
+        MethodContext.LocalData captured = context.locals().get(LambdaCaptures.EXCEPTION);
+        MethodContext.LocalData caught = context.locals().get(TryCatchStatementWriter.EXCEPTION_NAME);
+        Type type = TypeUtils.getScopedType(exception.type(), context);
+        return captured != null && (caught == null || captured.type().equals(type) && !caught.type().equals(type));
     }
 }

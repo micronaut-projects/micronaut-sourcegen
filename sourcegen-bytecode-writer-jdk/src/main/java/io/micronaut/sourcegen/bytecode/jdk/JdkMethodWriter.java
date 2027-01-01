@@ -1474,11 +1474,8 @@ final class JdkMethodWriter {
             }
             case VariableDef.StaticField field -> code.getstatic(classDesc(field.ownerType()), field.name(),
                 memberDesc(field.ownerType(), field.name(), field.type()));
-            case VariableDef.ExceptionVar exception -> {
-                // A lambda body captures the exception caught around it as a parameter, and can catch one of its own
-                boolean passed = !locals.containsKey(EXCEPTION_NAME) && locals.containsKey(LambdaCaptures.EXCEPTION);
-                load(passed ? LambdaCaptures.EXCEPTION : EXCEPTION_NAME, exception.type());
-            }
+            case VariableDef.ExceptionVar exception ->
+                load(isCapturedException(exception) ? LambdaCaptures.EXCEPTION : EXCEPTION_NAME, exception.type());
             case VariableDef.Super superVariable -> {
                 if (methodDef.getModifiers().contains(Modifier.STATIC)) {
                     // A lambda body captures the enclosing receiver as a parameter
@@ -1489,6 +1486,21 @@ final class JdkMethodWriter {
                 }
             }
         }
+    }
+
+    /**
+     * Whether an exception is the one caught around the lambda being written, which its body reads from a parameter: where
+     * the body is in no catch block of its own, or in one for another type.
+     */
+    private boolean isCapturedException(VariableDef.ExceptionVar exception) {
+        Local captured = locals.get(LambdaCaptures.EXCEPTION);
+        Local caught = locals.get(EXCEPTION_NAME);
+        return captured != null && (caught == null
+            || isOfType(captured, exception.type()) && !isOfType(caught, exception.type()));
+    }
+
+    private boolean isOfType(Local exception, TypeDef type) {
+        return classDesc(exception.type()).equals(classDesc(type));
     }
 
     private void load(String name, TypeDef type) {

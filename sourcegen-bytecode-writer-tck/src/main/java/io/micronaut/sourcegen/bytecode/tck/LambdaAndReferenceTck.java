@@ -435,6 +435,12 @@ public abstract class LambdaAndReferenceTck extends AbstractByteCodeWriterTck {
                     new VariableDef.Local("own", TypeDef.STRING).stringConcat(caught.invoke("getMessage", TypeDef.STRING)).returning()))
                     .returning()));
         assertEquals("ownboom", invoke(both, "boom"));
+        var inItsOwnCatch = run("test.lambda.CapturedExceptionInACatch", TypeDef.OBJECT, List.of(TypeDef.STRING), (self, p) ->
+            StatementDef.doTry(failure(p.getFirst())).doCatch(IllegalStateException.class, caught ->
+                supplying(() -> StatementDef.doTry(ClassTypeDef.of(IllegalArgumentException.class).instantiate(ExpressionDef.constant("own")).doThrow())
+                    .doCatch(IllegalArgumentException.class, own ->
+                        caught.invoke("getMessage", TypeDef.STRING).stringConcat(own.invoke("getMessage", TypeDef.STRING)).returning())).returning()));
+        assertEquals("boomown", invoke(inItsOwnCatch, "boom"));
     }
 
     /**

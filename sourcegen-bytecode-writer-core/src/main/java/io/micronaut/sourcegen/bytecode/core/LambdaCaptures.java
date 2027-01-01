@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen.bytecode.core;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
@@ -49,10 +50,10 @@ public final class LambdaCaptures {
     public static final String SUPER = "super";
 
     /**
-     * The name of the parameter that passes the exception caught around the lambda. It is neither a name a variable of
-     * the model has nor the one the writers hold an exception by in its catch block, which a body can have of its own.
+     * The name of the parameter that passes the exception caught around the lambda. It is no identifier, so no variable of
+     * the body has it, and not the name the writers hold an exception by in a catch block, which the body can have too.
      */
-    public static final String EXCEPTION = "$capturedException";
+    public static final String EXCEPTION = "captured-exception";
 
     private final Map<String, VariableDef> captured = new LinkedHashMap<>();
 
@@ -134,9 +135,11 @@ public final class LambdaCaptures {
             }
             case StatementDef.Try aTry -> {
                 visitBlock(aTry.statement(), declared);
-                Set<String> caught = new HashSet<>(declared);
-                caught.add(EXCEPTION);
-                visitBlocks(aTry.catches().stream().map(StatementDef.Try.Catch::statement).toList(), caught);
+                for (StatementDef.Try.Catch aCatch : aTry.catches()) {
+                    Set<String> caught = new HashSet<>(declared);
+                    caught.add(caughtName(aCatch.exception()));
+                    visitBlock(aCatch.statement(), caught);
+                }
                 visitBlock(aTry.finallyStatement(), declared);
             }
             default -> statement.nestedExpressionsStream().forEach(expression -> visit(expression, declared));
@@ -159,6 +162,11 @@ public final class LambdaCaptures {
     private void visit(ExpressionDef expression, Set<String> declared) {
         switch (expression) {
             case VariableDef.Field field -> visit(field.instance(), declared);
+            case VariableDef.ExceptionVar exception -> {
+                if (!declared.contains(caughtName(exception.type()))) {
+                    captured.putIfAbsent(EXCEPTION, exception);
+                }
+            }
             case VariableDef variable -> {
                 String name = nameOf(variable);
                 if (name != null && !declared.contains(name)) {
@@ -169,5 +177,13 @@ public final class LambdaCaptures {
             case ExpressionDef.SwitchYieldCase yieldCase -> visitBlock(yieldCase.statement(), declared);
             default -> expression.nestedExpressionsStream().forEach(nested -> visit(nested, declared));
         }
+    }
+
+    /**
+     * The name a catch block declares its exception by. An exception of the model is told apart by its type alone, so in a
+     * catch block for another type it is the one caught around the lambda.
+     */
+    private static String caughtName(ClassTypeDef type) {
+        return EXCEPTION + " " + type.getName();
     }
 }

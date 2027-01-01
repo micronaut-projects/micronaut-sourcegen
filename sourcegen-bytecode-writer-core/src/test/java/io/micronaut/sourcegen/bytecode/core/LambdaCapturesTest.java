@@ -89,6 +89,9 @@ class LambdaCapturesTest {
         StatementDef own = StatementDef.doTry(DECLARE).doCatch(Exception.class, ExpressionDef::returning);
         assertEquals(List.of(), captures(own));
         assertEquals(List.of(caught), captures(own, caught.returning()));
+        // In a catch block for another type it is not the exception of the block
+        assertEquals(List.of(caught), captures(
+            StatementDef.doTry(DECLARE).doCatch(IllegalStateException.class, other -> StatementDef.multi(other.newLocal("other"), caught.returning()))));
     }
 
     @Test
