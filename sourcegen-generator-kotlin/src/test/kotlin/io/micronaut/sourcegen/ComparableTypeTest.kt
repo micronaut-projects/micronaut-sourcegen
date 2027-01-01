@@ -752,6 +752,18 @@ class ComparableTypeTest {
         assertArrayEquals(arrayOf(Comparable::class.java, Cloneable::class.java, arrayOf<Comparable<*>>().javaClass), classes as Array<*>)
     }
 
+    /** A parameter of a compiled method that takes null is given it, also where the model does not say that it does. */
+    @Test
+    fun compiledMethodTakesNull() {
+        val type = TypeDef.parameterized(ClassTypeDef.of(Ranking::class.java), TypeDef.STRING)
+        for (named in listOf(BOUNDED, BOUNDED.makeNullable(), COMPARABLE)) {
+            val definition = ClassDef.builder("test.Describing").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).addParameter("source", type)
+                .addParameter("value", BOUNDED.makeNullable()).build { _, (source, value) -> source.invoke("describe", listOf(named), TypeDef.STRING, listOf(value)).returning() }).build()
+            val ranking = proxy(Ranking::class.java, mapOf("describe" to { arguments -> arguments[0].toString() }))
+            assertEquals(listOf("5", "null"), listOf(5, null).map { invokeRun(definition, ranking, it) }, "$named")
+        }
+    }
+
     /** An interface of Kotlin with both types. */
     interface Ranking<T> {
 
@@ -762,6 +774,9 @@ class ComparableTypeTest {
         fun order(value: java.lang.Comparable<out T>): java.lang.Comparable<out T>
 
         fun keep(value: Comparable<*>): Comparable<*>
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        fun describe(value: java.lang.Comparable<out Number>?): String = value.toString()
     }
 
     /** A use of a value of a type: a program whose method `run` writes the value made of its parameter to the type, and returns it. */

@@ -259,7 +259,7 @@ private fun KotlinWriteContext.declared(definition: ObjectDef, part: SignaturePa
 }
 
 /** The declaration of a part in a compiled type, or `null` where that declares no such member. */
-private fun declared(loaded: Class<*>, part: SignaturePart, exact: Boolean): Declaration? {
+private fun KotlinWriteContext.declared(loaded: Class<*>, part: SignaturePart, exact: Boolean): Declaration? {
     val unknown = if (exact) null else Declaration(part.type, false)
     return try {
         val member = membersOf(loaded, part, exact).minByOrNull { it.isSynthetic }
@@ -284,14 +284,20 @@ private fun membersOf(loaded: Class<*>, part: SignaturePart, exact: Boolean): Se
 }
 
 /** A compiled member has Kotlin's `Comparable` for the one of Java: only a declaration of Kotlin that names Java's has an argument for it. */
-private fun declared(member: Member, part: SignaturePart): Declaration {
+private fun KotlinWriteContext.declared(member: Member, part: SignaturePart): Declaration {
     val type = when {
         member is Field -> member.genericType
         member is Executable && part.index != null -> typeOfParameter(member, part.index)
         else -> (member as? Method)?.genericReturnType
     }?.let { TypeHierarchy.typeDefOf(it) }
-    val ofJava = type != null && namesComparableOfJava(type) && member.declaringClass.isAnnotationPresent(Metadata::class.java)
-    return Declaration(if (ofJava) type else part.type, ofJava, member.declaringClass.name)
+    if (type == null || !namesComparableOfJava(type) || !member.declaringClass.isAnnotationPresent(Metadata::class.java)) {
+        return Declaration(part.type, false)
+    }
+    // The signature does not say whether null is taken
+    val types = part.parameterTypes
+    val declaredNullable = if (types == null || part.index == null) null
+        else declaresNullableParameter(ClassTypeDef.of(member.declaringClass), part.name, types, part.index, generationScope.typeLookup())
+    return Declaration(if (declaredNullable ?: part.type.isNullable) type.makeNullable() else type, true, member.declaringClass.name)
 }
 
 /** The generic type of a parameter, or the erased one where the signature leaves parameters out, as the one of a constructor can. */
