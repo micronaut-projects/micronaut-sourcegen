@@ -16,6 +16,8 @@
 package io.micronaut.sourcegen
 
 import java.lang.classfile.Annotation
+import java.lang.classfile.AnnotationElement
+import java.lang.classfile.AnnotationValue
 import java.lang.classfile.Attribute
 import java.lang.classfile.AttributeMapper
 import java.lang.classfile.AttributedElement
@@ -77,18 +79,22 @@ internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: 
     fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }
         ?: annotationsAtRuntime((type.annotatedInterfaces[extended] as? AnnotatedParameterizedType)?.annotatedActualTypeArguments?.get(argument))
 
-/** The annotations of elements that are there at runtime, without what they set: one with a value says something else than its name. */
-private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> =
-    elements.flatMap { it?.annotations.orEmpty().toList() }.map { it.annotationClass.java }.filter { it.declaredMethods.isEmpty() }
-        .map { Annotation.of(ClassDesc.of(it.name)) }
+/** The annotations of elements that are there at runtime, with the constants they set: the `when` of a `@Nonnull`. */
+private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> = elements.flatMap { it?.annotations.orEmpty().toList() }.map { annotation ->
+    val type = annotation.annotationClass.java
+    val constants = type.declaredMethods.filter { it.returnType.isEnum && it.trySetAccessible() }
+    Annotation.of(ClassDesc.of(type.name), constants.map { AnnotationElement.of(it.name, AnnotationValue.of(it.invoke(annotation))) })
+}
 
-/** The annotations of the bounds of a type variable a method declares. */
-internal fun annotationsOfBounds(executable: Executable, variable: TypeVariable<*>): List<Annotation> = methodOf(executable)?.let { method ->
-    val index = executable.typeParameters.indexOf(variable)
-    method.typeAnnotations {
-        it is TypeAnnotation.TypeParameterBoundTarget && it.targetType() == TypeAnnotation.TargetType.METHOD_TYPE_PARAMETER_BOUND && it.typeParameterIndex() == index
-    }
-}.orEmpty()
+/** The annotations of the bounds of a type variable a method or a class declares. */
+internal fun annotationsOfBounds(variable: TypeVariable<*>): List<Annotation> {
+    val declaration = variable.genericDeclaration
+    val (file, target) = if (declaration is Executable) methodOf(declaration) to TypeAnnotation.TargetType.METHOD_TYPE_PARAMETER_BOUND
+        else fileOf(declaration as Class<*>) to TypeAnnotation.TargetType.CLASS_TYPE_PARAMETER_BOUND
+    val index = declaration.typeParameters.indexOf(variable)
+    return file?.typeAnnotations { it is TypeAnnotation.TypeParameterBoundTarget && it.targetType() == target && it.typeParameterIndex() == index }
+        ?: annotationsAtRuntime(*variable.annotatedBounds)
+}
 
 private fun <A : Attribute<A>> AttributedElement.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
     findAttribute(attribute).map(annotations).orElse(emptyList())

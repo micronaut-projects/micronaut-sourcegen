@@ -94,7 +94,8 @@ internal fun KotlinWriteContext.renderVariableConstant(
 /**
  * The `null` a lambda gives for a type variable, or a conditional or a switch with one. A variable that can stand for any type takes
  * no literal: `null as T`. One with a bound is of a platform type there, which takes it, but where the interface is known to take
- * none: the cast throws there, as it does for any other type.
+ * none: the cast throws there, as it does for any other type. An interface that takes none of a variable that can be null, `T & Any`,
+ * takes no value of the variable either.
  */
 internal fun KotlinWriteContext.renderVariableNull(
     objectDef: ObjectDef?,
@@ -104,6 +105,11 @@ internal fun KotlinWriteContext.renderVariableNull(
     target: TypeDef
 ): CodeBlock? {
     val type = asType(target, objectDef, methodDef)
+    val nullable = isNullableVariable(target, functionsAround(methodDef, objectDef), objectDef)
+    if (scope.refusesNull && nullable) {
+        val converted = if (isConverted(value, target)) value.cast(target) else value
+        return asserted(converted, renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = true))
+    }
     if (!canBeNullLiteral(value) || type !is TypeVariableName
         && (!scope.refusesNull || type.isNullable || isPrimitiveType(target) || !isNullLiteral(value) && isConverted(value, target))) {
         return null
@@ -113,7 +119,7 @@ internal fun KotlinWriteContext.renderVariableNull(
         // The interface can give a type that the model does not name
         return CodeBlock.of("%L!!", castOperand(value, rendered))
     }
-    val typed = scope.refusesNull || isNullableVariable(target, functionsAround(methodDef, objectDef), objectDef)
+    val typed = scope.refusesNull || nullable
     return if (!typed && (isNullLiteral(value) || TypeHierarchy.unwrap(value.type()) == TypeHierarchy.unwrap(target))) rendered
         else CodeBlock.of(AS_FORMAT, castOperand(value, rendered), if (typed) type else type.copy(nullable = true))
 }

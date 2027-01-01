@@ -108,6 +108,22 @@ public final class JavaResults {
     public interface RenamedGiver<R> extends Marked.VariableGiver<R> {
     }
 
+    /** Gives no null, as an annotation says whose value is the default one. */
+    public interface NonnullGiver {
+        @javax.annotation.Nonnull
+        Object give();
+    }
+
+    /** Gives an object or null, as the value of the annotation says. */
+    public interface MaybeGiver {
+        @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)
+        Object give();
+    }
+
+    /** Gives what its own variable says, which is not null. */
+    public interface BoundedGiver<R extends @org.jspecify.annotations.NonNull Object> extends Marked.VariableGiver<R> {
+    }
+
     /** Gives a text that is not null, as an annotation says that is not there at runtime. */
     public interface AnnotatedGiver extends Marked.VariableGiver<@org.eclipse.jdt.annotation.NonNull String> {
     }
@@ -171,6 +187,14 @@ public final class JavaResults {
 
         /** Gives what its own variable says. */
         public interface RenamedGiver<R extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<R> {
+        }
+
+        /** Gives what its own variable says, which is not null. */
+        public interface BoundedGiver<R> extends VariableGiver<R> {
+        }
+
+        /** Gives what a variable says that the one of another bounds. */
+        public interface NestedGiver<R extends @org.jspecify.annotations.Nullable Object, Q extends R> extends VariableGiver<Q> {
         }
 
         /** Gives a text, or null as the one between is not null-marked. */

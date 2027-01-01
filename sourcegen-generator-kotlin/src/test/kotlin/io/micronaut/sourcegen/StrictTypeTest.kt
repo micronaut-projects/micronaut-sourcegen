@@ -37,7 +37,6 @@ import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -755,9 +754,31 @@ class StrictTypeTest {
             val ofText = if (giver == JavaResults.RenamedGiver::class.java) null else FAILED
             for ((argument, type, expected) in listOf(Triple(NULLABLE_STRING, NULLABLE_STRING, null), Triple(variable, variable, null), Triple(null, NULLABLE_STRING, null), Triple(TypeDef.STRING, NULLABLE_STRING, ofText))) {
                 val lambdaType = ClassTypeDef.of(giver).let { if (argument == null) it else TypeDef.parameterized(it, argument) }
-                val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).returns(lambdaType)
-                    .addParameter("value", type).build { _, (value) -> lambdaType.lambda.implement { _, _ -> value.returning() }.returning() }).build()
+                val definition = givenBy(lambdaType, type) { it }
                 assertEquals(listOf("ab", expected), givenOfEach(definition), render(definition))
+            }
+        }
+    }
+
+    /** Kotlin infers no nullable type for the variable of a raw interface whose bound is not nullable. */
+    @Test
+    fun lambdaGivesNoNullToARawInterfaceOfABoundedVariable() {
+        val givers = mapOf(BoundedGiver::class.java to FAILED, JavaResults.Marked.BoundedGiver::class.java to FAILED, JavaResults.BoundedGiver::class.java to FAILED, JavaResults.Marked.NestedGiver::class.java to null)
+        for ((giver, expected) in givers) {
+            val definition = givenBy(ClassTypeDef.of(giver), NULLABLE_STRING) { it }
+            assertEquals(listOf("ab", expected), givenOfEach(definition), render(definition))
+        }
+    }
+
+    /** An interface that gives no null of its variable takes none of a variable that can be null. */
+    @Test
+    fun lambdaGivesNoNullOfAVariable() {
+        val variable = TypeDef.TypeVariable("X")
+        for (giver in listOf(NonNullGiver::class.java, JavaResults.Marked.NonNullGiver::class.java)) {
+            val values = listOf<(ExpressionDef) -> ExpressionDef>({ it }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, variable) }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, TypeDef.OBJECT) }, { it.cast(TypeDef.OBJECT) })
+            for (value in values) {
+                val definition = givenBy(TypeDef.parameterized(ClassTypeDef.of(giver), variable), variable, value)
+                assertEquals(listOf("ab", FAILED), givenOfEach(definition), render(definition))
             }
         }
     }
@@ -781,7 +802,8 @@ class StrictTypeTest {
     /** An interface says so too where its class loader does not give its file. */
     @Test
     fun lambdaGivesNullToAnInterfaceWithoutAFile() {
-        for (type in listOf(JavaResults.Marked.NullableGiver::class.java, JavaResults.Marked.AnnotatedNullableGiver::class.java)) {
+        for ((type, expected) in mapOf(JavaResults.Marked.NullableGiver::class.java to null, JavaResults.Marked.AnnotatedNullableGiver::class.java to null, JavaResults.MaybeGiver::class.java to null,
+            JavaResults.NonnullGiver::class.java to FAILED)) {
             val classpath = System.getProperty("java.class.path").split(File.pathSeparator).map { File(it).toURI().toURL() }
             val source = object : URLClassLoader(classpath.toTypedArray(), ClassLoader.getPlatformClassLoader()) {
                 override fun getResource(name: String): URL? = if (name == "${type.name.replace('.', '/')}.class") null else super.getResource(name)
@@ -789,7 +811,7 @@ class StrictTypeTest {
             compileAndLoad(source).use { loader ->
                 val cls = loader.loadClass("test.Given")
                 val given = cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), null)
-                assertNull(type.getMethod("give").invoke(given), source)
+                assertEquals(expected, outcomeOf { type.getMethod("give").invoke(given) }, source)
             }
         }
     }
@@ -1015,6 +1037,11 @@ class StrictTypeTest {
             listOf("ab", null).map { outcomeOf { run.invoke(cls.getConstructor().newInstance(), *arguments, it) } }
         }
 
+        /** A class whose method `run` returns a lambda of the type that gives a value made of the parameter. */
+        private fun givenBy(type: ClassTypeDef, parameter: TypeDef, value: (ExpressionDef) -> ExpressionDef): ClassDef =
+            ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.TypeVariable("X")).returns(type)
+                .addParameter("value", parameter).build { _, (given) -> type.lambda.implement { _, _ -> value(given).returning() }.returning() }).build()
+
         /** What the lambda that the method `run` of a definition returns gives for a text and for null. */
         private fun givenOfEach(definition: ClassDef): List<Any?> = compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
@@ -1098,8 +1125,11 @@ fun interface TextGiver : VariableGiver<String>
 /** Gives what its own variable says. */
 fun interface RenamedGiver<R> : VariableGiver<R>
 
+/** Gives what its own variable says, which is not null. */
+fun interface BoundedGiver<R : Any> : VariableGiver<R>
+
 /** Gives no null, whatever its variable says. */
-interface NonNullGiver<T> : VariableGiver<T & Any>
+fun interface NonNullGiver<T> : VariableGiver<T & Any>
 
 /** Gives a text that is not null, as the one between says. */
 fun interface InheritedNonNullGiver : NonNullGiver<String?>
