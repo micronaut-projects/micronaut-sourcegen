@@ -187,11 +187,14 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
 
 /**
  * Whether a type argument names a variable that no type can be written for here, which could be out of the bound of the class. A variable with a
- * bound that names none is written as the bound.
+ * single bound that names none is written as the bound, which a class with that bound takes.
  */
-private fun namesUnknownVariable(argument: TypeDef): Boolean {
-    val bound = (TypeHierarchy.unwrap(argument) as? TypeDef.TypeVariable)?.bounds?.firstOrNull()
-    return TypeHierarchy.mentionsVariable(bound ?: argument) { true }
+private fun namesUnknownVariable(argument: TypeDef): Boolean = when (val type = TypeHierarchy.unwrap(argument)) {
+    is TypeDef.TypeVariable -> TypeHierarchy.mentionsVariable(type.bounds.singleOrNull() ?: type) { true }
+    is TypeDef.Array -> namesUnknownVariable(type.componentType)
+    is TypeDef.Wildcard -> type.upperBounds.any(::namesUnknownVariable) || type.lowerBounds.any { bound -> TypeHierarchy.mentionsVariable(bound) { true } }
+    is ClassTypeDef.Parameterized -> TypeHierarchy.mentionsVariable(type.rawType) { true } || type.typeArguments.any(::namesUnknownVariable)
+    else -> TypeHierarchy.mentionsVariable(type) { true }
 }
 
 /**
