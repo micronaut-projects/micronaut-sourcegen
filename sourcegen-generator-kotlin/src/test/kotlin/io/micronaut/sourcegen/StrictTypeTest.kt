@@ -121,7 +121,8 @@ class StrictTypeTest {
             }
             val maps = { key: TypeDef -> TypeDef.parameterized(Map::class.java, key, TypeDef.of(Int::class.javaObjectType)) }
             val classes = { named: TypeDef -> TypeDef.parameterized(Class::class.java, named) }
-            for ((of, expected) in listOf(classes to Class::class.java, maps to Map::class.java, { named: TypeDef -> classes(maps(named)) } to Class::class.java)) {
+            val deques = { named: TypeDef -> TypeDef.parameterized(kotlin.collections.ArrayDeque::class.java, named) }
+            for ((of, expected) in listOf(classes to Class::class.java, maps to Map::class.java, deques to kotlin.collections.ArrayDeque::class.java, { named: TypeDef -> classes(maps(named)) } to Class::class.java)) {
                 val returned = classes(of(TypeDef.wildcardSupertypeOf(TypeDef.STRING)).array())
                 assertEquals(expected.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(of(supertypes).array()).returning() })
             }

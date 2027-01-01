@@ -28,10 +28,14 @@ import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
 
 import javax.lang.model.element.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.stream.Stream;
 
 import static io.micronaut.sourcegen.model.ExpressionDef.constant;
 
@@ -66,6 +70,9 @@ final class DiffComparables {
         for (String use : List.of("result", "local", "field", "argument", "element")) {
             written(m, "Integer written to a Comparable of some number " + use, number, uses().get(use), Values::integer);
         }
+        for (String use : List.of("result", "local", "field", "argument", "switch", "switch of a case that yields early")) {
+            generics(number).forEach((name, value) -> written(m, name + " of a Comparable of some number " + use, value.type(), uses().get(use), value.expression()));
+        }
         constructed(m, number);
         bounded(m);
         compared(m);
@@ -95,6 +102,33 @@ final class DiffComparables {
         values.put("int constant", v -> constant(5));
         values.put("constant typed Comparable", v -> new ExpressionDef.Constant(COMPARABLE, 5L));
         return values;
+    }
+
+    /** Values of a generic type, whose type argument a call or a class can be given by the type it is written to alone. */
+    private static Map<String, Generic> generics(TypeDef argument) {
+        TypeDef lists = TypeDef.parameterized(ClassTypeDef.of(List.class), argument);
+        TypeDef maps = TypeDef.parameterized(ClassTypeDef.of(Map.class), TypeDef.STRING, argument);
+        TypeDef optionals = TypeDef.parameterized(ClassTypeDef.of(Optional.class), argument);
+        TypeDef streams = TypeDef.parameterized(ClassTypeDef.of(Stream.class), argument);
+        Map<String, Generic> generics = new LinkedHashMap<>();
+        generics.put("empty list", new Generic(lists, v -> ClassTypeDef.of(Collections.class).invokeStatic("emptyList", lists)));
+        generics.put("empty map", new Generic(maps, v -> ClassTypeDef.of(Collections.class).invokeStatic("emptyMap", maps)));
+        generics.put("new list", new Generic(lists, v -> TypeDef.parameterized(ClassTypeDef.of(ArrayList.class), argument).instantiate()));
+        generics.put("new raw list", new Generic(lists, v -> ClassTypeDef.of(ArrayList.class).instantiate()));
+        generics.put("first of a stream", new Generic(optionals, v -> ClassTypeDef.of(Stream.class).invokeStatic("of", List.of(TypeDef.OBJECT), streams, v.integer())
+            .invoke("findFirst", optionals)));
+        generics.put("other of an empty optional", new Generic(argument, v -> ClassTypeDef.of(Optional.class).invokeStatic("empty", optionals)
+            .invoke("orElse", List.of(TypeDef.OBJECT), argument, List.of(v.integer()))));
+        return generics;
+    }
+
+    /**
+     * A value of a generic type.
+     *
+     * @param type       The type
+     * @param expression The value
+     */
+    private record Generic(TypeDef type, Expression expression) {
     }
 
     /** How a value is written to a type. */

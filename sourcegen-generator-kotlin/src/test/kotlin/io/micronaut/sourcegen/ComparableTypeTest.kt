@@ -50,6 +50,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.ByteArrayOutputStream
@@ -64,6 +65,7 @@ import java.util.Collections
 import java.util.Optional
 import java.util.function.Supplier
 import java.util.function.UnaryOperator
+import java.util.stream.Stream
 import javax.lang.model.element.Modifier
 import javax.tools.ToolProvider
 
@@ -114,6 +116,35 @@ class ComparableTypeTest {
                 .build { self, (value) -> self.invoke(least, value, constant("b")).returning() }).build()
         assertEquals("a", invokeRun(definition, "a"))
         assertEquals("b", invokeRun(definition, "c"))
+    }
+
+    /** A call whose type argument only its result tells, and a generic class, are given the one that a cast to Java's type does not tell. */
+    @ParameterizedTest
+    @MethodSource("generics")
+    fun typeArgumentIsNamed(type: TypeDef, expected: Any, value: ExpressionDef) {
+        val given = VariableDef.MethodParameter("given", BOUNDED)
+        val uses = mapOf<String, (MethodDef.MethodDefBuilder) -> MethodDef>(
+            "result" to { method -> method.returns(type).build { _, _ -> value.returning() } },
+            "local" to { method -> method.returns(type).build { _, _ -> value.newLocal("local") { it.returning() } } },
+            "argument" to { method -> method.returns(type).build { self, _ -> self.invoke("take", listOf(type), type, listOf(value)).returning() } },
+            "conditional" to { method -> method.returns(type).build { _, _ -> ExpressionDef.IfElse(given.isNonNull, value, value, type).returning() } },
+            "switch" to { method -> method.returns(type).build { _, _ -> constant(1).asExpressionSwitch(type, mapOf(constant(1) to value), value).returning() } },
+            "lambda" to { method -> method.returns(TypeDef.OBJECT).build { _, _ -> TypeDef.parameterized(ClassTypeDef.of(Supplier::class.java), type).getLambda()
+                .implement { _, _ -> value.returning() }.invoke("get", listOf(), TypeDef.OBJECT, listOf()).returning() } },
+            "receiver" to { method -> method.returns(TypeDef.STRING).build { _, _ -> value.invoke("toString", TypeDef.STRING).returning() } }
+        )
+        // Nothing tells the type argument of a raw class that a method is called on
+        val isRaw = value is ExpressionDef.NewInstance && value.type !is ClassTypeDef.Parameterized
+        for ((use, build) in if (isRaw) uses - "receiver" else uses) {
+            val element = TypeDef.TypeVariable("E")
+            val entries = mapOf(element)
+            val definition = ClassDef.builder("test.Generic").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("take").addModifiers(Modifier.PUBLIC).returns(type).addParameter("taken", type).build { _, (taken) -> taken.returning() })
+                .addMethod(MethodDef.builder("entries").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(TypeDef.TypeVariable("K")).addTypeVariable(element)
+                    .returns(entries).addParameter("key", TypeDef.TypeVariable("K")).build { _, _ -> ClassTypeDef.of(Collections::class.java).invokeStatic("emptyMap", listOf(), entries).returning() })
+                .addMethod(build(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("given", BOUNDED))).build()
+            assertEquals(if (use == "receiver") expected.toString() else expected, invokeRun(definition, 5), use)
+        }
     }
 
     /** A class is comparable to its own type, which a method of a compiled class takes, and overrides one that has the types in its signature. */
@@ -842,6 +873,29 @@ class ComparableTypeTest {
         private val COMPARABLE = ClassTypeDef.of(Comparable::class.java)
         private val CLONEABLE = ClassTypeDef.of(Cloneable::class.java)
         private val BOUNDED = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Number::class.java)))
+
+        private fun mapOf(value: TypeDef): ClassTypeDef = TypeDef.parameterized(ClassTypeDef.of(Map::class.java), if (value is TypeDef.TypeVariable) TypeDef.TypeVariable("K") else TypeDef.STRING, value)
+
+        @JvmStatic
+        fun generics(): List<Arguments> {
+            val lists = TypeDef.parameterized(ClassTypeDef.of(List::class.java), BOUNDED)
+            val optionals = TypeDef.parameterized(ClassTypeDef.of(Optional::class.java), BOUNDED)
+            val streams = TypeDef.parameterized(ClassTypeDef.of(Stream::class.java), BOUNDED)
+            val copies = TypeDef.parameterized(ClassTypeDef.of(ArrayList::class.java), BOUNDED)
+            val given = VariableDef.MethodParameter("given", BOUNDED)
+            val none = ClassTypeDef.of(Collections::class.java).invokeStatic("emptyList", listOf(), lists)
+            return listOf(
+                Arguments.of(lists, listOf<Any>(), none),
+                Arguments.of(lists, listOf<Any>(), ClassTypeDef.of(Collections::class.java).invokeStatic("unmodifiableList", listOf(TypeDef.of(List::class.java)), lists, none)),
+                // A variable that an argument tells is not named
+                Arguments.of(mapOf(BOUNDED), mapOf<String, Any>(), ClassTypeDef.of("test.Generic").invokeStatic("entries", listOf(TypeDef.OBJECT), mapOf(BOUNDED), constant("a"))),
+                Arguments.of(optionals, Optional.of(5), ClassTypeDef.of(Stream::class.java).invokeStatic("of", listOf(TypeDef.OBJECT), streams, given).invoke("findFirst", optionals)),
+                Arguments.of(BOUNDED, 5, ClassTypeDef.of(Optional::class.java).invokeStatic("empty", listOf(), optionals).invoke("orElse", listOf(TypeDef.OBJECT), BOUNDED, listOf(given))),
+                Arguments.of(lists, listOf<Any>(), copies.instantiate()),
+                Arguments.of(lists, listOf<Any>(), ClassTypeDef.of(ArrayList::class.java).instantiate()),
+                Arguments.of(lists, listOf<Any>(), copies.instantiate(listOf(TypeDef.of(Collection::class.java)), none))
+            )
+        }
 
         private fun comparableOf(type: TypeDef): ClassTypeDef = TypeDef.parameterized(COMPARABLE, type)
 

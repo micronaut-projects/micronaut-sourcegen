@@ -143,6 +143,15 @@ private fun refusesNullOf(value: ExpressionDef, target: TypeDef): Boolean =
 private fun isConverted(value: ExpressionDef, target: TypeDef): Boolean =
     requiresImplicitReturnCast(target, value.type()) || KotlinConversions.coerce(value, target) !== value
 
+/**
+ * A raw generic class instantiated as a type that names a `Comparable<? extends Number>`, or `null` for any other value. It has nothing to infer its type
+ * arguments from where the value is cast to Java's `Comparable`.
+ */
+private fun KotlinWriteContext.renderRawInstance(objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope, value: ExpressionDef?, type: TypeDef): CodeBlock? {
+    val arguments = if (value is NewInstance && namesComparableOfJava(type)) rawInstantiationArguments(value.type) else null
+    return arguments?.let { CodeBlock.of(CAST_FORMAT, renderNewInstance(objectDef, methodDef, scope, value as NewInstance, it), asType(type, objectDef, methodDef)) }
+}
+
 private fun KotlinWriteContext.renderNewInstance(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
@@ -158,7 +167,11 @@ private fun KotlinWriteContext.renderNewInstance(
             renderAssigned(objectDef, methodDef, scope, expressionDef.values[0], TypeDef.STRING), STRING)
     }
     val name = asClassName(expressionDef.type)
-    codeBuilder.add("%T(", if (typeArguments == null) name else name.parameterizedBy(typeArguments))
+    // Those of a type that names a `Comparable<? extends Number>` are not inferred where it is cast to Java's
+    val arguments = typeArguments ?: (TypeHierarchy.unwrap(expressionDef.type) as? ClassTypeDef.Parameterized)?.typeArguments
+        ?.takeIf { types -> namesComparableOfJava(expressionDef.type) && types.none { TypeHierarchy.unwrap(it) is TypeDef.Wildcard } }
+        ?.map { asType(it, objectDef, methodDef) }
+    codeBuilder.add("%T(", if (arguments == null) name else name.parameterizedBy(arguments))
     codeBuilder.add(renderArguments(
         objectDef, methodDef, scope, expressionDef.type, "<init>", null,
         expressionDef.parameterTypes, expressionDef.values
@@ -180,6 +193,7 @@ internal fun KotlinWriteContext.renderExpressionCode(
     acceptsNull: Boolean = false,
     takesNullable: Boolean = acceptsNull
 ): CodeBlock {
+    renderRawInstance(objectDef, methodDef, scope, expressionDef, expectedType)?.let { return it }
     val codeBlock = renderExpressionCode(objectDef, methodDef, scope, expressionDef, acceptsNull = acceptsNull, takesNullable = takesNullable)
     if (acceptsNull || expectedType.isNullable || expressionDef?.type()?.isNullable != true) {
         return codeBlock
@@ -866,7 +880,8 @@ internal fun KotlinWriteContext.renderResult(
 ): CodeBlock = when {
     result != null && convertsResult(result, type) -> renderExpressionCode(objectDef, methodDef, scope, result.cast(type))
     result != null && castsBranch(result, type) -> renderBranchCast(objectDef, methodDef, scope, result, type, takesNullable)
-    !isPrimitiveType(type) -> renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
+    !isPrimitiveType(type) -> renderRawInstance(objectDef, methodDef, scope, result, type)
+        ?: renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
     result != null && canBeNull(result, methodDef, objectDef, scope) -> {
         val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = true)
         asserted(result, rendered)
@@ -1321,7 +1336,7 @@ private fun KotlinWriteContext.renderInvokeHashCodeMethod(
     return instanceExp.toBuilder().add(".hashCode()").build()
 }
 
-/** The result of a call, where that is Java's `Comparable`: a body has Kotlin's. */
+/** The result of a call whose declaration has Java's `Comparable`, or one that is not known to have Kotlin's: a body has that. */
 private fun KotlinWriteContext.asResultOfKotlin(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
@@ -1332,7 +1347,9 @@ private fun KotlinWriteContext.asResultOfKotlin(
     rendered: CodeBlock
 ): CodeBlock {
     val method = if (call is InvokeInstanceMethod) call.method else (call as InvokeStaticMethod).method
-    if (!namesComparableOfJava(call.type()) && (call.type() == TypeDef.OBJECT || typeOfJava(owner, objectDef, methodDef, SignaturePart.resultOf(method)) == null)) {
+    // One of a variable is of what the variable is inferred as
+    val named = namesComparableOfJava(call.type()) && declaredResult(owner, objectDef, method)?.let { namesComparableOfJava(it) } != false
+    if (!named && (call.type() == TypeDef.OBJECT || typeOfJava(owner, objectDef, methodDef, SignaturePart.resultOf(method)) == null)) {
         return rendered
     }
     val nullable = !rendered.toString().endsWith("!!") && (acceptsNull || isKotlinNullable(call, objectDef, methodDef, scope))

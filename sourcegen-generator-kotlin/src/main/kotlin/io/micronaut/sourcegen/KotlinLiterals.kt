@@ -33,6 +33,9 @@ private val FLOAT = ClassName("kotlin", "Float")
 
 private val DOUBLE = ClassName("kotlin", "Double")
 
+/** The types of `kotlin.collections` whose variables are covariant, but for the key of the map. */
+private val READ_ONLY_COLLECTIONS = setOf("Iterable", "Iterator", "ListIterator", "Collection", "List", "Set", "Map", "Entry")
+
 /**
  * The type of the literal a constant is written as. The type of the constant tells it for a primitive, a box, a string,
  * a class, an enum and an array. Any other type is a supertype of the value, and the class of the value tells it, as it
@@ -198,12 +201,12 @@ private fun namesUnknownVariable(argument: TypeDef): Boolean = when (val type = 
 }
 
 /**
- * Whether a type argument is or names one of a supertype, as of a `List<? super String>`, where Kotlin has none: its collections are of `out E`, but for the
- * key of a map.
+ * Whether a type argument is or names one of a supertype, as of a `List<? super String>`, where Kotlin has none: its read-only collections are of `out E`, but
+ * for the key of a map.
  */
 private fun namesSupertypeInCollection(type: ParameterizedTypeName, index: Int): Boolean {
     val argument = type.typeArguments[index]
-    val isCovariant = type.rawType.packageName == "kotlin.collections" && (type.rawType != MAP || index > 0)
+    val isCovariant = type.rawType.packageName == "kotlin.collections" && type.rawType.simpleName in READ_ONLY_COLLECTIONS && (type.rawType != MAP || index > 0)
     return argument is WildcardTypeName && argument.inTypes.isNotEmpty() && isCovariant
         || ((argument as? WildcardTypeName)?.let { it.inTypes + it.outTypes } ?: listOf(argument))
             .any { named -> named is ParameterizedTypeName && named.typeArguments.indices.any { namesSupertypeInCollection(named, it) } }
