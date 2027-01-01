@@ -634,9 +634,16 @@ private fun KotlinWriteContext.takesNullAsDeclared(argument: Argument): Boolean 
         && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope)
 }
 
-/** The result of a call that can be null, asserted where the parameter takes none. */
+/** The result of a call that can be null, asserted where the parameter takes none, or an element of varargs, whose cast is checked. */
 private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
-    if (vararg || valueType.isPrimitive || calleeOf(result, objectDef) == null) {
+    if (vararg) {
+        // An element keeps its type, which can be the one of a variable of the method
+        return checkedElement(result, rendered, asType(result.type(), objectDef, methodDef))
+    }
+    if (castsNullableResult(result) && takesNull(argument) == false) {
+        return CodeBlock.of("(%L)!!", rendered)
+    }
+    if (valueType.isPrimitive || calleeOf(result, objectDef) == null) {
         return rendered
     }
     // The model need not say what an annotation of a compiled method does

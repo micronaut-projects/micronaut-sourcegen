@@ -57,7 +57,9 @@ internal fun KotlinWriteContext.renderAssigned(
             return renderNewInstance(objectDef, methodDef, scope, converted, arguments)
         }
     }
-    return renderExpressionCode(objectDef, methodDef, scope, converted, target, acceptsNull)
+    val rendered = renderExpressionCode(objectDef, methodDef, scope, converted, target, acceptsNull, takesNullable = acceptsNull || target.isNullable)
+    // The null of a result passes its cast, and is asserted for the whole where none is taken
+    return if (!acceptsNull && !target.isNullable && !converted.type().isNullable && castsNullableResult(converted)) CodeBlock.of("(%L)!!", rendered) else rendered
 }
 
 /**
@@ -116,11 +118,10 @@ internal fun KotlinWriteContext.renderExpressionCode(
     takesNullable: Boolean = acceptsNull
 ): CodeBlock {
     val codeBlock = renderExpressionCode(objectDef, methodDef, scope, expressionDef, acceptsNull = acceptsNull, takesNullable = takesNullable)
-    val builder = codeBlock.toBuilder()
-    if (!acceptsNull && !expectedType.isNullable && expressionDef?.type()?.isNullable == true) {
-        builder.add("!!")
+    if (acceptsNull || expectedType.isNullable || expressionDef?.type()?.isNullable != true) {
+        return codeBlock
     }
-    return builder.build()
+    return CodeBlock.of("%L!!", if (hasTopLevelCast(codeBlock.toString())) addParentheses(codeBlock) else codeBlock)
 }
 
 /**
@@ -154,7 +155,7 @@ internal fun KotlinWriteContext.renderExpressionCode(
     // The null of a box is unboxed to a primitive, which throws
     is IfElse -> renderIfElse(objectDef, methodDef, scope, expressionDef, acceptsNull && !isPrimitiveType(expressionDef.type), takesNullable && !isPrimitiveType(expressionDef.type))
     is Switch -> renderSwitchExpression(objectDef, methodDef, scope, expressionDef, takesNullable && !isPrimitiveType(expressionDef.type))
-    is SwitchYieldCase -> renderSwitchYieldCase(objectDef, methodDef, scope, expressionDef, false)
+    is SwitchYieldCase -> renderSwitchYieldCase(objectDef, methodDef, scope, expressionDef, false, takesNullable = takesNullable)
     is IsNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, true)
     is IsNotNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, false)
     is IsTrue -> renderIsTrue(objectDef, methodDef, scope, expressionDef)
@@ -456,7 +457,7 @@ private fun KotlinWriteContext.renderCast(
     acceptsNull: Boolean,
     takesNullable: Boolean
 ): CodeBlock {
-    val exp: ExpressionDef = collapseNestedCasts(expressionDef.expressionDef)
+    val exp: ExpressionDef = collapseNestedCasts(expressionDef.expressionDef, if (isRef) TypeDef.OBJECT else expressionDef.type)
     val boxConversion = boxedNumericConversion(expressionDef.type, exp)
     if (boxConversion != null) {
         // A number or a char converted to the box of another is unboxed, converted and boxed: `p0.toFloat()`
@@ -466,7 +467,7 @@ private fun KotlinWriteContext.renderCast(
         return renderExpressionCode(objectDef, methodDef, scope, exp, acceptsNull = acceptsNull, takesNullable = takesNullable)
     }
     val castType = expressionDef.type
-    if (acceptsNull) {
+    if (acceptsNull || takesNullable) {
         renderNullPassingCast(objectDef, methodDef, scope, exp, castType, takesNullable)?.let { return it }
     }
     val rendered = renderExpressionCode(objectDef, methodDef, scope, exp, castType)
@@ -480,6 +481,22 @@ private fun KotlinWriteContext.renderCast(
     if (isNullLiteral(exp) && (TypeHierarchy.unwrap(castType) is ClassTypeDef || TypeHierarchy.unwrap(castType) is TypeDef.Array)) {
         // `null as String` always throws: the cast only names the type, as for an overload
         return CodeBlock.of("null as %T", asType(castType, objectDef, methodDef).copy(nullable = true))
+    }
+    return renderReferenceCast(objectDef, methodDef, scope, exp, castType, rendered)
+}
+
+/** A reference written as a value of the type, which no conversion makes of it. */
+private fun KotlinWriteContext.renderReferenceCast(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    exp: ExpressionDef,
+    castType: TypeDef,
+    rendered: CodeBlock
+): CodeBlock {
+    if (exp is Cast && KotlinConversions.unboxed(exp.type) == TypeHierarchy.unwrap(castType)) {
+        // Cast to the box already
+        return rendered
     }
     // Kotlin smart casts a parameter, a local or a property the model casts, for the statements that follow
     smartCastKey(exp)?.let { scope.markSmartCast(it) }
@@ -509,7 +526,7 @@ internal fun KotlinWriteContext.appendConversion(
         return CodeBlock.of("(%L as %T)%L", castOperand(exp, rendered),
             asType(exp.type(), objectDef, methodDef).copy(nullable = false), conversion)
     }
-    if (requiresConversionTargetParentheses(unwrapCasts(exp))) {
+    if (requiresConversionTargetParentheses(unwrapCasts(exp)) || exp is Cast && hasTopLevelCast(rendered.toString())) {
         operand = addParentheses(operand)
     }
     return operand.toBuilder().add(conversion).build()
@@ -528,7 +545,7 @@ private fun KotlinWriteContext.renderNullPassingCast(
     castType: TypeDef,
     takesNullable: Boolean
 ): CodeBlock? {
-    if (castType.isPrimitive || exp.type().isPrimitive || exp is Constant || exp !is VariableDef && !takesNullable) {
+    if (castType.isPrimitive || exp.type().isPrimitive || exp is Constant || unwrapCasts(exp) !is VariableDef && !takesNullable) {
         return null
     }
     val raw = renderExpressionCode(objectDef, methodDef, scope, exp, acceptsNull = true)
@@ -617,14 +634,7 @@ private fun KotlinWriteContext.renderConditionalBranch(
 ): CodeBlock {
     val targetType = TypeHierarchy.unwrap(type)
     val branchType = TypeHierarchy.unwrap(branch.type())
-    if (targetType !is TypeDef.Primitive && boxedNumericConversion(targetType, branch) != null) {
-        // A number or a char of another type is converted to the box of the conditional's
-        return renderExpressionCode(objectDef, methodDef, scope, branch.cast(type))
-    }
-    if (targetType is TypeDef.Primitive && targetType != TypeDef.VOID && branchType !is TypeDef.Primitive
-        && !isNullLiteral(branch) && KotlinConversions.unboxed(branchType) != targetType) {
-        // A reference of another type is converted to the conditional's primitive as the bytecode converts it:
-        // through Number, or checked as the box of a char or a boolean
+    if (convertsResult(branch, type)) {
         return renderExpressionCode(objectDef, methodDef, scope, branch.cast(type))
     }
     if (promotedToInt(branchType, targetType, otherBranch)) {
@@ -640,13 +650,33 @@ private fun KotlinWriteContext.renderConditionalBranch(
         retypesIntegerLiterals(listOf(branch, otherBranch), type, methodDef, objectDef, scope))
 }
 
-/** Whether a branch of a conditional is cast to its type, which it may not have. */
+/**
+ * Whether a result of a conditional, a switch or a case that yields is converted to its type by a cast: a number or a char
+ * of another type to its box, and a reference of another type to its primitive, as the bytecode converts it, through Number,
+ * or checked as the box of a char or a boolean.
+ */
+private fun convertsResult(result: ExpressionDef, type: TypeDef): Boolean {
+    val targetType = TypeHierarchy.unwrap(type)
+    return if (targetType is TypeDef.Primitive) {
+        targetType != TypeDef.VOID && !isPrimitiveType(result.type()) && !isNullLiteral(result) && KotlinConversions.unboxed(result.type()) != targetType
+    } else {
+        boxedNumericConversion(targetType, result) != null
+    }
+}
+
+/** Whether a result of a switch or of a case that yields is written converted or cast to its type. */
+internal fun isWrittenAsItsType(result: ExpressionDef, type: TypeDef): Boolean = convertsResult(result, type) || castsBranch(result, type)
+
+/** Whether a result of a switch, cast to its type, is a conditional or a switch with a `null` result, which passes the cast. */
+internal fun isNullCast(result: ExpressionDef, type: TypeDef): Boolean = castsBranch(result, type) && resultsInNull(result)
+
+/** Whether a result of a conditional, a switch or a case that yields is cast to its type, which it may not have. */
 internal fun castsBranch(branch: ExpressionDef, targetType: TypeDef): Boolean =
-    targetType !is TypeDef.Primitive && !isNullLiteral(branch)
-        && (unrelatedTypes(targetType, TypeHierarchy.unwrap(branch.type())) || castCanFail(branch.cast(targetType)))
+    !isPrimitiveType(targetType) && !isNullLiteral(branch)
+        && (unrelatedTypes(targetType, branch.type()) || isCheckedCast(branch.cast(targetType)))
 
 /**
- * The value written for a result of a conditional or a switch. Kotlin types the expression by its results, and the
+ * The value written for a result of a conditional or a switch that is not cast to its type. Kotlin types the expression by its results, and the
  * literal of a constant typed as a supertype of its value is of another type than the model has: it is cast to the one
  * of the expression. `if (flag) 5 as Any else 6L as Any` is an `Any`, where Kotlin makes a `Long` of the 5 without the
  * casts. So is a nested conditional of such constants that is of another type.
@@ -665,6 +695,7 @@ internal fun KotlinWriteContext.typedResult(
 ): CodeBlock {
     val castType = { nullable: Boolean -> asKotlinComparable(asType(type, objectDef, methodDef)).let { if (nullable) it.copy(nullable = true) else it } }
     return when {
+        isWrittenAsItsType(result, type) -> rendered
         isSupertypeConstant(result) -> CodeBlock.of(AS_FORMAT, rendered, castType(false))
         result is SwitchYieldCase -> rendered
         typesLiterals && isIntegerLiteral(result) ->
@@ -685,6 +716,13 @@ private fun promotedToInt(branchType: TypeDef, targetType: TypeDef, otherBranch:
         && (branchType == TypeDef.Primitive.BYTE || branchType == TypeDef.Primitive.SHORT || branchType == TypeDef.Primitive.CHAR)
         && TypeHierarchy.unwrap(otherBranch.type()) != branchType
 
+/** Whether Kotlin types a value as nullable by its type: one that is, and a box. */
+private fun hasNullableKotlinType(value: ExpressionDef): Boolean = value.type().isNullable || !isPrimitiveType(value.type()) && KotlinConversions.unboxed(value.type()) != null
+
+/** Whether a conditional or a switch has a result, also of a nested one, that Kotlin types as nullable and that is cast to its type. */
+internal fun castsNullableResult(value: ExpressionDef): Boolean = !isPrimitiveType(value.type())
+    && resultsOf(value).any { if (castsBranch(it, value.type())) hasNullableKotlinType(it) else castsNullableResult(it) }
+
 /**
  * A branch cast to the conditional's type: a value Kotlin types as nullable stays nullable, the null passes the cast, as it
  * does in Java. So does one that can be null whatever its type, where a nullable type is taken.
@@ -697,15 +735,18 @@ private fun KotlinWriteContext.renderBranchCast(
     type: TypeDef,
     takesNullable: Boolean
 ): CodeBlock {
-    val branchType = TypeHierarchy.unwrap(branch.type())
-    val nullable = branchType !is TypeDef.Primitive && (branchType.isNullable || KotlinConversions.unboxed(branchType) != null
-        || takesNullable && canBeNull(branch, methodDef, objectDef, scope))
+    val nullable = hasNullableKotlinType(branch) || !isPrimitiveType(branch.type()) && takesNullable && canBeNull(branch, methodDef, objectDef, scope)
     val rendered = renderExpressionCode(objectDef, methodDef, scope, branch, acceptsNull = nullable)
+    // Kotlin smart casts it where all the results are cast
+    smartCastKey(branch)?.let { scope.markSmartCast(it) }
     val operand = castOperand(branch, rendered)
     return CodeBlock.of(AS_FORMAT, operand, asType(type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it })
 }
 
-/** A result of a conditional, a switch or a case that yields. The null of a box is unboxed to a primitive, which throws. */
+/**
+ * A result of a conditional, a switch or a case that yields, cast to its type where it may not have it. The null of a box is
+ * unboxed to a primitive, which throws.
+ */
 internal fun KotlinWriteContext.renderResult(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
@@ -714,6 +755,8 @@ internal fun KotlinWriteContext.renderResult(
     type: TypeDef,
     takesNullable: Boolean
 ): CodeBlock = when {
+    result != null && convertsResult(result, type) -> renderExpressionCode(objectDef, methodDef, scope, result.cast(type))
+    result != null && castsBranch(result, type) -> renderBranchCast(objectDef, methodDef, scope, result, type, takesNullable)
     !isPrimitiveType(type) -> renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
     result != null && canBeNull(result, methodDef, objectDef, scope) -> {
         val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = true)
@@ -732,8 +775,9 @@ private fun KotlinWriteContext.renderSwitchExpression(
     val typesLiterals = retypesIntegerLiterals(resultsOf(expressionDef), expressionDef.type, methodDef, objectDef, scope)
     val renderResult = { result: ExpressionDef ->
         val converted = KotlinConversions.coerce(result, expressionDef.type)
-        val rendered = if (converted is SwitchYieldCase) renderSwitchYieldCase(objectDef, methodDef, scope, converted, true, typesLiterals, takesNullable)
-            else renderResult(objectDef, methodDef, scope, converted, expressionDef.type, takesNullable)
+        val rendered = if (converted is SwitchYieldCase && !isWrittenAsItsType(converted, expressionDef.type))
+            renderSwitchYieldCase(objectDef, methodDef, scope, converted, true, typesLiterals, takesNullable)
+            else renderResult(objectDef, methodDef, scope, converted, expressionDef.type, takesNullable || isNullCast(converted, expressionDef.type))
         typedResult(objectDef, methodDef, scope, converted, rendered, expressionDef.type, takesNullable, typesLiterals)
     }
     val builder: CodeBlock.Builder = CodeBlock.builder()
@@ -825,12 +869,13 @@ private fun KotlinWriteContext.renderYieldingLambda(
     val builder = CodeBlock.builder()
     val returned = yieldedBy(expressionDef)
     // The others are cast where they are returned
-    val literals = returned.filterNot { requiresImplicitReturnCast(expressionDef.type, it.type()) }
+    val literals = returned.filterNot { requiresImplicitReturnCast(expressionDef.type, it.type()) || castsBranch(it, expressionDef.type) }
     if (returned.any { isSupertypeConstant(it) } || typesLiterals && literals.any { isIntegerLiteral(it) }
         || retypesIntegerLiterals(literals, expressionDef.type, methodDef, objectDef, caseScope)) {
         // Typed as the model has it, and not by the literals it returns
         val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
-        val nullable = caseScope.yieldsNullable || returned.any { isNullLiteral(it) } || literals.any { canBeNullLiteral(it) }
+        val nullable = caseScope.yieldsNullable || literals.any { canBeNullLiteral(it) }
+            || returned.any { isNullLiteral(it) || castsBranch(it, expressionDef.type) && hasNullableKotlinType(it) }
         builder.add("kotlin.run<%T> %L@{\n", if (nullable) type.copy(nullable = true) else type, label)
     } else {
         builder.add("kotlin.run %L@{\n", label)
@@ -906,13 +951,18 @@ private fun KotlinWriteContext.renderInstanceOf(
     scope: KotlinRenderScope,
     expressionDef: InstanceOf
 ): CodeBlock {
-    smartCastKey(expressionDef.expression)?.let { scope.markSmartCast(it) }
-    var operand = renderExpressionCode(objectDef, methodDef, scope, expressionDef.expression, true, acceptsNull = true)
-    if (requiresCastOperandParentheses(unwrapCasts(expressionDef.expression))) {
+    val expression = expressionDef.expression
+    smartCastKey(expression)?.let { scope.markSmartCast(it) }
+    // A cast that can fail throws before the check, and one that converts makes another type of the value
+    val checked = expression is Cast && (isCheckedCast(writtenCast(expression)) || isBoxedNumericCast(expression))
+    var operand = renderExpressionCode(objectDef, methodDef, scope, expression, !checked, acceptsNull = true)
+    val isCast = hasTopLevelCast(operand.toString())
+    if (requiresCastOperandParentheses(unwrapCasts(expression)) || isCast) {
         // `if (a) b else c is T` checks `c` alone
         operand = addParentheses(operand)
     }
-    if (unrelatedTypes(referencedType(expressionDef.expression), expressionDef.instanceType)) {
+    val type = if (checked) expression.type() else referencedType(expression)
+    if (unrelatedTypes(type, expressionDef.instanceType) || isCast && (javaClassOf(type) == null || javaClassOf(expressionDef.instanceType) == null)) {
         // Kotlin rejects a check that is always false, which Java makes of the value as an Object
         operand = CodeBlock.of(CAST_FORMAT, operand, ANY.copy(nullable = true))
     }
@@ -1055,13 +1105,30 @@ private fun KotlinWriteContext.renderNewArrayInitialized(
     val iterator: Iterator<ExpressionDef> = expressionDef.expressions.iterator()
     while (iterator.hasNext()) {
         val expression = iterator.next()
-        builder.add(renderAssigned(objectDef, methodDef, scope, expression, componentType))
+        builder.add(checkedElement(KotlinConversions.coerce(expression, componentType),
+            renderAssigned(objectDef, methodDef, scope, expression, componentType), asType(componentType, objectDef, methodDef)))
         if (iterator.hasNext()) {
             builder.add(", ")
         }
     }
     builder.add(")")
     return builder.build()
+}
+
+/**
+ * An element of an array or of varargs. Kotlin leaves the last cast of one out, as storing it in the array checks it, which
+ * throws another exception, or none where the array takes any value: one that can fail is followed by another.
+ *
+ * @param type The type the element is written as
+ */
+internal fun checkedElement(element: ExpressionDef, rendered: CodeBlock, type: TypeName): CodeBlock {
+    if (element !is Cast || !isCheckedCast(writtenCast(element)) || !hasTopLevelCast(rendered.toString())) {
+        return rendered
+    }
+    // A null passes a cast to a type that is nullable
+    val nullable = type.isNullable || rendered.toString().endsWith("?")
+    val checked = CodeBlock.of(AS_FORMAT, addParentheses(rendered), ANY.copy(nullable = nullable))
+    return if (type.copy(nullable = false) == ANY) checked else CodeBlock.of(AS_FORMAT, checked, type.copy(nullable = nullable))
 }
 
 private fun KotlinWriteContext.renderInvokeGetClassMethod(
@@ -1370,7 +1437,7 @@ private fun KotlinWriteContext.renderStructuralEquality(
  */
 private fun knownTypes(operand: ExpressionDef, scope: KotlinRenderScope, yielded: Boolean = false): Set<TypeDef?> {
     // A cast to Object, and one to the type a value has, is not written
-    val value = withoutUnwrittenCasts(if (TypeHierarchy.unwrap(operand.type()) == TypeDef.OBJECT) collapseNestedCasts(operand) else operand)
+    val value = withoutUnwrittenCasts(if (TypeHierarchy.unwrap(operand.type()) == TypeDef.OBJECT) collapseNestedCasts(operand, TypeDef.OBJECT) else operand)
     return when {
         isNullLiteral(value) -> emptySet()
         smartCastKey(value)?.let { yielded || scope.isSmartCast(it) } == true -> setOf(null)
@@ -1480,10 +1547,6 @@ private fun KotlinWriteContext.renderReferenceIdentity(
 private fun identityType(operand: ExpressionDef): TypeDef =
     if (operand is Cast && (castCanFail(operand) || isBoxedNumericCast(operand))) operand.type else referencedType(operand)
 
-/** A cast that converts a number or a char to the box of another, which is compared as that box. */
-private fun isBoxedNumericCast(cast: Cast): Boolean =
-    boxedNumericConversion(cast.type, collapseNestedCasts(cast.expressionDef)) != null
-
 /**
  * An operand compared by reference. A reference cast that can fail is kept, as Java checks it; a value Kotlin types as
  * a primitive is compared as the box the model has, as an `Any?` - identity of a primitive type is not Kotlin.
@@ -1525,7 +1588,7 @@ private fun KotlinWriteContext.renderAsAny(
 ): CodeBlock {
     // The cast that boxes a primitive is the one to Any
     val boxed = if (operand is Cast && operand.expressionDef.type().isPrimitive || operand is Cast && !operand.type.isPrimitive) {
-        collapseNestedCasts(operand)
+        collapseNestedCasts(operand, TypeDef.OBJECT)
     } else {
         operand
     }

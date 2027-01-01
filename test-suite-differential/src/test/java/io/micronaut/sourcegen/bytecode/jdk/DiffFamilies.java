@@ -96,6 +96,7 @@ final class DiffFamilies {
         if (all || f.contains("argument")) {
             DiffArguments.generate(m);
             DiffNulls.generate(m);
+            DiffCheckedCasts.generate(m);
         }
         return expressions;
     }
