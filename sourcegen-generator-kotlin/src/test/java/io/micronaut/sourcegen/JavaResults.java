@@ -104,6 +104,18 @@ public final class JavaResults {
     public interface TextGiver extends Marked.VariableGiver<String> {
     }
 
+    /** Gives a text that is not null, as an annotation says that is not there at runtime. */
+    public interface AnnotatedGiver extends Marked.VariableGiver<@org.eclipse.jdt.annotation.NonNull String> {
+    }
+
+    /** Gives a text that is not null, whatever it says of the variable of the one between. */
+    public interface InheritedTextGiver extends Marked.NonNullGiver<@org.jspecify.annotations.Nullable String> {
+    }
+
+    /** Gives a text or null, as the one between says. */
+    public interface InheritedNullableGiver extends Marked.OptionalGiver<String> {
+    }
+
     /** Gives no null for a text, and has a method of the same name that can. */
     public interface OverloadedConverter extends Marked.Converter {
         @org.jspecify.annotations.Nullable
@@ -151,6 +163,14 @@ public final class JavaResults {
         /** Gives what its variable says. */
         public interface VariableGiver<T extends @org.jspecify.annotations.Nullable Object> {
             T give();
+        }
+
+        /** Gives no null, whatever its variable says. */
+        public interface NonNullGiver<T extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<@org.jspecify.annotations.NonNull T> {
+        }
+
+        /** Gives null too, whatever its variable says. */
+        public interface OptionalGiver<T extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<@org.jspecify.annotations.Nullable T> {
         }
 
         /** Gives a text or null. */

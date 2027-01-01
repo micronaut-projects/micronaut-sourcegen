@@ -498,10 +498,14 @@ internal fun KotlinWriteContext.nullifiedFields(objectDef: ObjectDef): Set<Strin
         } else {
             emptyList()
         }
-        return (fields + properties).filter { isNullified(objectDef, it) }.map { it.name }.toSet()
+        return (fields + properties).filter { isNullified(objectDef, it, variableFields(objectDef)) }.map { it.name }.toSet()
     }
     return nullifiedFieldsCache.getOrPut(objectDef) { compute() }
 }
+
+/** The names of the fields of a definition that hold a value of a type variable that can be null. */
+internal fun KotlinWriteContext.variableFields(objectDef: ObjectDef?): Set<String> =
+    if (objectDef == null) emptySet() else variableFieldsCache.getOrPut(objectDef) { KotlinFieldRules.fieldsOfNullableVariables(objectDef) }
 
 /** Whether a compiled class is a Kotlin one, whose parameters are not the platform types a Java one has. */
 internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup.reflective()): Boolean {

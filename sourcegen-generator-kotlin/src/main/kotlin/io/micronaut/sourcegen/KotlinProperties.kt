@@ -181,7 +181,7 @@ internal fun KotlinWriteContext.buildProperty(
     objectDef: ObjectDef?
 ): PropertySpec {
     val modifiers = exposedToNest(objectDef, field.name, declaredModifiers)
-    val declaration = KotlinFieldRules.declarationOf(objectDef, field, modifiers)
+    val declaration = KotlinFieldRules.declarationOf(objectDef, field, modifiers, variableFields(objectDef))
     return buildProperty(
         field.name,
         if (declaration.nullified) field.type.makeNullable() else field.type,

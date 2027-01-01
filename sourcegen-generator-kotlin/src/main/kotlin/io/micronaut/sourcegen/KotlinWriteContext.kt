@@ -49,6 +49,7 @@ internal class KotlinWriteContext(
      * definition.
      */
     val nullifiedFieldsCache = IdentityHashMap<ObjectDef, Set<String>>()
+    val variableFieldsCache = IdentityHashMap<ObjectDef, Set<String>>()
 
     /** Whether a method of the file returns a value Kotlin types as nullable, where the model does not, by method. */
     val nullableReturnsCache = IdentityHashMap<MethodDef, Boolean>()

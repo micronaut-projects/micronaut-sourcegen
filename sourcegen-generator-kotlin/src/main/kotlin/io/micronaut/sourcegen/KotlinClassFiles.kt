@@ -68,6 +68,10 @@ internal fun annotationsOfParameter(executable: Executable, index: Int): List<An
         method.typeAnnotations { it is TypeAnnotation.FormalParameterTarget && it.formalParameterIndex() == index }
 }
 
+/** The annotations of a type argument a class gives to one of the interfaces it extends, by their indices. */
+internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: Int): List<Annotation> =
+    fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }.orEmpty()
+
 /** The annotations of the bounds of a type variable a method declares. */
 internal fun annotationsOfBounds(executable: Executable, variable: TypeVariable<*>): List<Annotation> = methodOf(executable)?.let { method ->
     val index = executable.typeParameters.indexOf(variable)
@@ -79,10 +83,18 @@ internal fun annotationsOfBounds(executable: Executable, variable: TypeVariable<
 private fun <A : Attribute<A>> AttributedElement.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
     findAttribute(attribute).map(annotations).orElse(emptyList())
 
-/** The annotations of the type at the target itself, an inner one with its outer types, not those of its elements or its type arguments. */
-private fun AttributedElement.typeAnnotations(isTarget: (TypeAnnotation.TargetInfo) -> Boolean): List<Annotation> {
+/**
+ * The annotations of the type at the target itself, an inner one with its outer types, not those of its elements or its type arguments.
+ *
+ * @param argument The index of the type argument whose annotations they are instead, or `null`
+ */
+private fun AttributedElement.typeAnnotations(argument: Int? = null, isTarget: (TypeAnnotation.TargetInfo) -> Boolean): List<Annotation> {
+    val path = listOfNotNull(argument).map { TypeAnnotation.TypePathComponent.Kind.TYPE_ARGUMENT to it }
     val ofTarget = { annotations: List<TypeAnnotation> ->
-        annotations.filter { isTarget(it.targetInfo()) && it.targetPath().all { path -> path.typePathKind() == TypeAnnotation.TypePathComponent.Kind.INNER_TYPE } }.map { it.annotation() }
+        annotations.filter { annotation ->
+            isTarget(annotation.targetInfo()) && path == annotation.targetPath().filter { it.typePathKind() != TypeAnnotation.TypePathComponent.Kind.INNER_TYPE }
+                .map { it.typePathKind() to it.typeArgumentIndex() }
+        }.map { it.annotation() }
     }
     return annotations(Attributes.runtimeVisibleTypeAnnotations()) { ofTarget(it.annotations()) } +
         annotations(Attributes.runtimeInvisibleTypeAnnotations()) { ofTarget(it.annotations()) }

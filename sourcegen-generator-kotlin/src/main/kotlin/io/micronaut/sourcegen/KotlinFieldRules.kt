@@ -53,12 +53,13 @@ internal object KotlinFieldRules {
      * @param objectDef The definition declaring the field
      * @param field     The field
      * @param modifiers The modifiers the property is declared with
+     * @param held      The names of the fields that hold a value of a type variable that can be null
      * @return How the field is declared as a Kotlin property
      */
-    fun declarationOf(objectDef: ObjectDef?, field: FieldDef, modifiers: Set<Modifier>): Declaration {
+    fun declarationOf(objectDef: ObjectDef?, field: FieldDef, modifiers: Set<Modifier>, held: Set<String>): Declaration {
         val static = field.modifiers.contains(Modifier.STATIC)
         val byConstructors = !static && isAssignedByEveryConstructor(objectDef, field)
-        val nullified = isNullified(objectDef, field)
+        val nullified = isNullified(objectDef, field, held)
         // A Kotlin property must be initialized where it is declared, or by every constructor; one a constructor
         // assigns more than once, as in a try and its catch, is a lateinit var. A field no constructor assigns holds
         // the JVM default: null, or the default of its primitive
@@ -131,9 +132,11 @@ internal object KotlinFieldRules {
      * value. So is a field the model assigns `null`, a wrapper, which holds `null` where it is assigned it, and
      * one that would be a lateinit var whose accessors clash with methods of the definition - @JvmField cannot
      * be lateinit. One that is assigned a value of a type variable that can be null is nullable too.
+     *
+     * @param held The names of those
      */
-    fun isNullified(objectDef: ObjectDef?, field: FieldDef): Boolean =
-        isNullifiedByModel(objectDef, field) || takesNullableVariables(field.type) && holdsNullableVariable(objectDef, field)
+    fun isNullified(objectDef: ObjectDef?, field: FieldDef, held: Set<String>): Boolean =
+        isNullifiedByModel(objectDef, field) || takesNullableVariables(field.type) && field.name in held
 
     /** The same, whatever the type variables of the values are. */
     private fun isNullifiedByModel(objectDef: ObjectDef?, field: FieldDef): Boolean {
@@ -158,52 +161,51 @@ internal object KotlinFieldRules {
         return assigned
     }
 
-    /** Whether the field is initialized with a value of a type variable that can be null, or a method or a lambda in an initializer assigns it one. */
-    private fun holdsNullableVariable(objectDef: ObjectDef?, field: FieldDef): Boolean {
+    /**
+     * @param objectDef A definition
+     * @return The names of its fields that are initialized with a value of a type variable that can be null, or that a method or a lambda
+     * in an initializer assigns one
+     */
+    fun fieldsOfNullableVariables(objectDef: ObjectDef): Set<String> = buildSet {
+        val initialized = (objectDef as? ClassDef)?.fields.orEmpty().filter { it.initializer.isPresent }
         val own = NullableVariables(emptyList(), objectDef, emptySet()) { emptySet() }
-        if (field.initializer.orElse(null)?.let { own.has(it, emptySet()) } == true) {
-            return true
-        }
-        val initializers = (objectDef as? ClassDef)?.fields.orEmpty().mapNotNull { it.initializer.orElse(null) }
-            .map { MethodDef.builder("initializer").addStatement(it.returning()).build() }
-        return (objectDef?.methods.orEmpty() + initializers).any { holdsNullableVariable(listOf(it), objectDef, field, emptySet()) { emptySet() } }
+        initialized.filter { own.has(it.initializer.get(), emptySet()) }.forEach { add(it.name) }
+        val initializers = initialized.map { MethodDef.builder("initializer").addStatement(it.initializer.get().returning()).build() }
+        (objectDef.methods + initializers).forEach { addFieldsOfNullableVariables(listOf(it), objectDef, emptySet()) { emptySet() } }
     }
 
     /**
-     * Whether a function or a lambda in it does.
+     * Adds those a function or a lambda in it assigns.
      *
      * @param functions The function, and those it is written in
      * @param notNull   The variables that conditions tell are not null where the function is written
      * @param captured  The locals of the functions it is written in that hold such a value
      */
-    private fun holdsNullableVariable(
+    private fun MutableSet<String>.addFieldsOfNullableVariables(
         functions: List<MethodDef>,
-        objectDef: ObjectDef?,
-        field: FieldDef,
+        objectDef: ObjectDef,
         notNull: Set<String>,
         captured: () -> Set<String>
-    ): Boolean {
-        // Of the few functions that assign the field only
+    ) {
+        // Of the functions that assign a field only
         val locals by lazy { computeVariableLocals(functions, objectDef, captured(), notNull, ::computeAssignedLocals) }
-        var found = false
-        val ofLambda = { lambda: MethodDef, known: Set<String> ->
-            found = found || holdsNullableVariable(listOf(lambda) + functions, objectDef, field, known) { locals }
-        }
+        val ofLambda = { lambda: MethodDef, known: Set<String> -> addFieldsOfNullableVariables(listOf(lambda) + functions, objectDef, known) { locals } }
         forEachStatement(Multi(functions.first().statements), notNull, ofLambda) { statement, known ->
-            val value = if (isOf(objectDef, field, statement)) assignedValue(statement, field) else null
-            found = found || value != null && NullableVariables(functions, objectDef, locals, ::computeAssignedLocals).has(value, known)
+            val assigned = ownAssignment(objectDef, statement)
+            if (assigned != null && assigned.first !in this && NullableVariables(functions, objectDef, locals, ::computeAssignedLocals).has(assigned.second, known)) {
+                add(assigned.first)
+            }
         }
-        return found
     }
 
-    /** Whether a statement assigns a field of the definition, and not one of the same name of another type. */
-    private fun isOf(objectDef: ObjectDef?, field: FieldDef, statement: StatementDef): Boolean {
-        val owner = when {
-            statement is PutField && Modifier.STATIC !in field.modifiers -> TypeHierarchy.unwrap(statement.field.declaringType)
-            statement is PutStaticField && Modifier.STATIC in field.modifiers -> statement.field.ownerType
-            else -> return false
+    /** The name of the field of the definition that a statement assigns, and the value: `null` for one of another type. */
+    private fun ownAssignment(objectDef: ObjectDef, statement: StatementDef): Pair<String, ExpressionDef>? {
+        val (owner, name, value) = when (statement) {
+            is PutField -> Triple(TypeHierarchy.unwrap(statement.field.declaringType), statement.field.name, statement.expression)
+            is PutStaticField -> Triple(statement.field.ownerType, statement.field.name, statement.expression)
+            else -> return null
         }
-        return owner == TypeDef.THIS || (owner as? ClassTypeDef)?.name == objectDef?.name
+        return if (owner == TypeDef.THIS || (owner as? ClassTypeDef)?.name == objectDef.name) name to value else null
     }
 
     /** The value a statement assigns to the field. */

@@ -701,8 +701,10 @@ class StrictTypeTest {
     /** A lambda gives null where its interface extends one that takes it: one that is given a nullable type, and one of Java. */
     @Test
     fun lambdaGivesNullToAnInterfaceOfANullableType() {
-        val taking = listOf(NullableGiver::class.java, InheritedGiver::class.java, JavaGiver::class.java, JavaResults.TextGiver::class.java, JavaResults.Marked.NullableGiver::class.java)
-        for (type in (taking + listOf(TextGiver::class.java, JavaResults.Marked.TextGiver::class.java)).map { ClassTypeDef.of(it) }) {
+        val taking = listOf(NullableGiver::class.java, InheritedGiver::class.java, JavaGiver::class.java, JavaResults.TextGiver::class.java, JavaResults.Marked.NullableGiver::class.java,
+            JavaResults.InheritedNullableGiver::class.java, InheritedOptionalGiver::class.java)
+        val refusing = listOf(TextGiver::class.java, JavaResults.Marked.TextGiver::class.java, JavaResults.AnnotatedGiver::class.java, JavaResults.InheritedTextGiver::class.java, InheritedNonNullGiver::class.java)
+        for (type in (taking + refusing).map { ClassTypeDef.of(it) }) {
             for (result in listOf<(ExpressionDef) -> ExpressionDef>({ it }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, NULLABLE_STRING) })) {
                 val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type)
                     .addParameter("value", NULLABLE_STRING).build { _, (value) -> type.lambda.implement { _, _ -> result(value).returning() }.returning() }).build()
@@ -1008,3 +1010,15 @@ fun interface JavaGiver : JavaResults.Giver
 
 /** Gives a text that is not null. */
 fun interface TextGiver : VariableGiver<String>
+
+/** Gives no null, whatever its variable says. */
+interface NonNullGiver<T> : VariableGiver<T & Any>
+
+/** Gives a text that is not null, as the one between says. */
+fun interface InheritedNonNullGiver : NonNullGiver<String?>
+
+/** Gives null too, whatever its variable says. */
+interface OptionalGiver<T> : VariableGiver<T?>
+
+/** Gives a text or null, as the one between says. */
+fun interface InheritedOptionalGiver : OptionalGiver<String>

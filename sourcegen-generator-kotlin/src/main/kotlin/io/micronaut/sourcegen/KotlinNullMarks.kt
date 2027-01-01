@@ -26,13 +26,13 @@ import java.lang.classfile.Annotation
 import java.lang.classfile.AnnotationValue
 import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
-import java.lang.reflect.AnnotatedParameterizedType
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.TypeVariable
 import java.util.Optional
+import kotlin.reflect.KTypeParameter
 
 /*
  * Whether the parameters of a method take null, and its result or a field can be null, as Kotlin sees them.
@@ -242,8 +242,8 @@ internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, objectDef: Objec
 /**
  * What an interface gives for a variable of one it extends.
  *
- * @property variable   Its own variable, or `null` where it sets another type
- * @property allowsNull Whether the other type can be null, or `null` where that is not known
+ * @property variable   Its own variable, or `null` where it gives another type or says whether the one of the variable can be null
+ * @property allowsNull Whether the type can be null, or `null` where that is not known
  */
 private class TypeArgument(val variable: TypeVariable<*>?, val allowsNull: Boolean? = null)
 
@@ -259,20 +259,23 @@ private fun argumentOf(type: Class<*>, variable: TypeVariable<*>): TypeArgument?
 private fun argumentOf(type: Class<*>, extended: Int, index: Int): TypeArgument {
     val variable = (type.genericInterfaces[extended] as? ParameterizedType)?.actualTypeArguments?.get(index) as? TypeVariable<*>
     val said = if (isKotlin(type)) givesNullable(type, type.interfaces[extended], index)
-        else (type.annotatedInterfaces[extended] as? AnnotatedParameterizedType)?.annotatedActualTypeArguments?.get(index)?.annotations.orEmpty()
-            .map { it.annotationClass.java }.filter { it.packageName in KOTLIN_NULLNESS_PACKAGES && (it.simpleName in NULLABLE || it.simpleName in NOT_NULL) }
-            .takeIf { it.isNotEmpty() }?.all { it.simpleName in NULLABLE }
+        else knownNullness(annotationsOfTypeArgument(type, extended, index).mapNotNull { nullnessOf(it, type) })
     return when {
-        variable != null && said != true -> TypeArgument(variable)
+        variable != null && said == null -> TypeArgument(variable)
         // One of Java can be null where nothing says that it is not
         else -> TypeArgument(null, said ?: if (isKotlin(type)) null else !isNullMarked(type, type))
     }
 }
 
-/** Whether a Kotlin interface gives a nullable type for a variable of one it extends, or `null` where kotlin-reflect is not there to read it. */
+/**
+ * Whether a Kotlin interface gives a nullable type for a variable of one it extends, or `null` where that is its own variable, neither
+ * `T?` nor `T & Any`, or where kotlin-reflect is not there to read it.
+ */
 @Suppress("NO_REFLECTION_IN_CLASS_PATH")
 private fun givesNullable(type: Class<*>, extended: Class<*>, index: Int): Boolean? = try {
-    type.kotlin.supertypes.firstOrNull { it.classifier == extended.kotlin }?.arguments?.get(index)?.type?.isMarkedNullable
+    type.kotlin.supertypes.firstOrNull { it.classifier == extended.kotlin }?.arguments?.get(index)?.type?.let { argument ->
+        if (argument.isMarkedNullable) true else if (argument.classifier is KTypeParameter && !argument.toString().endsWith("& Any")) null else false
+    }
 } catch (e: Throwable) {
     null
 }
