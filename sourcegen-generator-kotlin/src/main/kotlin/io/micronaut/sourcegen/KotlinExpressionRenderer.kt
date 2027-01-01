@@ -107,12 +107,9 @@ internal fun KotlinWriteContext.renderVariableNull(
     val type = asType(target, objectDef, methodDef)
     val nullable = isNullableVariable(target, functionsAround(methodDef, objectDef), objectDef)
     if (scope.refusesNull && nullable) {
-        val converted = if (isConverted(value, target)) value.cast(target) else value
-        return renderVariableConstant(objectDef, methodDef, scope, converted, target)?.let { CodeBlock.of("(%L)!!", it) }
-            ?: asserted(converted, renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = true))
+        return renderRefusedVariable(objectDef, methodDef, scope, value, target)
     }
-    if (!canBeNullLiteral(value) || type !is TypeVariableName
-        && (!scope.refusesNull || type.isNullable || isPrimitiveType(target) || !isNullLiteral(value) && isConverted(value, target))) {
+    if (!canBeNullLiteral(value) || type !is TypeVariableName && !(scope.refusesNull && !type.isNullable && refusesNullOf(value, target))) {
         return null
     }
     val rendered = if (isNullLiteral(value)) CodeBlock.of("null") else renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = true)
@@ -124,6 +121,23 @@ internal fun KotlinWriteContext.renderVariableNull(
     return if (!typed && (isNullLiteral(value) || TypeHierarchy.unwrap(value.type()) == TypeHierarchy.unwrap(target))) rendered
         else CodeBlock.of(AS_FORMAT, castOperand(value, rendered), if (typed) type else type.copy(nullable = true))
 }
+
+/** A value of a type variable that can be null, where the interface takes none of it. */
+private fun KotlinWriteContext.renderRefusedVariable(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    value: ExpressionDef,
+    target: TypeDef
+): CodeBlock {
+    val converted = if (isConverted(value, target)) value.cast(target) else value
+    return renderVariableConstant(objectDef, methodDef, scope, converted, target)?.let { CodeBlock.of("(%L)!!", it) }
+        ?: asserted(converted, renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = true))
+}
+
+/** Whether the null of a value is to be refused where it is given as another type than a variable, which no conversion of it does. */
+private fun refusesNullOf(value: ExpressionDef, target: TypeDef): Boolean =
+    !isPrimitiveType(target) && (isNullLiteral(value) || !isConverted(value, target))
 
 /** Whether the result of a function is cast or converted to its type, which throws for null too. */
 private fun isConverted(value: ExpressionDef, target: TypeDef): Boolean =
@@ -564,14 +578,19 @@ private fun KotlinWriteContext.renderCast(
         // Kotlin has no primitive casts, a numeric conversion is a member function
         return appendConversion(objectDef, methodDef, rendered, exp, conversion)
     }
-    if (isNullLiteral(exp) && (TypeHierarchy.unwrap(castType) is ClassTypeDef || TypeHierarchy.unwrap(castType) is TypeDef.Array)) {
+    val none = if (isNullLiteral(exp)) renderCastNull(objectDef, methodDef, castType, acceptsNull) else null
+    return none ?: renderReferenceCast(objectDef, methodDef, scope, exp, castType, rendered)
+}
+
+/** A `null` cast to a type, or `null` where it is written as any other reference. */
+private fun KotlinWriteContext.renderCastNull(objectDef: ObjectDef?, methodDef: MethodDef, castType: TypeDef, acceptsNull: Boolean): CodeBlock? {
+    val type = asType(castType, objectDef, methodDef)
+    return when (TypeHierarchy.unwrap(castType)) {
         // `null as String` always throws: the cast only names the type, as for an overload
-        return CodeBlock.of("null as %T", asType(castType, objectDef, methodDef).copy(nullable = true))
+        is ClassTypeDef, is TypeDef.Array -> CodeBlock.of("null as %T", type.copy(nullable = true))
+        is TypeDef.TypeVariable -> if (acceptsNull) CodeBlock.of("null as %T", takingNull(castType, type, functionsAround(methodDef, objectDef), objectDef)) else null
+        else -> null
     }
-    if (acceptsNull && isNullLiteral(exp) && TypeHierarchy.unwrap(castType) is TypeDef.TypeVariable) {
-        return CodeBlock.of("null as %T", takingNull(castType, asType(castType, objectDef, methodDef), functionsAround(methodDef, objectDef), objectDef))
-    }
-    return renderReferenceCast(objectDef, methodDef, scope, exp, castType, rendered)
 }
 
 /** A reference written as a value of the type, which no conversion makes of it. */
@@ -1318,6 +1337,21 @@ private fun KotlinWriteContext.renderInvokeHashCodeMethod(
     return instanceExp.toBuilder().add(".hashCode()").build()
 }
 
+/**
+ * Whether a lambda is written to give a nullable type.
+ *
+ * @param takesNull Whether its interface takes null, or `null` where that is not known
+ */
+private fun KotlinWriteContext.yieldsNullable(implementation: MethodDef, takesNull: Boolean?, objectDef: ObjectDef?, methodDef: MethodDef): Boolean {
+    val type = implementation.returnType
+    return when (takesNull) {
+        false -> false
+        // The variable of a raw interface is written as its bound, which is not null
+        true -> type.isNullable || takesNullableVariables(type) || TypeHierarchy.unwrap(type) is TypeDef.TypeVariable && asType(type, objectDef, methodDef) !is TypeVariableName
+        null -> type.isNullable || takesNullableVariables(type) && givesNullableVariable(implementation, objectDef)
+    }
+}
+
 /** A lambda implementing a functional interface, an expression body or the statements of a block one. */
 private fun KotlinWriteContext.renderLambda(
     objectDef: ObjectDef?,
@@ -1332,8 +1366,7 @@ private fun KotlinWriteContext.renderLambda(
     copies.forEach { (name, copy) -> lambdaScope.copyLocal(name, copy) }
     lambdaScope.returnType = implementation.returnType
     val takesNull = takesNullResult(expressionDef, methodDef, objectDef)
-    lambdaScope.yieldsNullable = implementation.returnType.isNullable
-        || takesNullableVariables(implementation.returnType) && (takesNull ?: givesNullableVariable(implementation, objectDef))
+    lambdaScope.yieldsNullable = yieldsNullable(implementation, takesNull, objectDef, methodDef)
     lambdaScope.refusesNull = takesNull == false
     // A renamed parameter does not take the name of a local the body declares
     implementation.statements.forEach { declaredLocals(it).forEach(lambdaScope::declare) }
@@ -1454,9 +1487,20 @@ private fun KotlinWriteContext.renderExpressionBody(
     returned.expression?.let { renderVariableNull(objectDef, implementation, lambdaScope, it, type) }?.let { return it }
     val result = lambdaResult(implementation, returned)
     result?.let { renderVariableConstant(objectDef, implementation, lambdaScope, it, type) }?.let { return it }
-    return if (result != null && lambdaScope.refusesNull && takesNullableVariables(type)) renderAssigned(objectDef, implementation, lambdaScope, result, type)
+    val rendered = if (result != null && lambdaScope.refusesNull && takesNullableVariables(type)) renderAssigned(objectDef, implementation, lambdaScope, result, type)
         else renderExpressionCode(objectDef, implementation, lambdaScope, result, acceptsNull = lambdaScope.yieldsNullable)
+    return if (result == null) rendered else renderRefusedNull(objectDef, implementation, lambdaScope, result, type, rendered)
 }
+
+/** The result of a lambda, asserted where the model types it nullable and the interface is known to take no null, whatever its type argument is. */
+internal fun KotlinWriteContext.renderRefusedNull(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    value: ExpressionDef,
+    type: TypeDef,
+    rendered: CodeBlock
+): CodeBlock = if (scope.refusesNull && type.isNullable && (isNullLiteral(value) || isKotlinNullable(value, objectDef, methodDef, scope))) asserted(value, rendered) else rendered
 
 /** Whether a lambda results in a value of a type variable that can be null. */
 private fun KotlinWriteContext.givesNullableVariable(implementation: MethodDef, objectDef: ObjectDef?): Boolean {

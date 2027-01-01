@@ -375,13 +375,13 @@ private fun KotlinWriteContext.renderReturned(
     }
     val yielded = yieldedType?.let { KotlinConversions.coerce(returned, it) }
     if (yielded != null && (isPrimitiveType(yieldedType) || isWrittenAsItsType(yielded, yieldedType))) {
-        return renderResult(objectDef, methodDef, scope, yielded, yieldedType, scope.yieldsNullable)
+        return renderRefusedNull(objectDef, methodDef, scope, yielded, yieldedType, renderResult(objectDef, methodDef, scope, yielded, yieldedType, scope.yieldsNullable))
     }
     val returnType = yieldedType ?: methodDef.returnType
     val value = if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) returned.cast(returnType) else returned
     val acceptsNull = if (yieldedType != null) scope.yieldsNullable
         else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
-    return renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
+    return renderRefusedNull(objectDef, methodDef, scope, value, returnType, renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull))
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(

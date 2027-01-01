@@ -163,7 +163,8 @@ internal fun KotlinWriteContext.isDeclaredNotNull(owner: ClassTypeDef?, methodNa
     val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
     return try {
         compiledExecutable(type, methodName, parameterTypes)?.let { executable ->
-            knownNullness(annotationsOfParameter(executable, index).orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) })
+            val annotations = annotationsOfParameter(executable, index) ?: annotationsOfParameterAtRuntime(executable, index)
+            knownNullness(annotations.mapNotNull { nullnessOf(it, executable.declaringClass) })
         } == false
     } catch (e: LinkageError) {
         // A type of a signature is not there
@@ -194,7 +195,12 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
  * @param variable The variable of the method the parameter is of, whose bounds say it where the parameter does not
  */
 internal fun annotationsAllowNull(executable: Executable, index: Int, variable: TypeVariable<*>? = null): Boolean? {
-    val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable.declaringClass) }
+    val annotations = annotationsOfParameter(executable, index)
+    val nullness = (annotations ?: annotationsOfParameterAtRuntime(executable, index)).mapNotNull { nullnessOf(it, executable.declaringClass) }
+    if (annotations == null) {
+        // What is there at runtime only does not tell that there is no other one
+        return knownNullness(nullness)
+    }
     val ofBounds = variable?.let { annotationsOfBound(it, 0) }.orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) }
     return knownNullness(nullness) ?: knownNullness(ofBounds) ?: when {
         isNullMarked(executable, executable.declaringClass) -> false
@@ -237,10 +243,7 @@ internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, methodDef: Metho
     }
     val definition = generationScope.definitionOf(lambda.type, objectDef)
     if (definition != null) {
-        val method = definition.methods.firstOrNull { it.name == target.name && it.parameters.size == target.parameters.size && it.statements.isEmpty() } ?: return null
-        // The nullable type of a variable is written as the variable
-        return givesNullable(TypeOperations.typeVariablesOf(definition).map { it.name }, (TypeHierarchy.unwrap(method.returnType) as? TypeDef.TypeVariable)?.name)
-            ?: (method.returnType.isNullable || returnsNullable(definition, method))
+        return takesNullResult(definition, target, givesNullable)
     }
     val type = loadedClass(lambda.type, generationScope.typeLookup()) ?: return null
     return try {
@@ -253,6 +256,14 @@ internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, methodDef: Metho
     } catch (e: TypeNotPresentException) {
         null
     }
+}
+
+private fun KotlinWriteContext.takesNullResult(definition: ObjectDef, target: MethodDef, givesNullable: (List<String>, String?) -> Boolean?): Boolean? {
+    val method = declaredCallee(definition, target.name, target.parameters.map { it.type })
+        ?: definition.methods.firstOrNull { it.name == target.name && it.parameters.size == target.parameters.size && it.statements.isEmpty() } ?: return null
+    // The nullable type of a variable is written as the variable, which Kotlin infers for a raw type
+    return givesNullable(TypeOperations.typeVariablesOf(definition).map { it.name }, (TypeHierarchy.unwrap(method.returnType) as? TypeDef.TypeVariable)?.name)
+        ?: (method.returnType.isNullable || returnsNullable(definition, method) || isNullableVariable(method.returnType, listOf(method), definition))
 }
 
 private fun takesNullResult(type: Class<*>, method: Method, givesNullable: (List<String>, String?) -> Boolean?): Boolean? {

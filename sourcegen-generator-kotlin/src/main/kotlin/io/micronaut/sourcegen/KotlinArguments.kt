@@ -626,13 +626,21 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
-        // A value is cast to a variable the receiver gives as it is, and not to the nullable type of it
-        val takesNull = if (vararg) false else if (isReceiverArgumentNullable(argument, true)) true else if (canBeNull(argument)) takesNull(argument) else null
+        val takesNull = takesNullValue(argument)
         val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = takesNull ?: takesNullAsDeclared(argument),
             takesNullable = takesNull == true && isComposed(value))
         assertedResult(argument, converted, rendered)
     }
+}
+
+/** Whether the parameter takes null where the argument can be one, or `null` where that is not known. An element of varargs is asserted. */
+private fun KotlinWriteContext.takesNullValue(argument: Argument): Boolean? = when {
+    argument.vararg -> false
+    // A value is cast to a variable the receiver gives as it is, and not to the nullable type of it
+    isReceiverArgumentNullable(argument, true) -> true
+    canBeNull(argument) -> takesNull(argument)
+    else -> null
 }
 
 /** Whether the parameter the call declares for an argument that is not known to be null takes one. */
@@ -658,10 +666,15 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
     if (calleeOf(result, objectDef) == null) {
         return if (refusesNullable(argument, result)) asserted(result, rendered) else rendered
     }
+    if (refusesNullableResult(argument, result)) CodeBlock.of("%L!!", rendered) else rendered
+}
+
+/** Whether the parameter takes no result of a call that can be null. */
+private fun KotlinWriteContext.refusesNullableResult(argument: Argument, result: ExpressionDef): Boolean = with(argument) {
     // The model need not say what an annotation of a compiled method does, nor that a value of a variable can be null
     val named = isTypedNullable(result, valueType.isNullable, objectDef)
     val typedNullable = named || !takesVariable(argument) && isNullableVariable(result.type(), functionsAround(methodDef, objectDef), objectDef)
-    if ((valueType.isNullable || typedNullable) && refusesNull(argument, result, typedNullable, valueType.isNullable || named)) CodeBlock.of("%L!!", rendered) else rendered
+    (valueType.isNullable || typedNullable) && refusesNull(argument, result, typedNullable, valueType.isNullable || named)
 }
 
 /** Whether the parameter takes no value that Kotlin types as nullable, which is no result of a call. */
