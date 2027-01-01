@@ -168,6 +168,10 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
         // Kotlin has no literal for void: the class of its Unit is another
         return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
     }
+    if (literalType is TypeDef.Array && asType(literalType.componentType, null) is ParameterizedTypeName) {
+        // Kotlin has no literal for an array of a generic class. Qualified: a member function named arrayOf would be resolved first
+        return CodeBlock.of("kotlin.arrayOf<%T>().javaClass", asType(arrayElementType(literalType), null))
+    }
     // The class of an Int is the one of the primitive, unless asked for the one of the box
     return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
         if (literalType is ClassTypeDef) asClassName(literalType) else asType(literal, null))

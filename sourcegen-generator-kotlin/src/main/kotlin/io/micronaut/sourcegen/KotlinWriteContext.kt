@@ -59,6 +59,9 @@ internal class KotlinWriteContext(
     /** The locals the statements of a function assign again, by function. */
     val assignedLocalsCache = IdentityHashMap<MethodDef, Set<String>>()
 
+    /** The locals of a function, and those it captures, that hold a value of a type variable that can be null, by function. */
+    val variableLocalsCache = IdentityHashMap<MethodDef, Set<String>>()
+
     /** The type arguments of the supertypes of a definition that are nullable, by definition. */
     val nullableArgumentsCache = IdentityHashMap<ObjectDef, Set<TypeDef>>()
 

@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.model.ClassTypeDef
+import io.micronaut.sourcegen.model.ExpressionDef.Lambda
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
@@ -27,6 +28,9 @@ import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.lang.reflect.ParameterizedType
+import java.lang.reflect.Type
 import java.lang.reflect.TypeVariable
 import java.util.Optional
 
@@ -79,13 +83,24 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
 
 /**
  * Whether a parameter is a variable of the method that Kotlin infers as a nullable type of a value that can be null: one
- * without bounds, which nothing but parameters of the variable itself names. An `AtomicReference<T>` fixes it, and a result
+ * without bounds or with nullable ones, which nothing but parameters of the variable itself names. An `AtomicReference<T>` fixes it, and a result
  * that names it would be nullable where the caller takes no null.
  */
 private fun infersNullable(method: MethodDef, index: Int, nullableResult: Boolean): Boolean {
     val name = (TypeHierarchy.unwrap(method.parameters[index].type) as? TypeDef.TypeVariable)?.name
-    return method.typeVariables.any { it.name == name && it.bounds.isEmpty() }
-        && isFreeVariable(name, method.parameters.map { it.type }, method.returnType, nullableResult)
+    // A bound that is a variable of the class is the type argument of the receiver, which need not be nullable
+    return method.typeVariables.any { it.name == name && isNullableVariable(it, listOf(method), null) }
+        && variablesAbove(name, method).all { isFreeVariable(it, method.parameters.map { parameter -> parameter.type }, method.returnType, nullableResult) }
+}
+
+/** The names of a variable of a method and of those its bounds name, which are nullable where it is. */
+internal fun variablesAbove(name: String?, method: MethodDef): Set<String> = buildSet {
+    fun collect(variable: String?) {
+        if (variable != null && add(variable)) {
+            method.typeVariables.firstOrNull { it.name == variable }?.bounds?.forEach { collect((TypeHierarchy.unwrap(it) as? TypeDef.TypeVariable)?.name) }
+        }
+    }
+    collect(name)
 }
 
 /** Whether a parameter is such a variable of a compiled Java method, whose bounds Kotlin takes null for, but of a generic type. */
@@ -191,6 +206,51 @@ internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: Me
         false
     }
 }
+
+/**
+ * Whether a lambda takes `null` as its result, or `null` where nothing is known of its interface: one of a compiled Java interface does,
+ * whose result is of a platform type where nothing says that it is not null, and one of a generated interface where that is written so.
+ */
+internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, objectDef: ObjectDef?): Boolean? {
+    val target = lambda.target
+    val definition = generationScope.definitionOf(lambda.type, objectDef)
+    if (definition != null) {
+        return definition.methods.firstOrNull { it.name == target.name && it.parameters.size == target.parameters.size && it.statements.isEmpty() }
+            ?.let { it.returnType.isNullable || returnsNullable(definition, it) }
+    }
+    val type = loadedClass(lambda.type, generationScope.typeLookup()) ?: return null
+    return try {
+        (type.declaredMethods.toList() + type.methods).firstOrNull { method ->
+            Modifier.isAbstract(method.modifiers) && method.name == target.name && method.parameterCount == target.parameters.size
+        }?.let { method ->
+            knownNullness(annotationsOfResult(method).mapNotNull { nullnessOf(it, method.declaringClass) })
+                ?: if (resultIsFixed(type, method)) null else !(isNullMarked(method) || method.declaringClass.isAnnotationPresent(Metadata::class.java))
+        }
+    } catch (e: LinkageError) {
+        // A type of a signature is not there
+        null
+    } catch (e: TypeNotPresentException) {
+        null
+    }
+}
+
+/**
+ * Whether a method gives what an interface that inherits it, or one between them, sets a variable of its own to: a type that can be
+ * nullable, which reflection does not tell.
+ */
+private fun resultIsFixed(type: Class<*>, method: Method): Boolean =
+    (method.genericReturnType as? TypeVariable<*>)?.let { argumentOf(type, it) !is TypeVariable<*> } == true
+
+/** What an interface sets a variable of one it extends to, or `null` where it does not extend it or extends it raw. */
+private fun argumentOf(type: Class<*>, variable: TypeVariable<*>): Type? =
+    if (type == variable.genericDeclaration) variable
+    else type.genericInterfaces.firstNotNullOfOrNull { extended ->
+        val above = ((extended as? ParameterizedType)?.rawType ?: extended) as Class<*>
+        when (val argument = argumentOf(above, variable)) {
+            is TypeVariable<*> -> (extended as? ParameterizedType)?.actualTypeArguments?.get(above.typeParameters.indexOf(argument))
+            else -> argument
+        }
+    }
 
 /** Whether an annotation that Kotlin knows says that a field of a compiled class can be null, or the annotations cannot be read. */
 internal fun isDeclaredNullable(type: Class<*>, fieldName: String): Boolean =

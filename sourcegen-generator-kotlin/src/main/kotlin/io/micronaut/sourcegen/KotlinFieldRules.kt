@@ -63,8 +63,9 @@ internal object KotlinFieldRules {
         // assigns more than once, as in a try and its catch, is a lateinit var. A field no constructor assigns holds
         // the JVM default: null, or the default of its primitive
         val lateInit = !nullified && isAssignedAfterConstruction(objectDef, field, byConstructors)
-        // A val is assigned where it is declared, or once by each constructor: anything else the model assigns is a var
-        val reassigned = nullified || field.initializer.isEmpty && (!byConstructors && assignments(objectDef, field) > 0
+        // A val is assigned where it is declared, or once by each constructor, also a value of a type variable that can be
+        // null: anything else the model assigns is a var
+        val reassigned = isNullifiedByModel(objectDef, field) || field.initializer.isEmpty && (!byConstructors && assignments(objectDef, field) > 0
             || byConstructors && assignments(objectDef, field) > constructorsOf(objectDef))
         // A constant of a primitive or a String is one of the compiler, which an annotation can name
         val constant = static && Modifier.FINAL in modifiers && !reassigned && field.initializer.orElse(null)
@@ -129,9 +130,13 @@ internal object KotlinFieldRules {
      * called, and a boxed one. It is a nullable property holding `null`, read with `!!` where Kotlin needs a
      * value. So is a field the model assigns `null`, a wrapper, which holds `null` where it is assigned it, and
      * one that would be a lateinit var whose accessors clash with methods of the definition - @JvmField cannot
-     * be lateinit.
+     * be lateinit. One that is assigned a value of a type variable that can be null is nullable too.
      */
-    fun isNullified(objectDef: ObjectDef?, field: FieldDef): Boolean {
+    fun isNullified(objectDef: ObjectDef?, field: FieldDef): Boolean =
+        isNullifiedByModel(objectDef, field) || takesNullableVariables(field.type) && holdsNullableVariable(objectDef, field)
+
+    /** The same, whatever the type variables of the values are. */
+    private fun isNullifiedByModel(objectDef: ObjectDef?, field: FieldDef): Boolean {
         if (field.type.isNullable || field.type is TypeDef.Primitive) {
             return false
         }
@@ -145,20 +150,60 @@ internal object KotlinFieldRules {
 
     /** Whether a statement of the definition assigns `null` to the field. */
     private fun isAssignedNull(objectDef: ObjectDef?, field: FieldDef): Boolean {
-        if (objectDef == null) {
-            return false
-        }
         var assigned = false
-        val bodies = objectDef.methods.flatMap { it.statements } + listOfNotNull((objectDef as? ClassDef)?.staticInitializer)
+        val bodies = objectDef?.methods.orEmpty().flatMap { it.statements } + listOfNotNull((objectDef as? ClassDef)?.staticInitializer)
         bodies.forEach { body ->
-            forEachStatement(body) { statement ->
-                if (statement is PutField && statement.field.name == field.name && isNullLiteral(statement.expression)
-                    || statement is PutStaticField && statement.field.name == field.name && isNullLiteral(statement.expression)) {
-                    assigned = true
-                }
-            }
+            forEachStatement(body) { statement -> assigned = assigned || assignedValue(statement, field)?.let { isNullLiteral(it) } == true }
         }
         return assigned
+    }
+
+    /** Whether a method of the definition assigns the field a value of a type variable that can be null. */
+    private fun holdsNullableVariable(objectDef: ObjectDef?, field: FieldDef): Boolean =
+        objectDef?.methods.orEmpty().any { holdsNullableVariable(listOf(it), objectDef, field, emptySet()) { emptySet() } }
+
+    /**
+     * Whether a function or a lambda in it does.
+     *
+     * @param functions The function, and those it is written in
+     * @param notNull   The variables that conditions tell are not null where the function is written
+     * @param captured  The locals of the functions it is written in that hold such a value
+     */
+    private fun holdsNullableVariable(
+        functions: List<MethodDef>,
+        objectDef: ObjectDef?,
+        field: FieldDef,
+        notNull: Set<String>,
+        captured: () -> Set<String>
+    ): Boolean {
+        // Of the few functions that assign the field only
+        val locals by lazy { computeVariableLocals(functions, objectDef, captured(), notNull, ::computeAssignedLocals) }
+        var found = false
+        val ofLambda = { lambda: MethodDef, known: Set<String> ->
+            found = found || holdsNullableVariable(listOf(lambda) + functions, objectDef, field, known) { locals }
+        }
+        forEachStatement(Multi(functions.first().statements), notNull, ofLambda) { statement, known ->
+            val value = if (isOf(objectDef, field, statement)) assignedValue(statement, field) else null
+            found = found || value != null && NullableVariables(functions, objectDef, locals, ::computeAssignedLocals).has(value, known)
+        }
+        return found
+    }
+
+    /** Whether a statement assigns a field of the definition, and not one of the same name of another type. */
+    private fun isOf(objectDef: ObjectDef?, field: FieldDef, statement: StatementDef): Boolean {
+        val owner = when {
+            statement is PutField && Modifier.STATIC !in field.modifiers -> TypeHierarchy.unwrap(statement.field.declaringType)
+            statement is PutStaticField && Modifier.STATIC in field.modifiers -> statement.field.ownerType
+            else -> return false
+        }
+        return owner == TypeDef.THIS || (owner as? ClassTypeDef)?.name == objectDef?.name
+    }
+
+    /** The value a statement assigns to the field. */
+    private fun assignedValue(statement: StatementDef, field: FieldDef): ExpressionDef? = when {
+        statement is PutField && statement.field.name == field.name -> statement.expression
+        statement is PutStaticField && statement.field.name == field.name -> statement.expression
+        else -> null
     }
 
     private val BOXED_PRIMITIVES = mapOf(

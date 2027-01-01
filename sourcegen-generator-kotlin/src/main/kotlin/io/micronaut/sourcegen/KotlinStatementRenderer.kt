@@ -55,32 +55,23 @@ internal fun containsOwnReturn(statement: StatementDef): Boolean {
  * The returns of a statement that return from its function, not those of its lambdas or its switch expressions,
  * nor those after a statement that cannot complete, which are not written.
  */
-internal fun ownReturns(statement: StatementDef?, action: (Return) -> Unit) {
-    when (statement) {
-        is Return -> action(statement)
-        is Multi -> for (nested in statement.statements) {
-            ownReturns(nested, action)
-            if (Completion.KOTLIN.cannotCompleteNormally(nested)) {
-                break
-            }
+internal fun ownReturns(statement: StatementDef?, action: (Return) -> Unit) = ownReturns(statement, emptySet()) { returned, _ -> action(returned) }
+
+/**
+ * The same, with the variables that conditions tell are not null where each of them returns.
+ *
+ * @param notNull Those where the statement starts
+ */
+internal fun ownReturns(statement: StatementDef?, notNull: Set<String>, action: (Return, Set<String>) -> Unit) {
+    if (statement is Return) {
+        action(statement, notNull)
+        return
+    }
+    for ((nested, known) in nestedStatements(statement, notNull)) {
+        ownReturns(nested, known, action)
+        if (statement is Multi && Completion.KOTLIN.cannotCompleteNormally(nested)) {
+            break
         }
-        is StatementDef.If -> ownReturns(statement.statement, action)
-        is StatementDef.IfElse -> {
-            ownReturns(statement.statement, action)
-            ownReturns(statement.elseStatement, action)
-        }
-        is StatementDef.While -> ownReturns(statement.statement, action)
-        is StatementDef.Synchronized -> ownReturns(statement.statement, action)
-        is StatementDef.Switch -> {
-            statement.cases.values.forEach { ownReturns(it, action) }
-            ownReturns(statement.defaultCase, action)
-        }
-        is StatementDef.Try -> {
-            ownReturns(statement.statement, action)
-            statement.catches.forEach { ownReturns(it.statement, action) }
-            ownReturns(statement.finallyStatement, action)
-        }
-        else -> Unit
     }
 }
 
@@ -379,6 +370,9 @@ private fun KotlinWriteContext.renderReturned(
     returned: ExpressionDef
 ): CodeBlock {
     val yieldedType = scope.returnType
+    if (yieldedType != null && !scope.yieldsNullable) {
+        renderVariableNull(objectDef, methodDef, scope, returned, yieldedType)?.let { return it }
+    }
     val yielded = yieldedType?.let { KotlinConversions.coerce(returned, it) }
     if (yielded != null && (isPrimitiveType(yieldedType) || isWrittenAsItsType(yielded, yieldedType))) {
         return renderResult(objectDef, methodDef, scope, yielded, yieldedType, scope.yieldsNullable)
@@ -397,18 +391,15 @@ private fun KotlinWriteContext.renderDefineAndAssign(
     statementDef: DefineAndAssign
 ): CodeBlock {
     // A local the model assigns `null`, or of a wrapper, is nullable
-    val nullable = statementDef.variable.name in nullableLocals(methodDef)
+    val nullable = statementDef.variable.name in nullableLocals(methodDef, objectDef)
     val definition = CodeBlock.builder()
         .add("var %N:%T", statementDef.variable.name, asType(statementDef.variable.type, objectDef, methodDef)
             .let { if (nullable) it.copy(nullable = true) else it })
         .add(" = ")
         .add(renderAssigned(objectDef, methodDef, scope, statementDef.expression, statementDef.variable.type, nullable))
         .build()
-    if (nullable) {
-        scope.markNullableLocal(statementDef.variable.name)
-    }
     // Declared only after the initializer is rendered - a lambda in it cannot see the variable
-    scope.declare(statementDef.variable.name)
+    scope.declareLocal(statementDef.variable.name, nullable)
     return definition
 }
 

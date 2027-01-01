@@ -168,8 +168,12 @@ private class Call(
     val overloaded: Boolean
 ) {
     /** The name of the variable a parameter is declared as where the call infers it: none that the receiver fixes. */
-    fun inferredVariable(index: Int): String? =
-        (declaredTypes?.get(index)?.let { TypeHierarchy.unwrap(it) } as? TypeDef.TypeVariable)?.name?.takeIf { it !in receiverArguments }
+    fun inferredVariable(index: Int): String? = declaredVariable(index)?.takeIf { it !in receiverArguments }
+
+    /** The type argument of the receiver, where a parameter is declared as the variable it is of. */
+    fun receiverArgument(index: Int): TypeDef? = declaredVariable(index)?.let { receiverArguments[it] }
+
+    private fun declaredVariable(index: Int): String? = (declaredTypes?.get(index)?.let { TypeHierarchy.unwrap(it) } as? TypeDef.TypeVariable)?.name
 }
 
 private fun KotlinWriteContext.callOf(
@@ -451,7 +455,7 @@ private fun KotlinWriteContext.selectedAs(
     val nullable = takesNull == true
     val operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
     val bare = !nullable && !castSplits(value) && (takesNull == null || resultsInPlatformType(argument) && !canBeNullLiteral(value))
-    (if (bare) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
+    (if (bare) operand else castOperand(value, operand)) to if (nullable) takingNull(type, name, functionsAround(methodDef, objectDef), objectDef) else name
 }
 
 /** The part of a value a cast after it applies to: the last branch of a conditional. */
@@ -589,6 +593,10 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
     if (conversion != null) {
         return convertedPrimitiveArgument(argument, conversion)
     }
+    if (parameterKind is TypeDef.Primitive && KotlinConversions.coerce(value, parameterType) !== value) {
+        // Unboxed as any number, which selects the overload too: a cast to the primitive takes its own box only
+        return null
+    }
     val (operand, type) = if (isNullLiteral(value)) CodeBlock.of("null") to asType(parameterType.makeNullable(), objectDef)
         else selectedAs(argument, parameterType, asType(parameterType, objectDef))
     // Kotlin declares the parameter of a compiled method as its own Comparable
@@ -618,7 +626,8 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
-        val takesNull = if (vararg) false else if (canBeNull(argument)) takesNull(argument) else null
+        // A value is cast to a variable the receiver gives as it is, and not to the nullable type of it
+        val takesNull = if (vararg) false else if (isReceiverArgumentNullable(argument, true)) true else if (canBeNull(argument)) takesNull(argument) else null
         val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = takesNull ?: takesNullAsDeclared(argument),
             takesNullable = takesNull == true && isComposed(value))
@@ -640,15 +649,35 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
         // An element keeps its type, which can be the one of a variable of the method
         return checkedElement(result, rendered, asType(result.type(), objectDef, methodDef))
     }
-    if (castsNullableResult(result) && takesNull(argument) == false) {
+    if (castsNullableResult(result) && takesNull(argument) == false && !isReceiverArgumentNullable(argument)) {
         return CodeBlock.of("(%L)!!", rendered)
     }
-    if (valueType.isPrimitive || calleeOf(result, objectDef) == null) {
+    if (valueType.isPrimitive) {
         return rendered
     }
-    // The model need not say what an annotation of a compiled method does
-    val typedNullable = isTypedNullable(result, valueType.isNullable, objectDef)
-    if ((valueType.isNullable || typedNullable) && refusesNull(argument, result, typedNullable)) CodeBlock.of("%L!!", rendered) else rendered
+    if (calleeOf(result, objectDef) == null) {
+        return if (refusesNullable(argument, result)) asserted(result, rendered) else rendered
+    }
+    // The model need not say what an annotation of a compiled method does, nor that a value of a variable can be null
+    val named = isTypedNullable(result, valueType.isNullable, objectDef)
+    val typedNullable = named || !takesVariable(argument) && isNullableVariable(result.type(), functionsAround(methodDef, objectDef), objectDef)
+    if ((valueType.isNullable || typedNullable) && refusesNull(argument, result, typedNullable, valueType.isNullable || named)) CodeBlock.of("%L!!", rendered) else rendered
+}
+
+/** Whether the parameter takes no value that Kotlin types as nullable, which is no result of a call. */
+private fun KotlinWriteContext.refusesNullable(argument: Argument, value: ExpressionDef): Boolean = with(argument) {
+    (valueType.isNullable || !takesVariable(argument))
+        && isKotlinNullable(value, objectDef, methodDef, scope) && refusesNull(argument, value, true)
+}
+
+/** Whether the parameter is a variable of a class, which a value of the variable is passed as, and not one the call infers. */
+private fun KotlinWriteContext.takesVariable(argument: Argument): Boolean = with(argument) {
+    parameterKind is TypeDef.TypeVariable && call.inferredVariable(index) == null || isReceiverArgumentNullable(argument)
+}
+
+/** Whether the parameter is a variable of the receiver's class that stands for a type that can be null, as the one of a `Holder<String?>`. */
+private fun KotlinWriteContext.isReceiverArgumentNullable(argument: Argument, annotated: Boolean = false): Boolean = with(argument) {
+    call.receiverArgument(index)?.let { isNullableArgument(call, it, annotated) } == true
 }
 
 /**
@@ -657,13 +686,16 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
  * bounds and the type another argument gives it.
  *
  * @param typedNullable Whether Kotlin types the result as nullable
+ * @param nullableType  Whether it does as the type is nullable, and not as the one of a variable
  */
-private fun KotlinWriteContext.refusesNull(argument: Argument, result: ExpressionDef, typedNullable: Boolean): Boolean = with(argument) {
+private fun KotlinWriteContext.refusesNull(argument: Argument, result: ExpressionDef, typedNullable: Boolean, nullableType: Boolean = false): Boolean = with(argument) {
     val variable = call.inferredVariable(index)
-    val fixed = variable != null && typedNullable && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
-    when (takesNull(argument)) {
+    val annotated = calleeOf(result, objectDef)?.let { (owner, method) -> generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method) } == true
+    val fixed = variable != null && typedNullable && (invokedDefinition(call)?.let { variablesAbove(variable, it) } ?: setOf(variable))
+        .any { name -> fixedTypes(call, name).any { it.invariant && !isNullableArgument(call, it.type, annotated) } }
+    when (if (isReceiverArgumentNullable(argument, annotated)) true else takesNull(argument)) {
         true -> false
-        false -> variable == null || fixed || isBoundedVariable(variable, call)
+        false -> variable == null || fixed || isBoundedVariable(variable, call, nullableType)
         null -> (fixed || variable == null && returnsVariable(result, objectDef))
             && (KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup()))
     }
@@ -677,15 +709,15 @@ internal fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTy
 }
 
 /**
- * Whether Kotlin types a result as nullable: the one of a compiled method that is annotated so, also where the model does not
+ * Whether Kotlin types a result as nullable: the one of a generated method, or of a compiled method that is annotated so, also where the model does not
  * know of it. The one of a Java method that has no annotation is of a platform type, which is passed as it is.
  *
  * @param nullable Whether the model says that the result can be null
  */
 internal fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
     val (owner, method) = calleeOf(result, objectDef) ?: return false
-    return nullable && (returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup()))
-        || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method)
+    val generated = generationScope.definitionOf(owner, objectDef) != null
+    return nullable && (generated || isKotlinClass(owner, generationScope.typeLookup())) || !generated && returnsNullable(owner, method)
 }
 
 /** Whether a value is the result of a generated method that returns a variable it declares. */
@@ -696,11 +728,35 @@ private fun KotlinWriteContext.returnsVariable(value: ExpressionDef, objectDef: 
     return returned != null && declared.typeVariables.any { it.name == returned.name }
 }
 
-/** Whether a variable of the invoked method has bounds, or is one of a compiled method that takes no null. */
-private fun KotlinWriteContext.isBoundedVariable(variable: String, call: Call): Boolean {
+/**
+ * Whether a variable of the invoked method has bounds that are not nullable, or is one of a compiled method that takes no null.
+ *
+ * @param nullableType Whether a value of a nullable type is passed: the result of the call is nullable too then where it names the variable, and it
+ *                     can be used as one that is not
+ */
+private fun KotlinWriteContext.isBoundedVariable(variable: String, call: Call, nullableType: Boolean): Boolean {
     val definition = generationScope.definitionOf(call.owner, call.objectDef) ?: return true
-    return declaredCallee(definition, call.methodName!!, call.sameArityTypes!!)?.typeVariables.orEmpty().any { it.name == variable && it.bounds.isNotEmpty() }
+    val method = invokedDefinition(call) ?: return false
+    // A bound can be a variable of the class, which the receiver gives
+    val above = variablesAbove(variable, method)
+    val constrainsResult = nullableType && TypeOperations.mentionsVariable(method.returnType) { it in above }
+    return method.typeVariables.any { it.name == variable && (constrainsResult && it.bounds.isNotEmpty() || !isNullableVariable(it, listOf(method), definition)) }
+        || above.any { name -> call.receiverArguments[name]?.let { !isNullableArgument(call, it) } == true }
 }
+
+/** The generated method a call invokes. */
+private fun KotlinWriteContext.invokedDefinition(call: Call): MethodDef? =
+    generationScope.definitionOf(call.owner, call.objectDef)?.let { declaredCallee(it, call.methodName!!, call.sameArityTypes!!) }
+
+/**
+ * Whether a type argument, of the receiver or of the type of a value, is one that can be null.
+ *
+ * @param annotated Whether it is for a value that Kotlin types as the nullable type of a variable, which the variable itself does not take. Only
+ *                  a compiled method says so: the type is written as the variable
+ */
+private fun KotlinWriteContext.isNullableArgument(call: Call, type: TypeDef, annotated: Boolean = false): Boolean =
+    if (annotated) type.isNullable && TypeHierarchy.unwrap(type) !is TypeDef.TypeVariable
+    else type.isNullable || isNullableVariable(type, functionsAround(call.methodDef, call.objectDef), call.objectDef)
 
 /**
  * A value cast to the bounds of a variable the invoked method declares: an unbounded wildcard of one is
@@ -766,7 +822,7 @@ private fun KotlinWriteContext.renderIntersectionArray(
     // The bounds can name a variable of the class or of the function, which the helper's own must not shadow
     var name = "T"
     var suffix = 1
-    while (isVariablePartOfTheDefinition(name, objectDef, methodDef, false)) {
+    while (isVariablePartOfTheDefinition(name, objectDef, methodDef, false) || isVariableOfEnclosingFunction(name, objectDef, methodDef)) {
         name = "T" + suffix++
     }
     var array: TypeName = TypeVariableName(name)

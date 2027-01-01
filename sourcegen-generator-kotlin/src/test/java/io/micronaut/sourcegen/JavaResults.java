@@ -41,6 +41,11 @@ public final class JavaResults {
     @org.jspecify.annotations.Nullable
     public static StringBuilder missing;
 
+    /** The nullable type of a variable. */
+    public static <T> @org.jspecify.annotations.Nullable T orNull(T value) {
+        return value;
+    }
+
     /** A class with a field. */
     public static class Held {
         public String text = "text";
@@ -90,6 +95,19 @@ public final class JavaResults {
         return value -> { };
     }
 
+    /** Gives a value, or none. */
+    public interface Giver {
+        Object give();
+    }
+
+    /** Gives no null for a text, and has a method of the same name that can. */
+    public interface OverloadedConverter extends Marked.Converter {
+        @org.jspecify.annotations.Nullable
+        default Object convert(Integer number) {
+            return null;
+        }
+    }
+
     /** Takes an array. */
     public interface Taker {
         boolean take(String[] values);
@@ -114,6 +132,44 @@ public final class JavaResults {
         @org.jetbrains.annotations.Nullable
         public static String annotatedForCompiler(boolean flag) {
             return flag ? "text" : null;
+        }
+
+        /** Takes no null. */
+        public static String take(Object value) {
+            return "taken " + value.hashCode();
+        }
+
+        /** Gives no null. */
+        public interface Giver {
+            Object give();
+        }
+
+        /** Gives what its variable says. */
+        public interface VariableGiver<T extends @org.jspecify.annotations.Nullable Object> {
+            T give();
+        }
+
+        /** Gives a text or null. */
+        public interface NullableGiver extends VariableGiver<@org.jspecify.annotations.Nullable String> {
+        }
+
+        /** Gives no null, whatever its variable says. */
+        public interface ObjectMapper<T extends @org.jspecify.annotations.Nullable Object> {
+            Object map(T input);
+        }
+
+        /** Takes a text. */
+        public interface TextMapper extends ObjectMapper<String> {
+        }
+
+        /** Gives a number that is not null. */
+        public interface Numbers {
+            Long give();
+        }
+
+        /** Gives no null for a text. */
+        public interface Converter {
+            Object convert(String text);
         }
 
         /** A variable that takes null, as its bound says. */

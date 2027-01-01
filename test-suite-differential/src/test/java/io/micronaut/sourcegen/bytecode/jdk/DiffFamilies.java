@@ -98,6 +98,7 @@ final class DiffFamilies {
             DiffNulls.generate(m);
             DiffCheckedCasts.generate(m);
             DiffKnownTypes.generate(m);
+            DiffStrictTypes.generate(m);
         }
         return expressions;
     }
