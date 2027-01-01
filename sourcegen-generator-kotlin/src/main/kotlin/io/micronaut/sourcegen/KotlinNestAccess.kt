@@ -111,11 +111,11 @@ internal fun forEachExpression(definition: ObjectDef, action: (ExpressionDef) ->
     when (definition) {
         is ClassDef -> {
             definition.staticInitializer?.let { forEachExpression(it, action) }
-            definition.fields.forEach { field -> field.initializer.ifPresent { visit(it, action) } }
+            definition.fields.forEach { field -> field.initializer.ifPresent { visitExpressions(it, action) } }
         }
         is EnumDef -> {
-            definition.fields.forEach { field -> field.initializer.ifPresent { visit(it, action) } }
-            definition.enumConstants.forEach { constant -> constant.constructorArgs.forEach { visit(it, action) } }
+            definition.fields.forEach { field -> field.initializer.ifPresent { visitExpressions(it, action) } }
+            definition.enumConstants.forEach { constant -> constant.constructorArgs.forEach { visitExpressions(it, action) } }
         }
         else -> Unit
     }
@@ -129,9 +129,9 @@ internal fun forEachExpression(definition: ObjectDef, action: (ExpressionDef) ->
  */
 internal fun forEachExpression(statement: StatementDef, action: (ExpressionDef) -> Unit) {
     if (statement is ExpressionDef) {
-        visit(statement, action)
+        visitExpressions(statement, action)
     } else {
-        statement.nestedExpressionsStream().forEach { visit(it, action) }
+        statement.nestedExpressionsStream().forEach { visitExpressions(it, action) }
     }
 }
 
@@ -174,7 +174,7 @@ internal fun forEachStatement(statement: StatementDef?, action: (StatementDef) -
         else -> statement.nestedExpressionsStream().toList()
     }
     own.forEach { expression ->
-        visit(expression) { nested ->
+        visitExpressions(expression) { nested ->
             when (nested) {
                 is ExpressionDef.Lambda -> nested.implementation.statements.forEach { forEachStatement(it, action) }
                 is ExpressionDef.SwitchYieldCase -> forEachStatement(nested.statement, action)
@@ -184,9 +184,10 @@ internal fun forEachStatement(statement: StatementDef?, action: (StatementDef) -
     }
 }
 
-private fun visit(expression: ExpressionDef, action: (ExpressionDef) -> Unit) {
+/** Visits an expression and every one nested in it, also in the bodies of its lambdas and of the cases of its switches. */
+internal fun visitExpressions(expression: ExpressionDef, action: (ExpressionDef) -> Unit) {
     action(expression)
-    expression.nestedExpressionsStream().forEach { visit(it, action) }
+    expression.nestedExpressionsStream().forEach { visitExpressions(it, action) }
     when (expression) {
         is ExpressionDef.Lambda -> expression.implementation.statements.forEach { forEachExpression(it, action) }
         is ExpressionDef.SwitchYieldCase -> forEachExpression(expression.statement, action)

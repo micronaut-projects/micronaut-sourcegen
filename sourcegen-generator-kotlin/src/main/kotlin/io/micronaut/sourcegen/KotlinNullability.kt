@@ -230,6 +230,20 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
     }
 }
 
+/**
+ * Whether a value can be null though Kotlin does not type it as nullable: a result or a field of a compiled class, and an
+ * element of an array.
+ */
+internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !value.type().isPrimitive && when (value) {
+    is InvokeInstanceMethod -> !value.method.isConstructor && generationScope.definitionOf(ownerOf(objectDef, value.instance.type()), objectDef) == null
+    is InvokeStaticMethod -> generationScope.definitionOf(value.classDef, objectDef) == null
+    is VariableDef.Field -> value.declaringType != TypeDef.THIS
+        && generationScope.definitionOf(TypeHierarchy.unwrap(value.declaringType) as? ClassTypeDef, objectDef) == null
+    is VariableDef.StaticField -> generationScope.definitionOf(value.ownerType, objectDef) == null
+    is ArrayElement -> true
+    else -> false
+}
+
 /** Whether a parameter is one of a wrapper that its function declares nullable. */
 internal fun KotlinWriteContext.isBoxedParameter(method: MethodDef?, name: String, scope: KotlinRenderScope?): Boolean {
     val owner = scope?.parameterOwner(name) ?: method ?: return false
@@ -249,13 +263,18 @@ internal fun KotlinWriteContext.generatedReturnsNullable(owner: ClassTypeDef?, o
 }
 
 /** The method of a generated definition a call invokes, `<init>` for a constructor. */
-private fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? =
-    definition.methods.firstOrNull { declared ->
-        (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name)
-            && declared.parameters.size == parameterTypes.size
-            && declared.parameters.map { TypeHierarchy.erasedName(it.type, definition) } ==
-            parameterTypes.map { TypeHierarchy.erasedName(it, definition) }
+internal fun declaredCallee(definition: ObjectDef, name: String, parameterTypes: List<TypeDef>): MethodDef? {
+    val named = definition.methods.filter { declared ->
+        (if (name == MethodDef.CONSTRUCTOR) declared.isConstructor else declared.name == name) && declared.parameters.size == parameterTypes.size
     }
+    return named.firstOrNull { declared -> declared.parameters.map { it.type } == parameterTypes } ?: named.firstOrNull { declared ->
+        // A variable the call names without its bounds has those the method declares
+        fun erased(types: List<TypeDef>) = types.map { type ->
+            TypeHierarchy.erasedName(TypeOperations.erase(type, declared.typeVariables, TypeOperations.typeVariablesOf(definition)), definition)
+        }
+        erased(declared.parameters.map { it.type }) == erased(parameterTypes)
+    }
+}
 
 /**
  * Whether the parameter an argument is passed to takes `null` in Kotlin: one declared nullable, one of a
@@ -272,7 +291,8 @@ internal fun KotlinWriteContext.takesNull(owner: ClassTypeDef?, objectDef: Objec
     val definition = generationScope.definitionOf(owner, objectDef)
     if (definition != null) {
         val declared = name?.let { declaredCallee(definition, it, parameterTypes) } ?: return false
-        return declaresOwnSignature(declared) && isBoxed(declared.parameters[index].type)
+        val declaredType = declared.parameters[index].type
+        return declaredType.isNullable || declaresOwnSignature(declared) && isBoxed(declaredType)
     }
     return owner != null && loadedClass(owner, generationScope.typeLookup()) != null && !isKotlinClass(owner, generationScope.typeLookup())
 }
@@ -315,28 +335,40 @@ internal fun isKotlinClass(owner: ClassTypeDef?, lookup: TypeLookup = TypeLookup
 }
 
 /**
- * Whether a parameter of a compiled Kotlin function is declared nullable. The metadata is read by kotlin-reflect
- * where the processor has it, which is looked up by name: it is no dependency of the generator.
+ * Whether a parameter of a compiled Kotlin function or constructor is declared nullable, or `null` where that is not known. The
+ * metadata is read by kotlin-reflect where the processor has it, which is looked up by name: it is no dependency of the
+ * generator. Whether one of a type variable is null depends on what it is inferred of. A method it inherits of a Java class
+ * says so by its annotations.
  */
-@Suppress("NO_REFLECTION_IN_CLASS_PATH")
-internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?, arity: Int, index: Int,
-                                       lookup: TypeLookup = TypeLookup.reflective()): Boolean {
-    val name = owner?.name ?: return false
-    val type = lookup.loadClass(name) ?: return false
+internal fun declaresNullableParameter(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int,
+                                       lookup: TypeLookup = TypeLookup.reflective()): Boolean? {
+    val name = owner?.name ?: return null
+    val type = lookup.loadClass(name) ?: return null
     return try {
-        val candidates = (type.declaredMethods.toList() + type.methods.toList())
-            .filter { it.name == methodName && it.parameterCount == arity }
-        candidates.isNotEmpty() && candidates.all { method ->
-            // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
-            val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
-                .getMethod("getKotlinFunction", java.lang.reflect.Method::class.java)
-                .invoke(null, method) as? kotlin.reflect.KFunction<*>
-            val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
-            parameters != null && parameters.size == arity && parameters[index].type.isMarkedNullable
-        }
+        val erased = erasedNames(parameterTypes)
+        val named = executablesOf(type, methodName).filter { it.parameterCount == erased.size }
+        // The overload of the signature, or each where the signature is of none
+        val candidates = named.filter { method -> method.parameterTypes.map { it.typeName } == erased }.ifEmpty { named }
+        val nullable = candidates.map { method ->
+            if (method.declaringClass.isAnnotationPresent(Metadata::class.java)) declaresNullableParameter(method, index) else annotationsAllowNull(method, index)
+        }.distinct()
+        // Not nullable where one of several is not
+        if (false in nullable) false else nullable.singleOrNull()
     } catch (e: Throwable) {
-        false
+        null
     }
+}
+
+@Suppress("NO_REFLECTION_IN_CLASS_PATH")
+private fun declaresNullableParameter(method: java.lang.reflect.Executable, index: Int): Boolean? {
+    // kotlin-reflect reads the metadata, where it is there to: only its interfaces are in the stdlib
+    val function = Class.forName("kotlin.reflect.jvm.ReflectJvmMapping")
+        .getMethod("getKotlinFunction", method.javaClass)
+        .invoke(null, method) as? kotlin.reflect.KFunction<*>
+    val parameters = function?.parameters?.filter { it.kind == kotlin.reflect.KParameter.Kind.VALUE }
+    val type = parameters?.takeIf { it.size == method.parameterCount }?.get(index)?.type ?: return null
+    val bounds = (type.classifier as? kotlin.reflect.KTypeParameter)?.upperBounds
+    return if (type.isMarkedNullable) true else if (bounds != null && bounds.all { it.isMarkedNullable }) null else false
 }
 
 /**
@@ -428,17 +460,25 @@ private fun KotlinWriteContext.branchesType(
  */
 internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): TypeDef {
     val conditional = withoutUnwrittenCasts(value)
-    val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
-    if (results.isEmpty()) {
+    val types = resultTypes(conditional, methodDef, objectDef)
+    if (types.isEmpty()) {
         return sourceTypeOf(value, methodDef, objectDef)
     }
     val type = conditional.type()
-    if (conditional is IfElse && primitiveOf(type) != null) {
+    // A result of a switch that is no such number leaves the switch of a box wider than its type
+    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
+}
+
+/** The different types the results of a conditional or a switch are written as, without `null`: none of another value. */
+internal fun KotlinWriteContext.resultTypes(conditional: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?): List<TypeDef> {
+    val results = resultsOf(conditional).filterNot { isNullLiteral(it) }
+    val type = conditional.type()
+    if (conditional is IfElse && results.isNotEmpty() && primitiveOf(type) != null) {
         // Its branches are converted
-        return type
+        return listOf(type)
     }
     // Kotlin has one type for a primitive and its box
-    val types = results.map {
+    return results.map {
         val cast = when (conditional) {
             is IfElse -> castsBranch(it, TypeHierarchy.unwrap(type))
             is SwitchYieldCase -> yieldsFromLambda(conditional) && requiresImplicitReturnCast(type, it.type())
@@ -447,8 +487,6 @@ internal fun KotlinWriteContext.receiverTypeOf(value: ExpressionDef, methodDef: 
         // Written converted: the int of a `Long` switch is a long
         if (cast || isTypedResult(it, type, methodDef, objectDef)) type else receiverTypeOf(KotlinConversions.coerce(it, type), methodDef, objectDef)
     }.distinctBy { primitiveOf(it) ?: TypeHierarchy.unwrap(it) }
-    // A result of a switch that is no such number leaves the switch of a box wider than its type
-    return types.singleOrNull() ?: types.firstOrNull { primitiveOf(type) != null && primitiveOf(it) == null } ?: type
 }
 
 /** The results of a conditional or a switch expression, or of a case that yields; none of another value. */
@@ -471,11 +509,15 @@ internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.typ
 internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
     isNullLiteral(value) || resultsOf(withoutUnwrittenCasts(value)).any(::canBeNullLiteral)
 
-/** A value without the casts to the type it already has, which are not written. */
+/** A value without the casts that are not written: to the type it already has, also below casts the last one stands for. */
 internal fun withoutUnwrittenCasts(value: ExpressionDef): ExpressionDef {
     var operand = value
-    while (operand is Cast && operand.type == operand.expressionDef.type()) {
-        operand = operand.expressionDef
+    while (operand is Cast) {
+        val cast = collapseNestedCasts(operand.expressionDef)
+        if (operand.type != cast.type()) {
+            break
+        }
+        operand = cast
     }
     return operand
 }
@@ -498,7 +540,8 @@ internal fun KotlinWriteContext.retypesIntegerLiterals(
 ): Boolean = primitiveOf(type) == null && results.any { isIntegerLiteral(it) }
     && results.any { retypesIntegerLiterals(it, methodDef, objectDef, scope) }
 
-private fun KotlinWriteContext.retypesIntegerLiterals(
+/** Whether Kotlin gives an integer literal beside a value its type: a long, a byte or a short, or a value smart cast to an unknown one. */
+internal fun KotlinWriteContext.retypesIntegerLiterals(
     result: ExpressionDef,
     methodDef: MethodDef,
     objectDef: ObjectDef?,

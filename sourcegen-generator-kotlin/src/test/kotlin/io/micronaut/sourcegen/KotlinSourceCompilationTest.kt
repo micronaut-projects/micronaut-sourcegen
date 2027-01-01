@@ -1615,9 +1615,9 @@ class KotlinSourceCompilationTest {
             |  }
             |
             |  public override fun apply(arg0: String): String {
-            |    return this.choose((when (1) {
+            |    return this.choose(((when (1) {
             |          1 -> arg0;
-            |          else -> arg0} as Any))
+            |          else -> arg0}) as Any))
             |  }
             |}
             |""".trimMargin(),
@@ -1671,7 +1671,7 @@ class KotlinSourceCompilationTest {
             |  }
             |
             |  public open fun pick(flag: Boolean): Int {
-            |    return this.choose((if (flag) "a" else StringBuilder() as Any))
+            |    return this.choose(((if (flag) "a" else StringBuilder()) as Any))
             |  }
             |}
             |""".trimMargin(),

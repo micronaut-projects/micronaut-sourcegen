@@ -52,17 +52,83 @@ internal fun KotlinWriteContext.renderArguments(
     callMethod: MethodDef?,
     parameterTypes: List<TypeDef>?,
     values: List<ExpressionDef>
+): CodeBlock = renderArguments(argumentsOf(callOf(objectDef, methodDef, scope, owner, methodName, callMethod, parameterTypes, values)))
+
+/**
+ * Renders the arguments of a call of a method in parentheses, after the type argument of the method where that alone
+ * tells it from an overload.
+ */
+internal fun KotlinWriteContext.renderMethodArguments(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    owner: ClassTypeDef?,
+    callMethod: MethodDef,
+    values: List<ExpressionDef>
 ): CodeBlock {
-    val call = callOf(objectDef, methodDef, scope, owner, methodName, callMethod, parameterTypes, values)
+    val arguments = argumentsOf(callOf(objectDef, methodDef, scope, owner, callMethod.name, callMethod, callMethod.parameters.map { it.type }, values))
     val builder = CodeBlock.builder()
-    for ((index, value) in values.withIndex()) {
-        if (index > 0) {
-            builder.add(", ")
-        }
-        val argument = Argument(call, index, value, sourceTypeOf(value, methodDef, objectDef))
-        builder.add(ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) })
+    arguments.firstNotNullOfOrNull { argument -> explicitTypeArgument(argument)?.let { argument to it } }?.let { (argument, type) ->
+        // The others are inferred
+        builder.add("<%L>", argument.call.declaredVariables(this).map { name ->
+            if (name == argument.call.inferredVariable(argument.index)) CodeBlock.of("%T", asType(type, objectDef, methodDef)) else CodeBlock.of("_")
+        }.joinToCode(", "))
     }
-    return builder.build()
+    return builder.add("(").add(renderArguments(arguments)).add(")").build()
+}
+
+private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
+    call.values.mapIndexed { index, value -> Argument(call, index, value, sourceTypeOf(value, call.methodDef, call.objectDef)) }
+
+private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeBlock =
+    arguments.map { argument -> ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) } }.joinToCode(", ")
+
+/**
+ * The type argument of the invoked method that another argument fixes, where the method and an overload both take a
+ * checked value as the type the model gives it: `take<CharSequence>(text, reference)`. No cast of the value selects the
+ * method then.
+ */
+private fun KotlinWriteContext.explicitTypeArgument(argument: Argument): TypeDef? = with(argument) {
+    val variable = call.inferredVariable(index)
+    if (variable == null || !selectsBySmartCast && !resultsInSmartCast(value, scope) || !satisfiesBounds(argument) || !overloadTakes(argument, valueType)
+        || variable !in call.declaredVariables(this@explicitTypeArgument)) {
+        return null
+    }
+    fixedTypes(call, variable).map { it.type }.distinct().singleOrNull()
+        // One of a covariant type does not fix it: a `List<String>` is a `List<CharSequence>`
+        ?.takeIf { type -> type == TypeDef.OBJECT || call.values.indices.none { other ->
+            call.inferredVariable(other) == variable && !satisfiesBound(type, call.values[other].type(), objectDef, methodDef) } }
+}
+
+private fun Call.declaredVariables(context: KotlinWriteContext): List<String> =
+    context.declaredVariables(owner, objectDef, methodName!!, sameArityTypes!!)
+
+/**
+ * What an argument gives a variable of the invoked method: the `String` of a `List<String>` passed to a `List<T>`.
+ *
+ *  type      The type argument
+ *  invariant Whether the variable is of that type and of no supertype of it, as the one of a `List` can be
+ */
+private class FixedType(val type: TypeDef, val invariant: Boolean)
+
+private fun KotlinWriteContext.fixedTypes(call: Call, variable: String): List<FixedType> =
+    call.values.indices.mapNotNull { index -> fixedType(call.declaredTypes!![index], call.values[index].type(), variable) }
+
+private fun KotlinWriteContext.fixedType(declared: TypeDef, type: TypeDef, variable: String, enclosedInvariant: Boolean = false): FixedType? {
+    val parameterized = TypeHierarchy.unwrap(declared) as? ClassTypeDef.Parameterized ?: return null
+    val container = parameterized.rawType.name
+    val value = (TypeHierarchy.unwrap(type) as? ClassTypeDef)
+        ?.let { TypeHierarchy.asSupertype(it, container, generationScope.hierarchyLookup()) } as? ClassTypeDef.Parameterized ?: return null
+    return parameterized.typeArguments.zip(value.typeArguments).withIndex().firstNotNullOfOrNull { (index, types) ->
+        val (named, given) = types
+        // The keys of a map are not covariant
+        val invariant = enclosedInvariant || container !in COVARIANT_TYPES && !(container == "java.util.Map" && index == 1)
+        if ((TypeHierarchy.unwrap(named) as? TypeDef.TypeVariable)?.name == variable) {
+            FixedType(given, invariant).takeIf { TypeHierarchy.unwrap(given) !is TypeDef.Wildcard }
+        } else {
+            fixedType(named, given, variable, invariant)
+        }
+    }
 }
 
 /**
@@ -77,9 +143,10 @@ internal fun KotlinWriteContext.renderArguments(
  *                             class's
  * @property generated         Whether the owner is a generated definition
  * @property receiverArguments The type arguments of the receiver, by the variables of its class
- * @property overloaded        Whether another overload would take the values: as the source types them, or - a
- *                             parameter or a local, which Kotlin smart casts after a check or a cast of the model - as
- *                             any reference
+ * @property declaredTypes     The parameters as the method declares them, a variable where the owner fixes it
+ * @property selectingTypes    The types Kotlin selects an overload by, `null` for any reference: a parameter or a
+ *                             local, which Kotlin smart casts after a check or a cast of the model
+ * @property overloaded        Whether another overload would take the values of these types
  */
 private class Call(
     val objectDef: ObjectDef?,
@@ -96,8 +163,14 @@ private class Call(
     val callee: CalleeBounds,
     val generated: Boolean,
     val receiverArguments: Map<String, TypeDef>,
+    val declaredTypes: List<TypeDef>?,
+    val selectingTypes: List<TypeDef?>,
     val overloaded: Boolean
-)
+) {
+    /** The name of the variable a parameter is declared as where the call infers it: none that the receiver fixes. */
+    fun inferredVariable(index: Int): String? =
+        (declaredTypes?.get(index)?.let { TypeHierarchy.unwrap(it) } as? TypeDef.TypeVariable)?.name?.takeIf { it !in receiverArguments }
+}
 
 private fun KotlinWriteContext.callOf(
     objectDef: ObjectDef?,
@@ -134,15 +207,41 @@ private fun KotlinWriteContext.callOf(
         OverrideResolver.receiverArguments(owner, objectDef, method, generationScope) - method.typeVariables.map { it.name }.toSet()
     }.orEmpty()
     val callee = CalleeBounds(callMethod?.typeVariables.orEmpty(), receiverArguments, false)
-    val generated = generationScope.definitionOf(owner, objectDef) != null
+    val definition = generationScope.definitionOf(owner, objectDef)
+    val declaredTypes = signature?.parameterTypes()?.takeIf { it.size == values.size }
+        ?: definition?.let { declaredCallee(it, methodName.orEmpty(), sameArityTypes.orEmpty()) }?.parameters?.map { it.type }?.takeIf { it.size == values.size }
+        ?: sameArityTypes
+    val selectingTypes = values.mapIndexed { index, value ->
+        // A cast would throw on the `null` the method may take, so that the value is not cast for its overload
+        if (resultsInNull(value) && sameArityTypes != null
+            && takesNullOrUnknown(owner, objectDef, methodName, sameArityTypes, declaredTypes?.get(index), index, callMethod?.returnType?.isNullable == true) == null) {
+            sourceTypeOf(value, methodDef, objectDef)
+        } else {
+            selectingType(value, methodDef, objectDef, scope)
+        }
+    }
     val overloaded = methodName != null && sameArityTypes != null && OverloadRules.hasApplicableOverload(
-        owner, generationScope.definitionOf(owner, objectDef), methodName, sameArityTypes,
-        values.map { value ->
-            if (isNullLiteral(value) || smartCastKey(value)?.let { scope.isSmartCast(it) } == true) null
-            else sourceTypeOf(value, methodDef, objectDef)
-        }, generationScope)
+        owner, definition, methodName, sameArityTypes, selectingTypes, generationScope)
     return Call(objectDef, methodDef, scope, owner, methodName, callMethod, values, emittedTypes, sameArityTypes,
-        signature, varargs, callee, generated, receiverArguments, overloaded)
+        signature, varargs, callee, definition != null, receiverArguments, declaredTypes, selectingTypes, overloaded)
+}
+
+/**
+ * The type of a value Kotlin selects an overload by, or `null` where that can be any reference: of the `null` literal, and
+ * of a value an earlier check or cast smart cast. A `null` result tells a conditional or a switch no type, it is of the
+ * others: `if (flag) 5 else null` is an `Int?`, whatever the model types it as.
+ */
+private fun KotlinWriteContext.selectingType(
+    value: ExpressionDef,
+    methodDef: MethodDef,
+    objectDef: ObjectDef?,
+    scope: KotlinRenderScope
+): TypeDef? {
+    if (isNullLiteral(value) || smartCastKey(value)?.let { scope.isSmartCast(it) } == true) {
+        return null
+    }
+    return if (resultsInNull(value)) resultTypes(withoutUnwrittenCasts(value), methodDef, objectDef).singleOrNull()
+        else sourceTypeOf(value, methodDef, objectDef)
 }
 
 /**
@@ -169,6 +268,9 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
     val castTypes: List<TypeDef>? = parameterType?.let { if (call.callee.names(it)) call.callee.of(it) else listOf(it) }
 
     val castType: TypeDef? = castTypes?.first()
+
+    /** Whether the parameter is a variable of several bounds, which no type a value is cast to stands for. */
+    val severalBounds: Boolean = castTypes != null && castTypes.count { it != TypeDef.OBJECT } > 1
 
     /** What the parameter is, beneath the annotations of its type. */
     val parameterKind: TypeDef? = parameterType?.let { TypeHierarchy.unwrap(it) }
@@ -213,11 +315,25 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
             // nullable would throw, but of constants, which are no null
             val parameterType = parameterType!!
             value.cast(if (call.generated || parameterType.isPrimitive || resultsInValues(value) || KotlinJavaMappings.isKotlinBuiltIn(call.owner)
-                || isKotlinClass(call.owner) && !declaresNullableParameter(call.owner, call.methodName, call.values.size, index)) parameterType
+                || isKotlinClass(call.owner) && declaresNullableParameter(call.owner, call.methodName, call.sameArityTypes!!, index) != true) parameterType
                 else parameterType.makeNullable())
         }
     }
+
+    /** Whether the value is converted to the primitive of the parameter, which selects the overload. */
+    val convertsToPrimitive: Boolean get() = parameterKind is TypeDef.Primitive
+        && (passed !== value || primitiveConversion(parameterKind, sourceType) != null)
+
+    /**
+     * Whether an earlier check or cast smart cast the value, so that it has to be cast to select the overload the model
+     * calls: a parameter, a local, or a field that nothing else casts, which Kotlin smart casts where it is a `val`.
+     */
+    val selectsBySmartCast: Boolean get() = !convertsToPrimitive
+        && (smartCast != null || passed === value && smartCastKey(value)?.let { scope.isSmartCast(it) } == true)
 }
+
+/** The types Kotlin maps to ones of covariant elements: a `List<String>` is a `List<String?>`. */
+private val COVARIANT_TYPES = setOf("java.lang.Iterable", "java.util.Iterator", "java.util.ListIterator", "java.util.Collection", "java.util.List", "java.util.Set")
 
 /** The rules of an argument, in order: the first that writes it applies, and the last writes any. */
 private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> = listOf(
@@ -227,6 +343,7 @@ private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> =
     KotlinWriteContext::smartCastSpreadArgument,
     KotlinWriteContext::smartCastArgument,
     KotlinWriteContext::smartCastComposedArgument,
+    KotlinWriteContext::retypedLiteralArgument,
     KotlinWriteContext::inferredVariableArgument,
     KotlinWriteContext::boundCastArgument,
     KotlinWriteContext::invariantArgument,
@@ -245,11 +362,8 @@ private fun KotlinWriteContext.narrowedParameterArgument(argument: Argument): Co
         || sourceType == value.type() || parameterType == sourceType) {
         return null
     }
-    CodeBlock.builder()
-        .add("(")
-        .add(renderExpressionCode(objectDef, methodDef, scope, value))
-        .add(" as %T)", asType(castType, objectDef, methodDef))
-        .build()
+    val (operand, type) = selectedAs(argument, castType!!)
+    CodeBlock.of(CAST_FORMAT, operand, type)
 }
 
 /**
@@ -270,7 +384,7 @@ private fun KotlinWriteContext.intersectionArrayArgument(argument: Argument): Co
 
 /** Every bound is cast to, whatever an earlier cast made of the value. */
 private fun KotlinWriteContext.smartCastToBoundsArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castTypes == null || smartCast == null || castTypes.count { it != TypeDef.OBJECT } <= 1) {
+    if (parameterType == null || castTypes == null || smartCast == null || !severalBounds) {
         return null
     }
     val name = renderExpressionCode(objectDef, methodDef, scope, value)
@@ -281,7 +395,7 @@ private fun KotlinWriteContext.smartCastToBoundsArgument(argument: Argument): Co
 
 /** An array passed as the varargs is still spread, as the array type the model gives it. */
 private fun KotlinWriteContext.smartCastSpreadArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castType == null || smartCast == null || !vararg
+    if (parameterType == null || castType == null || !selectsBySmartCast || !vararg
         || TypeHierarchy.unwrap(sourceType) !is TypeDef.Array) {
         return null
     }
@@ -293,25 +407,130 @@ private fun KotlinWriteContext.smartCastSpreadArgument(argument: Argument): Code
  * model calls - an element of varargs as their component, and a variable of the invoked method as its bound.
  */
 private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || castType == null || smartCast == null) {
+    if (parameterType == null || castType == null || !selectsBySmartCast || severalBounds || smartCast == null && mayRefuseNull(argument)) {
         return null
     }
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
-    } ?: castType else castType
-    CodeBlock.of(AS_FORMAT, renderExpressionCode(objectDef, methodDef, scope, value), asKotlinComparable(asType(passedType, objectDef, methodDef)))
+    } ?: castType else if (smartCast == null || explicitTypeArgument(argument) != null) modeledType(argument) else castType
+    val (operand, type) = selectedAs(argument, passedType)
+    CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(type))
 }
 
 /**
+ * The type a value is passed as that Kotlin knows more of: the model's, of which a variable of the invoked method is
+ * inferred, where no overload takes a value of it, or the call names the type argument. An argument that fixes the variable
+ * in a way that is not known takes no other.
+ */
+private fun KotlinWriteContext.modeledType(argument: Argument): TypeDef = with(argument) {
+    val variable = call.inferredVariable(index)
+    if (variable != null && satisfiesBounds(argument)
+        && (!overloadTakes(argument, valueType) || explicitTypeArgument(argument) != null
+            || fixesVariable(call.declaredTypes.orEmpty(), variable) && fixedTypes(call, variable).isEmpty())) valueType else castType!!
+}
+
+/** Whether another overload takes a value of the type as the argument. */
+private fun KotlinWriteContext.overloadTakes(argument: Argument, type: TypeDef): Boolean = with(argument) {
+    call.overloaded && OverloadRules.hasApplicableOverload(call.owner, generationScope.definitionOf(call.owner, objectDef), call.methodName!!,
+        call.sameArityTypes!!, call.selectingTypes.mapIndexed { other, selecting -> if (other == index) type else selecting }, generationScope)
+}
+
+/**
+ * The value and the type it is cast to for the overload it selects. Where the value can be null and the method takes it,
+ * the type is nullable, and the value is written as it is and not asserted. Where nothing tells whether the
+ * method takes it, or Kotlin does not know of the null, a conditional is not put in brackets: the cast applies to its last
+ * result, which makes it one of the type, and does not throw on the others.
+ */
+private fun KotlinWriteContext.selectedAs(
+    argument: Argument,
+    type: TypeDef,
+    name: TypeName = asType(type, argument.objectDef, argument.methodDef)
+): Pair<CodeBlock, TypeName> = with(argument) {
+    // An element of varargs can be of a primitive, where the array takes null
+    val takesNull = if (type.isPrimitive || !canBeNull(argument)) false else takesNull(argument)
+    val nullable = takesNull == true
+    val operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
+    val bare = !nullable && !castSplits(value) && (takesNull == null || resultsInPlatformType(argument) && !canBeNullLiteral(value))
+    (if (bare) operand else castOperand(value, operand)) to if (nullable) name.copy(nullable = true) else name
+}
+
+/** The part of a value a cast after it applies to: the last branch of a conditional. */
+private fun lastResult(value: ExpressionDef): ExpressionDef = if (value is IfElse) lastResult(value.elseExpression) else value
+
+/** Whether a cast after the value applies to a part of its last result: to the 2 of `1 + 2`. */
+private fun castSplits(value: ExpressionDef): Boolean =
+    lastResult(value).let { it !is Switch && requiresCastOperandParentheses(unwrapCasts(it)) }
+
+private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
+    value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+        || resultsInPlatformType(argument)
+}
+
+private fun KotlinWriteContext.resultsInPlatformType(argument: Argument): Boolean =
+    anyResult(argument.value) { isOfPlatformType(withoutUnwrittenCasts(it), argument.objectDef) }
+
+private fun KotlinWriteContext.takesNull(argument: Argument): Boolean? = with(argument) {
+    if (call.sameArityTypes == null) false else takesNullOrUnknown(call.owner, objectDef, call.methodName, call.sameArityTypes,
+        call.declaredTypes?.get(index), index, call.callMethod?.returnType?.isNullable == true)
+}
+
+/**
+ * Whether the value can be null and nothing tells whether the parameter takes it. The value is passed as it is then: a cast to a type that is not nullable would throw, and one to a type that is might not compile.
+ */
+private fun KotlinWriteContext.mayRefuseNull(argument: Argument): Boolean = canBeNull(argument) && takesNull(argument) == null
+
+/**
  * A conditional or a `when` of values an earlier cast smart cast is of the type they were cast to: the cast to the
- * parameter keeps the overload the model calls.
+ * parameter keeps the overload the model calls. It can check them itself: `if (p is Long) p else null`.
  */
 private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || vararg || value !is IfElse && value !is Switch
-        || composedOf(value).none { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }) {
+    if (parameterType == null || convertsToPrimitive || severalBounds || vararg || value !is IfElse && value !is Switch) {
         return null
     }
-    CodeBlock.of(CAST_FORMAT, renderExpressionCode(objectDef, methodDef, scope, value), asType(parameterType, objectDef, methodDef))
+    val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
+    if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))
+        || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))) {
+        return null
+    }
+    val (operand, type) = selectedAs(argument, if (smartCast && explicitTypeArgument(argument) == null) castType!! else modeledType(argument))
+    CodeBlock.of(CAST_FORMAT, operand, type)
+}
+
+/** Whether a conditional or a switch results in a variable that was smart cast, or that it checks or casts itself. */
+private fun resultsInSmartCast(value: ExpressionDef, scope: KotlinRenderScope): Boolean {
+    val variables = buildSet { anyResult(value) { result -> smartCastKey(result)?.let { add(it) }; false } }
+    var checked = variables.any { scope.isSmartCast(it) }
+    visitExpressions(value) { nested ->
+        val operand = when (nested) {
+            is InstanceOf -> nested.expression
+            is Cast -> nested.expressionDef.takeIf { it.type() != nested.type }
+            else -> null
+        }
+        checked = checked || operand != null && smartCastKey(operand) in variables
+    }
+    return checked
+}
+
+/**
+ * An integer literal is cast to its own type where Kotlin infers a variable of the invoked method from it and from a
+ * number of another type: the 5 of `List.of(5, 6L)` would be a Long. One whose type does not satisfy the bounds of the
+ * variable is cast to them.
+ */
+private fun KotlinWriteContext.retypedLiteralArgument(argument: Argument): CodeBlock? = with(argument) {
+    val variable = call.inferredVariable(index)
+    if (variable == null || passed !== value || !satisfiesBounds(argument) || !isIntegerLiteral(value) && (value as? Constant)?.value !is Int
+        || call.values.indices.none { call.inferredVariable(it) == variable && retypesIntegerLiterals(call.values[it], methodDef, objectDef, scope) }) {
+        return null
+    }
+    val nullable = canBeNullLiteral(value)
+    pinnedOverloadArgument(argument) ?: CodeBlock.of(AS_FORMAT,
+        castOperand(value, renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)),
+        asType(value.type(), objectDef, methodDef).copy(nullable = nullable))
+}
+
+/** Whether the type of the value satisfies every bound of the variable it is inferred as. */
+private fun KotlinWriteContext.satisfiesBounds(argument: Argument): Boolean = with(argument) {
+    castTypes.orEmpty().all { it == TypeDef.OBJECT || satisfiesBound(it, valueType, objectDef, methodDef) }
 }
 
 /** A value inferred as a variable of the invoked method has to satisfy every bound. */
@@ -319,10 +538,10 @@ private fun KotlinWriteContext.inferredVariableArgument(argument: Argument): Cod
     if (castTypes == null || vararg || parameterKind !is TypeDef.TypeVariable || fixedVariable) {
         return null
     }
-    if (castTypes.any { it != TypeDef.OBJECT && !satisfiesBound(it, valueType, objectDef, methodDef) }) {
-        renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
+    if (satisfiesBounds(argument)) {
+        assertedResult(argument, value, renderExpressionCode(objectDef, methodDef, scope, value))
     } else {
-        renderExpressionCode(objectDef, methodDef, scope, value)
+        renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
     }
 }
 
@@ -369,18 +588,17 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
     if (conversion != null) {
         return convertedPrimitiveArgument(argument, conversion)
     }
-    CodeBlock.of(CAST_FORMAT, if (isNullLiteral(value)) CodeBlock.of("null") else renderExpressionCode(objectDef, methodDef, scope, value),
-        asType(if (isNullLiteral(value)) parameterType.makeNullable() else parameterType, objectDef)
-            // Kotlin declares the parameter of a compiled method as its own Comparable
-            .let { if (call.generated) it else asKotlinComparable(it) })
+    val (operand, type) = if (isNullLiteral(value)) CodeBlock.of("null") to asType(parameterType.makeNullable(), objectDef)
+        else selectedAs(argument, parameterType, asType(parameterType, objectDef))
+    // Kotlin declares the parameter of a compiled method as its own Comparable
+    CodeBlock.of(CAST_FORMAT, operand, if (call.generated) type else asKotlinComparable(type))
 }
 
 /** Whether the parameter pins the overload the argument selects. */
-private fun pinsOverload(argument: Argument, parameterType: TypeDef): Boolean = with(argument) {
-    OverloadRules.pinsOverload(parameterType, if (isNullLiteral(value)
-        || smartCastKey(value)?.let { scope.isSmartCast(it) } == true) null
+private fun KotlinWriteContext.pinsOverload(argument: Argument, parameterType: TypeDef): Boolean = with(argument) {
+    OverloadRules.pinsOverload(parameterType, call.selectingTypes[index]
         // A variable named alone selects by the bound declared where the call is written
-        else OverloadRules.lexicalErasure(sourceType, objectDef, methodDef),
+        ?.let { OverloadRules.lexicalErasure(it, objectDef, methodDef) },
         call.callMethod?.typeVariables.orEmpty())
 }
 
@@ -399,13 +617,75 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
-        renderExpressionCode(objectDef, methodDef, scope, converted,
+        val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = !vararg && call.sameArityTypes != null
                 && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
                 // Asserted, as the results of every other conditional of several types are
                 && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
             takesNullable = false)
+        assertedResult(argument, converted, rendered)
     }
+}
+
+/** The result of a call that can be null, asserted where the parameter takes none. */
+private fun KotlinWriteContext.assertedResult(argument: Argument, result: ExpressionDef, rendered: CodeBlock): CodeBlock = with(argument) {
+    if (vararg || valueType.isPrimitive || calleeOf(result, objectDef) == null) {
+        return rendered
+    }
+    // The model need not say what an annotation of a compiled method does
+    val typedNullable = isTypedNullable(result, valueType.isNullable, objectDef)
+    if ((valueType.isNullable || typedNullable) && refusesNull(argument, result, typedNullable)) CodeBlock.of("%L!!", rendered) else rendered
+}
+
+/**
+ * Whether the parameter takes no null result. The one of a generated method that is the variable it infers is refused too where
+ * a Kotlin function nothing is known of takes it: it would not compile. A variable of the invoked method takes null but for its
+ * bounds and the type another argument gives it.
+ *
+ * @param typedNullable Whether Kotlin types the result as nullable
+ */
+private fun KotlinWriteContext.refusesNull(argument: Argument, result: ExpressionDef, typedNullable: Boolean): Boolean = with(argument) {
+    val variable = call.inferredVariable(index)
+    val fixed = variable != null && typedNullable && fixedTypes(call, variable).any { it.invariant && !it.type.isNullable }
+    when (takesNull(argument)) {
+        true -> false
+        false -> variable == null || fixed || isBoundedVariable(variable, call)
+        null -> (fixed || variable == null && returnsVariable(result, objectDef))
+            && (KotlinJavaMappings.isKotlinMember(call.owner, call.methodName) || isKotlinClass(call.owner, generationScope.typeLookup()))
+    }
+}
+
+/** The class and the method a value is the result of. */
+private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTypeDef?, MethodDef>? = when (value) {
+    is InvokeInstanceMethod -> ownerOf(objectDef, value.instance.type()) to value.method
+    is InvokeStaticMethod -> value.classDef to value.method
+    else -> null
+}
+
+/**
+ * Whether Kotlin types a result as nullable: the one of a compiled method that is annotated so, also where the model does not
+ * know of it. The one of a Java method that has no annotation is of a platform type, which is passed as it is.
+ *
+ * @param nullable Whether the model says that the result can be null
+ */
+private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
+    val (owner, method) = calleeOf(result, objectDef) ?: return false
+    return nullable && (returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup()))
+        || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method)
+}
+
+/** Whether a value is the result of a generated method that returns a variable it declares. */
+private fun KotlinWriteContext.returnsVariable(value: ExpressionDef, objectDef: ObjectDef?): Boolean {
+    val (owner, method) = calleeOf(value, objectDef) ?: return false
+    val declared = generationScope.definitionOf(owner, objectDef)?.let { declaredCallee(it, method.name, method.parameters.map { parameter -> parameter.type }) }
+    val returned = declared?.let { TypeHierarchy.unwrap(it.returnType) } as? TypeDef.TypeVariable
+    return returned != null && declared.typeVariables.any { it.name == returned.name }
+}
+
+/** Whether a variable of the invoked method has bounds, or is one of a compiled method that takes no null. */
+private fun KotlinWriteContext.isBoundedVariable(variable: String, call: Call): Boolean {
+    val definition = generationScope.definitionOf(call.owner, call.objectDef) ?: return true
+    return declaredCallee(definition, call.methodName!!, call.sameArityTypes!!)?.typeVariables.orEmpty().any { it.name == variable && it.bounds.isNotEmpty() }
 }
 
 /**
@@ -492,18 +772,18 @@ private fun composedOf(value: ExpressionDef): List<ExpressionDef> = when (value)
  * The name Kotlin smart casts a value by: a parameter, a local, or a property of `this`, of a type or of another such
  * value, which a cast of a `val` smart casts for the statements that follow.
  */
-internal fun smartCastKey(value: ExpressionDef): String? = stableName(value) ?: when (value) {
-    is VariableDef.Field -> (if (value.instance is VariableDef.This) "this" else smartCastKey(withoutUnwrittenCasts(value.instance)))?.let { "$it.${value.name}" }
-    is VariableDef.StaticField -> "${value.ownerType.name}.${value.name}"
+internal fun smartCastKey(value: ExpressionDef): String? = stableName(value) ?: when (val operand = withoutUnwrittenCasts(value)) {
+    is VariableDef.Field -> (if (operand.instance is VariableDef.This) "this" else smartCastKey(operand.instance))?.let { "$it.${operand.name}" }
+    is VariableDef.StaticField -> "${operand.ownerType.name}.${operand.name}"
     else -> null
 }
 
 /**
  * The name of a parameter or a local, which Kotlin smart casts, or `null` for another value.
  */
-private fun stableName(value: ExpressionDef): String? = when (value) {
-    is VariableDef.MethodParameter -> value.name
-    is VariableDef.Local -> value.name
+private fun stableName(value: ExpressionDef): String? = when (val operand = withoutUnwrittenCasts(value)) {
+    is VariableDef.MethodParameter -> operand.name
+    is VariableDef.Local -> operand.name
     else -> null
 }
 
