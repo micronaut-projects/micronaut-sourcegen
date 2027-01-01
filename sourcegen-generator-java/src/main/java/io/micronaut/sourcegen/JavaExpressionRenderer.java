@@ -48,6 +48,7 @@ import java.util.stream.IntStream;
 import static io.micronaut.sourcegen.JavaCasts.CastContext;
 import static io.micronaut.sourcegen.JavaCasts.arePrimitiveReferenceEqualityOperands;
 import static io.micronaut.sourcegen.JavaCasts.collapseNestedCasts;
+import static io.micronaut.sourcegen.JavaCasts.convertsValue;
 import static io.micronaut.sourcegen.JavaCasts.dropsCast;
 import static io.micronaut.sourcegen.JavaCasts.hasFunctionalBranch;
 import static io.micronaut.sourcegen.JavaCasts.isFunctional;
@@ -246,17 +247,24 @@ final class JavaExpressionRenderer {
             return numeric;
         }
         TypeDef castType = castExpressionDef.type();
+        TypeDef sourceType = conversionRules.sourceTypeOf(exp, methodDef, objectDef);
+        if (TypeHierarchy.unwrap(castType) instanceof TypeDef.TypeVariable && conversionRules.isUnboxedInSource(exp, methodDef, objectDef)
+            || conversionRules.castsArgumentsThroughObject(castType, sourceType, objectDef, methodDef)) {
+            // `(T) (Integer) 5` and `(Comparable<Double>) (Object) 5`
+            return renderConverted(objectDef, methodDef, scope, exp,
+                conversionRules.referenceCasts(castType, sourceType, objectDef, methodDef), true);
+        }
         if (castType instanceof ClassTypeDef.Parameterized parameterized
-            && conversionRules.sourceTypeOf(exp, methodDef, objectDef) instanceof ClassTypeDef.Parameterized narrowed
+            && sourceType instanceof ClassTypeDef.Parameterized narrowed
             && !narrowed.equals(exp.type()) && conversionRules.requiresRawCastTo(castType, narrowed, objectDef, methodDef)) {
             // A value an override narrowed to a parameterization the cast does not accept is cast raw
             castType = parameterized.rawType();
         }
         CodeBlock explicitCast = CodeBlock.of("($T)", types.asType(castType, objectDef, methodDef));
-        CodeBlock rendered = renderExpression(objectDef, methodDef, scope, exp);
         if (conversionRules.castsThroughObject(exp, castType, methodDef, objectDef)) {
             return CodeBlock.of("$L ($T) $L", explicitCast, Object.class, renderCastOperand(objectDef, methodDef, scope, exp));
         }
+        CodeBlock rendered = renderExpression(objectDef, methodDef, scope, exp);
         if (isFunctional(exp) && !sameErasure(castType, exp.type())) {
             rendered = withTargetType(objectDef, methodDef, exp, rendered);
         }
@@ -345,13 +353,13 @@ final class JavaExpressionRenderer {
             // `?:` is right-associative, a conditional used as a condition needs parentheses
             conditionBlock = addParentheses(conditionBlock);
         }
-        boolean boxed = conversionRules.promotesResults(condition, methodDef, objectDef);
+        boolean converted = conversionRules.convertsResults(condition, methodDef, objectDef);
         return CodeBlock.concat(
             conditionBlock,
             CodeBlock.of(" ? "),
-            renderBranch(objectDef, methodDef, scope, condition.type(), condition.ifExpression(), targeted, boxed),
+            renderBranch(objectDef, methodDef, scope, condition.type(), condition.ifExpression(), targeted, converted),
             CodeBlock.of(" : "),
-            renderBranch(objectDef, methodDef, scope, condition.type(), condition.elseExpression(), targeted, boxed)
+            renderBranch(objectDef, methodDef, scope, condition.type(), condition.elseExpression(), targeted, converted)
         );
     }
 
@@ -362,17 +370,17 @@ final class JavaExpressionRenderer {
         builder.add(renderExpression(objectDef, methodDef, scope, aSwitch.expression()));
         builder.add(") {\n");
         builder.indent();
-        boolean boxed = conversionRules.promotesResults(aSwitch, methodDef, objectDef);
+        boolean converted = conversionRules.convertsResults(aSwitch, methodDef, objectDef);
         for (Map.Entry<ExpressionDef.Constant, ? extends ExpressionDef> e : aSwitch.cases().entrySet()) {
             builder.add("case ");
             builder.add(literals.render(objectDef, methodDef, e.getKey()));
             builder.add(" -> ");
-            builder.add(renderSwitchResult(objectDef, methodDef, scope, aSwitch, e.getValue(), targeted, boxed));
+            builder.add(renderSwitchResult(objectDef, methodDef, scope, aSwitch, e.getValue(), targeted, converted));
         }
         if (aSwitch.defaultCase() != null) {
             builder.add("default");
             builder.add(" -> ");
-            builder.add(renderSwitchResult(objectDef, methodDef, scope, aSwitch, aSwitch.defaultCase(), targeted, boxed));
+            builder.add(renderSwitchResult(objectDef, methodDef, scope, aSwitch, aSwitch.defaultCase(), targeted, converted));
         }
         builder.unindent();
         builder.add("}");
@@ -380,11 +388,11 @@ final class JavaExpressionRenderer {
     }
 
     private CodeBlock renderSwitchResult(@Nullable ObjectDef objectDef, @Nullable MethodDef methodDef, RenderScope scope,
-                                         ExpressionDef.Switch aSwitch, ExpressionDef value, boolean targeted, boolean boxed) {
+                                         ExpressionDef.Switch aSwitch, ExpressionDef value, boolean targeted, boolean converted) {
         if (value instanceof ExpressionDef.SwitchYieldCase block) {
-            return CodeBlock.concat(statementRenderer.renderSwitchYieldCase(objectDef, methodDef, scope, block, boxed), CodeBlock.of("\n"));
+            return CodeBlock.concat(statementRenderer.renderSwitchYieldCase(objectDef, methodDef, scope, block, converted), CodeBlock.of("\n"));
         }
-        return CodeBlock.concat(renderBranch(objectDef, methodDef, scope, aSwitch.type(), value, targeted, boxed), CodeBlock.of(";\n"));
+        return CodeBlock.concat(renderBranch(objectDef, methodDef, scope, aSwitch.type(), value, targeted, converted), CodeBlock.of(";\n"));
     }
 
     private CodeBlock renderLambda(@Nullable ObjectDef objectDef, @Nullable MethodDef methodDef, RenderScope scope, Lambda lambda) {
@@ -595,8 +603,13 @@ final class JavaExpressionRenderer {
                 return unboxed;
             }
         }
-        if (!writtenOut && casts.size() == 1 && casts.get(0).size() == 1) {
+        if (!writtenOut && casts.size() == 1 && casts.get(0).size() == 1
+            && !value.type().equals(casts.get(0).get(0))) {
             return renderExpression(objectDef, methodDef, scope, value.cast(casts.get(0).get(0)));
+        }
+        if (casts.size() == 1 && casts.get(0).size() == 1
+            && conversionRules.castsThroughObject(value, casts.get(0).get(0), methodDef, objectDef)) {
+            casts = List.of(casts.get(0), List.of(TypeDef.OBJECT));
         }
         // An intersection of bounds is cast to as `(Number & Runnable)`
         return CodeBlock.concat(casts.stream().map(cast -> CodeBlock.of("($L) ", cast.stream()
@@ -614,7 +627,7 @@ final class JavaExpressionRenderer {
                                    TypeDef type,
                                    ExpressionDef value,
                                    boolean targeted,
-                                   boolean boxed) {
+                                   boolean converted) {
         if (targeted && isFunctional(value)) {
             // Java types a conditional from an assignment or invocation context only: a cast of the whole gives the
             // lambdas in it no type, each is cast
@@ -623,9 +636,8 @@ final class JavaExpressionRenderer {
         if (targeted && value instanceof ExpressionDef.IfElse || targeted && value instanceof ExpressionDef.Switch) {
             return renderTargetedBranches(objectDef, methodDef, scope, value);
         }
-        if (boxed) {
-            // Of a reference type, where Java would promote the results as numbers: each is converted to the type
-            return renderExpression(objectDef, methodDef, scope, value.cast(type));
+        if (converted) {
+            return renderResultOf(objectDef, methodDef, scope, type, value);
         }
         if (type instanceof TypeDef.Primitive primitive && value.type() instanceof TypeDef.Primitive valueType
             && !primitive.equals(valueType) && !TypeDef.VOID.equals(valueType)) {
@@ -636,11 +648,56 @@ final class JavaExpressionRenderer {
         return renderConvertedBranch(objectDef, methodDef, scope, type, value);
     }
 
-    private CodeBlock renderConvertedBranch(@Nullable ObjectDef objectDef,
-                                            @Nullable MethodDef methodDef,
-                                            RenderScope scope,
-                                            TypeDef type,
-                                            ExpressionDef value) {
+    /**
+     * A result of a conditional or a switch expression converted to its type, where Java would type the expression
+     * otherwise, see {@link JavaConversionRules#convertsResults}: `(Object) 5` and `(int) (Integer) null`.
+     */
+    CodeBlock renderResultOf(@Nullable ObjectDef objectDef,
+                             @Nullable MethodDef methodDef,
+                             RenderScope scope,
+                             TypeDef type,
+                             ExpressionDef value) {
+        if (!(type instanceof TypeDef.Primitive primitive)) {
+            return renderAsReference(objectDef, methodDef, scope, type, value);
+        }
+        return isNullLiteral(value) ? CodeBlock.of("($T) ($T) null", types.asType(type, objectDef, methodDef),
+            types.asType(primitive.wrapperType(), objectDef, methodDef)) : renderExpression(objectDef, methodDef, scope, value.cast(type));
+    }
+
+    /**
+     * A value written as a reference of a type, also where the model has it as one and Java does not: `(Object) 5`.
+     */
+    CodeBlock renderAsReference(@Nullable ObjectDef objectDef,
+                                @Nullable MethodDef methodDef,
+                                RenderScope scope,
+                                TypeDef type,
+                                ExpressionDef value) {
+        CodeBlock number = conversions.renderNumericConversion(objectDef, methodDef, scope, type, value);
+        if (number != null) {
+            return number;
+        }
+        ExpressionDef converted = value.cast(type);
+        boolean ownCast = convertsValue(value) && !isNullLiteral(value);
+        ExpressionDef operand = ownCast ? value : collapseNestedCasts(value);
+        // A cast to a variable takes no primitive, one to the type the value has in the model is dropped
+        TypeDef sourceType = conversionRules.sourceTypeOf(
+            ownCast || TypeHierarchy.unwrap(type) instanceof TypeDef.TypeVariable ? operand : converted, methodDef, objectDef);
+        if (isNullLiteral(value) || !ownCast && sourceType.equals(type)) {
+            return renderExpression(objectDef, methodDef, scope, converted);
+        }
+        return renderConverted(objectDef, methodDef, scope, operand,
+            conversionRules.referenceCasts(type, sourceType, objectDef, methodDef), true);
+    }
+
+    /**
+     * A result of a conditional or a switch expression that Java does not promote, converted to the type the model
+     * gives the expression.
+     */
+    CodeBlock renderConvertedBranch(@Nullable ObjectDef objectDef,
+                                    @Nullable MethodDef methodDef,
+                                    RenderScope scope,
+                                    TypeDef type,
+                                    ExpressionDef value) {
         if (value instanceof ExpressionDef.SwitchYieldCase || isNullLiteral(value)) {
             return renderExpression(objectDef, methodDef, scope, value);
         }
@@ -650,11 +707,18 @@ final class JavaExpressionRenderer {
             return renderUnboxedBranch(objectDef, methodDef, scope, primitive, value);
         }
         if (conversionRules.castsThroughObject(value, type, methodDef, objectDef)
-            || conversions.renderNumericConversion(objectDef, methodDef, scope, type, value) != null) {
+            || conversionRules.convertedNumberOf(value, type, methodDef, objectDef) != null) {
             // A result javac cannot convert to the type, `flag ? 1 : 2` of a String, is checked as the bytecode checks it
             return renderExpression(objectDef, methodDef, scope, value.cast(type));
         }
-        if (type.isPrimitive() || value.type().isPrimitive() || !conversionRules.requiresImplicitInvocationCast(type, value.type())) {
+        // A literal is of its own type, whatever the model types the constant as
+        TypeDef valueType = value instanceof ExpressionDef.Constant || conversionRules.isUnboxedInSource(value, methodDef, objectDef)
+            ? conversionRules.sourceTypeOf(value, methodDef, objectDef) : value.type();
+        if (conversionRules.hasOtherArguments(type, valueType)) {
+            return renderConverted(objectDef, methodDef, scope, value,
+                conversionRules.referenceCasts(type, valueType, objectDef, methodDef), true);
+        }
+        if (type.isPrimitive() || valueType.isPrimitive() || !conversionRules.requiresImplicitInvocationCast(type, valueType)) {
             return renderExpression(objectDef, methodDef, scope, value);
         }
         return renderExpression(objectDef, methodDef, scope, value.cast(type));
@@ -728,7 +792,7 @@ final class JavaExpressionRenderer {
         }
         TypeDef sourceType = conversionRules.sourceTypeOf(value, methodDef, objectDef);
         // A stored value is converted as the source types it, a returned one as the model does
-        TypeDef valueType = target == Target.RETURNED || sourceType.equals(value.type()) ? value.type() : sourceType;
+        TypeDef valueType = target == Target.RETURNED ? value.type() : conversionRules.convertedTypeOf(value, methodDef, objectDef);
         return renderConverted(objectDef, methodDef, scope, value,
             conversionRules.returnCasts(targetType, valueType, sourceType, objectDef, methodDef));
     }
@@ -796,7 +860,7 @@ final class JavaExpressionRenderer {
             return arguments.overloaded() || raw || !sameErasure(paramType, value.type())
                 ? withTargetType(objectDef, enclosingMethod, value, rendered) : rendered;
         }
-        TypeDef sourceType = conversionRules.sourceTypeOf(value, enclosingMethod, objectDef);
+        TypeDef sourceType = conversionRules.convertedTypeOf(value, enclosingMethod, objectDef);
         List<TypeDef> intersection = conversionRules.intersectionArrayBounds(paramType, sourceType, arguments.inferred(),
             arguments.receiverArguments(), objectDef, enclosingMethod);
         if (intersection != null) {
@@ -841,12 +905,20 @@ final class JavaExpressionRenderer {
             // Only an unchecked invocation passes a capture where a bounded variable is inferred
             casts = List.of(List.of(TypeOperations.raw(paramType)));
         }
+        if (casts.isEmpty()) {
+            List<List<TypeDef>> literalCasts = conversionRules.literalCasts(paramType, value, arguments.generated(),
+                arguments.inferred(), arguments.receiverArguments(), objectDef, enclosingMethod);
+            if (!literalCasts.isEmpty()) {
+                return renderConverted(objectDef, enclosingMethod, scope, value, literalCasts, true);
+            }
+        }
         CodeBlock narrowed = renderNarrowedArgument(objectDef, enclosingMethod, scope, value, paramType, sourceType, casts);
         if (narrowed != null) {
             return narrowed;
         }
         if (casts.isEmpty() && arguments.overloaded()) {
-            CodeBlock pinned = renderOverloadPinningArgument(arguments, value, paramType, sourceType);
+            CodeBlock pinned = renderOverloadPinningArgument(arguments, value, paramType,
+                conversionRules.sourceTypeOf(value, enclosingMethod, objectDef));
             if (pinned != null) {
                 return pinned;
             }
@@ -933,6 +1005,10 @@ final class JavaExpressionRenderer {
         if (raw != null) {
             // A variable no argument names is inferred from its bounds alone, which the model does not bind
             return addParentheses(CodeBlock.of(CAST, types.asType(raw, objectDef, methodDef), renderCastOperand(objectDef, methodDef, scope, instance)));
+        }
+        if (conversionRules.isUnboxedInSource(instance, methodDef, objectDef)) {
+            // Java promotes a conditional of two numbers to a primitive, which has no members
+            return addParentheses(renderAsReference(objectDef, methodDef, scope, instance.type(), instance));
         }
         CodeBlock rendered = renderExpression(objectDef, methodDef, scope, instance);
         return requiresReceiverParentheses(instance) || JavaPrecedence.of(written) < JavaPrecedence.POSTFIX
@@ -1060,11 +1136,16 @@ final class JavaExpressionRenderer {
                                        ExpressionDef.InstanceOf instanceOf) {
         // A cast to `Object` is not written, which leaves the operand it wraps
         ExpressionDef operand = writtenNode(instanceOf.expression(), CastContext.OBJECT_REFERENCE);
-        CodeBlock rendered = renderExpression(objectDef, methodDef, scope, instanceOf.expression(), true);
+        CodeBlock rendered;
+        if (conversionRules.castsThroughObject(operand, instanceOf.instanceType(), methodDef, objectDef)
+            || conversionRules.isUnboxedInSource(operand, methodDef, objectDef)) {
+            rendered = CodeBlock.of("(($T) $L)", Object.class, renderCastOperand(objectDef, methodDef, scope, operand));
+        } else {
+            rendered = renderExpression(objectDef, methodDef, scope, instanceOf.expression(), true);
+            rendered = JavaPrecedence.of(operand) <= JavaPrecedence.RELATIONAL ? addParentheses(rendered) : rendered;
+        }
         return CodeBlock.concat(
-            conversionRules.castsThroughObject(operand, instanceOf.instanceType(), methodDef, objectDef)
-                ? CodeBlock.of("(($T) $L)", Object.class, renderCastOperand(objectDef, methodDef, scope, operand))
-                : JavaPrecedence.of(operand) <= JavaPrecedence.RELATIONAL ? addParentheses(rendered) : rendered,
+            rendered,
             CodeBlock.of(" instanceof "),
             // Fully qualified like before, but passed as an argument so a `$` in the name is not a placeholder
             CodeBlock.of("$L", context.names().asClassType(instanceOf.instanceType()).canonicalName())
@@ -1092,9 +1173,14 @@ final class JavaExpressionRenderer {
         ExpressionDef rightOperand = right instanceof ExpressionDef.Cast cast && TypeDef.OBJECT.equals(cast.type()) ? cast.expressionDef() : right;
         boolean widened = conversionRules.comparesThroughObject(leftOperand, rightOperand, methodDef, objectDef)
             || conversionRules.comparesThroughObject(rightOperand, leftOperand, methodDef, objectDef);
+        CodeBlock compared = renderComparedOperand(objectDef, methodDef, scope, left, right, castContext);
+        if (widened) {
+            // A string of several lines is written as a concatenation
+            compared = CodeBlock.of(CAST, Object.class, leftOperand instanceof ExpressionDef.Constant constant
+                && JavaPrecedence.of(constant) < JavaPrecedence.UNARY ? addParentheses(compared) : compared);
+        }
         return CodeBlock.builder()
-            .add(widened ? CodeBlock.of(CAST_PREFIX, Object.class) : CodeBlock.of(""))
-            .add(renderComparedOperand(objectDef, methodDef, scope, left, right, castContext))
+            .add(compared)
             .add(operator)
             .add(renderComparedOperand(objectDef, methodDef, scope, right, left, castContext))
             .build();
@@ -1111,6 +1197,11 @@ final class JavaExpressionRenderer {
             if (boxed != null) {
                 return boxed;
             }
+        }
+        ExpressionDef written = writtenNode(operand, castContext);
+        if (castContext != CastContext.PRIMITIVE_EQUALITY && !other.type().isPrimitive()
+            && conversionRules.isUnboxedInSource(written, methodDef, objectDef)) {
+            return renderAsReference(objectDef, methodDef, scope, written.type(), written);
         }
         return renderExpressionWithParentheses(objectDef, methodDef, scope, operand, castContext);
     }

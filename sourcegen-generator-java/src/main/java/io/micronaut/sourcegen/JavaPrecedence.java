@@ -164,8 +164,8 @@ final class JavaPrecedence {
 
     /**
      * @param expressionDef The operand of a cast, of its casts the innermost
-     * @return Whether it is put in parentheses: an operator, and a negative number, which would read as a subtraction
-     * from the type - `(Object) -1`
+     * @return Whether it is put in parentheses: an operator, a string of several lines, which is written as a
+     * concatenation, and a negative number, which would read as a subtraction from the type - `(Object) -1`
      */
     static boolean requiresCastOperandParentheses(ExpressionDef expressionDef) {
         return expressionDef instanceof ExpressionDef.ConditionExpressionDef
@@ -175,8 +175,7 @@ final class JavaPrecedence {
             || expressionDef instanceof ExpressionDef.StringConcatenation
             || expressionDef instanceof ExpressionDef.Switch
             || expressionDef instanceof ExpressionDef.Constant constant
-            && constant.value() instanceof Number number
-            && number.toString().startsWith("-");
+            && (constant.value() instanceof Number number && number.toString().startsWith("-") || of(constant) < UNARY);
     }
 
     /**
