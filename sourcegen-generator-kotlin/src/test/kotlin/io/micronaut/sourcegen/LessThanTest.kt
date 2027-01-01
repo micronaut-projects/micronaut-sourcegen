@@ -16,7 +16,6 @@
 package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.KotlinCompileAssertions.compile
-import io.micronaut.sourcegen.KotlinCompileAssertions.invokeRun
 import io.micronaut.sourcegen.KotlinCompileAssertions.newInstance
 import io.micronaut.sourcegen.KotlinCompileAssertions.writeBody
 import io.micronaut.sourcegen.model.ClassDef
@@ -90,7 +89,7 @@ class LessThanTest {
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(BOOLEAN).addParameter("a", INT).addParameter("kotlin", INT)
                 .build { self, p -> p[0].compare(LESS_THAN, self.field(limit).math(ADDITION, p[1]).math(MULTIPLICATION, constant(2))).returning() })
             .build()
-        assertEquals(listOf(true, false), listOf(7, 8).map { invokeRun(definition, it, 1) })
+        assertEquals(listOf(true, false), runEach(definition, listOf(7, 8), 1))
     }
 
     /** A name can have any letter, and is written without backticks where Kotlin takes it. */
@@ -101,7 +100,7 @@ class LessThanTest {
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(BOOLEAN).addParameter("a", INT).addParameter(name, INT)
                 .build { _, p -> differ(p[0].compare(LESS_THAN, p[1]), p[0].compare(GREATER_THAN, constant(3))).returning() })
             .build()
-        assertEquals(listOf(true, false, true), listOf(1, 3, 5).map { invokeRun(definition, it, 2) })
+        assertEquals(listOf(true, false, true), runEach(definition, listOf(1, 3, 5), 2))
     }
 
     /** An argument cast to several bounds is a block of several lines, which is indented as a part of the statement. */
@@ -116,7 +115,7 @@ class LessThanTest {
                     lengths.invokeStatic("both", listOf(BOOLEAN, BOOLEAN), BOOLEAN, less, p[0].compare(GREATER_THAN, constant(1))).returning()
                 } })
             .build()
-        assertEquals(listOf(false, true, false), listOf(1, 2, 3).map { invokeRun(definition, it, "abc") })
+        assertEquals(listOf(false, true, false), runEach(definition, listOf(1, 2, 3), "abc"))
     }
 
     /** Called by the generated classes. */
@@ -148,6 +147,13 @@ class LessThanTest {
         data class Values(val a: Int, val b: Int, val d: Double, val e: Boolean)
 
         val VALUES = listOf(1, 3, -2).flatMap { a -> listOf(2, -3).flatMap { b -> listOf(1.0, 4.0).flatMap { d -> listOf(Values(a, b, d, true), Values(a, b, d, false)) } } }
+
+        /** What `run` gives for each first argument, of a class that is compiled once. */
+        private fun runEach(definition: ClassDef, first: List<Int>, second: Any): List<Any?> = compile(definition).use { loader ->
+            val instance = newInstance(loader, definition)
+            val run = instance.javaClass.methods.single { it.name == "run" }
+            first.map { run.invoke(instance, it, second) }
+        }
 
         /** A call whose result depends on both arguments. */
         private fun differ(first: ExpressionDef, second: ExpressionDef) =
