@@ -171,8 +171,12 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
     }
     val componentType = (literalType as? TypeDef.Array)?.let { asType(it.componentType, null) }
     if (componentType is ParameterizedTypeName) {
-        // Kotlin has no literal for an array of a generic class, whose class is the one of any type argument
-        val component: TypeName = componentType.copy(typeArguments = componentType.typeArguments.map { STAR })
+        // Kotlin has no literal for an array of a generic class. A type argument need not be within the bound where it names a variable, whose own
+        // one is written for it here: the class is the one of any argument
+        val arguments = (TypeHierarchy.unwrap(literalType.componentType) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty()
+        val component: TypeName = componentType.copy(typeArguments = componentType.typeArguments.mapIndexed { index, name ->
+            if (arguments.getOrNull(index)?.let { TypeHierarchy.mentionsVariable(it) { true } } == true) STAR else name
+        })
         val element = (1 until literalType.dimensions).fold(component) { type, _ -> ARRAY.parameterizedBy(type) }
         // Qualified: a member function named arrayOf would be resolved first
         return CodeBlock.of("kotlin.arrayOf<%T>().javaClass", element)

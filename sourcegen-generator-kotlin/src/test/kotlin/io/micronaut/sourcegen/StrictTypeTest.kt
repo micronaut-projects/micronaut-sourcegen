@@ -102,6 +102,8 @@ class StrictTypeTest {
             assertEquals(expected, invokeRun(ClassDef.builder("test.Classes").addModifiers(Modifier.PUBLIC)
                 .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(constants).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(array).returning() }).build()))
         }
+        val lists = TypeDef.parameterized(List::class.java, String::class.java)
+        assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.parameterized(ClassTypeDef.of(Class::class.java), lists.array()), listOf()) { _, _ -> constant(lists.array()).returning() })
         val own = MethodDef.builder("arrayOf").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.TypeVariable("T")).returns(TypeDef.STRING).build { _, _ -> constant("own").returning() }
         assertEquals(List::class.java.arrayType(), invokeRun(ClassDef.builder("test.Classes").addModifiers(Modifier.PUBLIC).addMethod(own)
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(TypeDef.of(List::class.java).array()).returning() }).build()))
@@ -795,10 +797,13 @@ class StrictTypeTest {
             val bodies = listOf<(ExpressionDef) -> StatementDef>({ it.returning() }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, NULLABLE_STRING).returning() },
                 { it.cast(TypeDef.OBJECT).cast(NULLABLE_STRING).returning() }, { StatementDef.multi(it.isNull.doIf(nullValue().returning()), it.returning()) },
                 { value -> value.newLocal("local") { local -> StatementDef.multi(local.isNull.doIf(local.returning()), local.returning()) } })
-            for (body in bodies) {
-                val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type).addParameter("value", NULLABLE_STRING)
-                    .build { _, (value) -> type.lambda.implement { _, _ -> body(value) }.returning() }).build()
-                assertEquals(listOf("ab", FAILED), givenOfEach(definition), render(definition))
+            // Of its type, and of one that is cast to it
+            for (given in listOf(NULLABLE_STRING, TypeDef.OBJECT.makeNullable())) {
+                for (body in bodies) {
+                    val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type).addParameter("value", given)
+                        .build { _, (value) -> type.lambda.implement { _, _ -> body(value) }.returning() }).build()
+                    assertEquals(listOf("ab", FAILED), givenOfEach(definition), render(definition))
+                }
             }
         }
     }
