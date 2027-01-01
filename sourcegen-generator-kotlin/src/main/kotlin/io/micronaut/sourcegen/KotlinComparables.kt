@@ -28,8 +28,8 @@ import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.WildcardTypeName
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.ElementQuery
-import io.micronaut.inject.ast.FieldElement
 import io.micronaut.inject.ast.GenericPlaceholderElement
+import io.micronaut.inject.ast.MemberElement
 import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.ast.WildcardElement
 import io.micronaut.sourcegen.model.ClassDef
@@ -42,6 +42,7 @@ import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
+import java.lang.reflect.GenericDeclaration
 import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.lang.reflect.Type
@@ -135,16 +136,29 @@ internal class SignaturePart(val name: String, val parameterTypes: List<TypeDef>
  * @property ofJava     Whether that has Java's `Comparable`
  * @property owner      The name of the type that declares it, or `null`
  * @property definition The generated definition that declares it, or `null`
- * @property method     The method of the definition, or `null`
+ * @property method     The method of the definition, or one that declares the variables of the type and of the method that are not generated, or `null`
+ * @property inferred   The names of the variables of the method, which a call infers
  */
-private class Declaration(val type: TypeDef, val ofJava: Boolean, val owner: String? = null, val definition: ObjectDef? = null, val method: MethodDef? = null) {
+private class Declaration(val type: TypeDef, val ofJava: Boolean, val owner: String?, val definition: ObjectDef?, val method: MethodDef?, val inferred: List<String>) {
 
-    constructor(type: TypeDef, ofJava: Boolean, definition: ObjectDef, method: MethodDef? = null) : this(type, ofJava, definition.asTypeDef().name, definition, method)
+    /** One that is not generated and has Kotlin's `Comparable`. */
+    constructor(type: TypeDef) : this(type, false, null, null, null, emptyList())
+
+    /** One of a definition. */
+    constructor(type: TypeDef, ofJava: Boolean, definition: ObjectDef, method: MethodDef? = null)
+        : this(type, ofJava, definition.asTypeDef().name, definition, method, method?.typeVariables.orEmpty().map { it.name })
+
+    /** One that is not generated and has Java's. */
+    constructor(type: TypeDef, owner: String, ofOwner: List<TypeDef.TypeVariable>, ofMethod: List<TypeDef.TypeVariable>)
+        : this(type, true, owner, null, MethodDef.builder("scope").addTypeVariables(ofMethod + ofOwner).build(), ofMethod.map { it.name })
 }
+
+/** How the types of the parameters that the model names tell a member of the name: as they are erased, as what is generic takes them, or by their number. */
+private enum class Match { ERASED, GENERIC, NUMBER }
 
 /** Whether a generated function has Java's `Comparable` in a part of its signature: one that overrides another has what that one has. */
 internal fun KotlinWriteContext.declaresComparableOfJava(objectDef: ObjectDef?, method: MethodDef, part: SignaturePart): Boolean =
-    namesComparableOfJava(part.type) && (objectDef == null || !method.isOverride || declarationOf(part) { exact -> inherited(objectDef, part, exact) }?.ofJava != false)
+    namesComparableOfJava(part.type) && (objectDef == null || !method.isOverride || declarationOf(part, listOf(Match.ERASED, Match.GENERIC)) { inherited(objectDef, part, it) }?.ofJava != false)
 
 /**
  * The type with Java's `Comparable` that a part of the signature of a member has, or `null` where that has Kotlin's: a compiled member of Java has for
@@ -167,11 +181,12 @@ internal fun KotlinWriteContext.typeOfJava(
     if (receiver == null || !namesComparableOfJava(part.type) && generationScope.definitionOf(receiver, objectDef) == null && !isComparable(part.type)) {
         return null
     }
-    val declaration = declarationOf(part) { exact -> find(receiver, objectDef, part, exact) }
+    // The types of a call can be those of its arguments
+    val declaration = declarationOf(part, Match.entries) { find(receiver, objectDef, part, it) }
     return when {
         declaration?.ofJava == false || declaration == null && !namesComparableOfJava(part.type) -> null
         declaration == null -> asTypeOfJava(part.type, objectDef, methodDef)
-        passed != null && namesComparableOfJava(passed) && declaration.method?.typeVariables.orEmpty().isNotEmpty() ->
+        passed != null && namesComparableOfJava(passed) && declaration.inferred.isNotEmpty() ->
             asTypeOfJava(passed, objectDef, methodDef).copy(nullable = declaration.type.isNullable)
         else -> typeOfReceiver(receiver, objectDef, methodDef, declaration)
     }
@@ -182,10 +197,9 @@ private fun KotlinWriteContext.typeOfReceiver(receiver: ClassTypeDef, objectDef:
     val arguments = declaration.owner?.let { TypeHierarchy.asSupertype(receiver, it, generationScope.hierarchyLookup()) }
         ?.let { TypeHierarchy.typeArguments(it, generationScope.hierarchyLookup()) }.orEmpty()
         .mapValues { (_, argument) -> (argument as? TypeDef.Wildcard)?.upperBounds?.firstOrNull() ?: argument }
-    val definition = declaration.definition ?: return asTypeOfJava(TypeHierarchy.substituted(declaration.type, arguments), objectDef, methodDef)
-    val inferred = declaration.method?.typeVariables.orEmpty().map { it.name }
-    return withArguments(asTypeOfJava(declaration.type, definition, declaration.method)) { variable ->
-        if (variable.name in inferred) null else arguments[variable.name]?.let { asType(it, objectDef, methodDef) } ?: variable.takeIf { definition === objectDef }
+    val own = declaration.definition != null && declaration.definition === objectDef
+    return withArguments(asTypeOfJava(declaration.type, declaration.definition, declaration.method)) { variable ->
+        if (variable.name in declaration.inferred) null else arguments[variable.name]?.let { asType(it, objectDef, methodDef) } ?: variable.takeIf { own }
     }
 }
 
@@ -213,73 +227,80 @@ internal fun KotlinWriteContext.convertedComparable(
 }
 
 /** The declaration of a part: the one of the very signature, wherever it is inherited from, before one that is generic. */
-private fun declarationOf(part: SignaturePart, find: (Boolean) -> Declaration?): Declaration? =
-    (if (part.parameterTypes == null) null else find(true)) ?: find(false)
+private fun declarationOf(part: SignaturePart, matches: List<Match>, find: (Match) -> Declaration?): Declaration? =
+    if (part.parameterTypes == null) find(Match.NUMBER) else matches.firstNotNullOfOrNull(find)
 
-private fun KotlinWriteContext.inherited(definition: ObjectDef, part: SignaturePart, exact: Boolean): Declaration? =
-    TypeHierarchy.superTypesOf(definition).firstNotNullOfOrNull { find(it, null, part, exact) }
+private fun KotlinWriteContext.inherited(definition: ObjectDef, part: SignaturePart, match: Match): Declaration? =
+    TypeHierarchy.superTypesOf(definition).firstNotNullOfOrNull { find(it, null, part, match) }
 
 /** The declaration of a part in a type or in one of its supertypes, or `null` where none is known to declare it. */
-private fun KotlinWriteContext.find(type: TypeDef, objectDef: ObjectDef?, part: SignaturePart, exact: Boolean): Declaration? {
+private fun KotlinWriteContext.find(type: TypeDef, objectDef: ObjectDef?, part: SignaturePart, match: Match): Declaration? {
     val definition = generationScope.definitionOf(TypeHierarchy.unwrap(type) as? ClassTypeDef, objectDef)
     if (definition != null) {
-        return declared(definition, part, exact) ?: if (part.name == MethodDef.CONSTRUCTOR) null else inherited(definition, part, exact)
+        return declared(definition, part, match) ?: if (part.name == MethodDef.CONSTRUCTOR) null else inherited(definition, part, match)
     }
+    // A constructor is one of the type, also where none is found
+    val notFound = if (match == Match.NUMBER && part.name == MethodDef.CONSTRUCTOR) Declaration(part.type) else null
     val loaded = loadedClass(type, generationScope.typeLookup())
     if (loaded != null) {
-        return declared(loaded, part, exact)
+        return declared(loaded, part, match) ?: notFound
     }
     val element = (type as? ClassTypeDef)?.let { generationScope.typeLookup().classElement(it.name) }
     return when {
-        exact -> null
-        element != null -> declared(element, part)
+        element != null -> declared(element, part, match) ?: notFound
         // One that has it as an argument
-        else -> if (namesComparableOfJava(type)) Declaration(part.type, false) else null
+        match != Match.ERASED && namesComparableOfJava(type) -> Declaration(part.type)
+        else -> null
     }
 }
 
-private fun KotlinWriteContext.declared(definition: ObjectDef, part: SignaturePart, exact: Boolean): Declaration? {
+private fun KotlinWriteContext.declared(definition: ObjectDef, part: SignaturePart, match: Match): Declaration? {
     val types = part.parameterTypes
     if (types == null) {
         val fields = (definition as? ClassDef)?.fields ?: (definition as? EnumDef)?.fields.orEmpty()
         val type = fields.firstOrNull { it.name == part.name }?.type ?: definition.properties.firstOrNull { it.name == part.name }?.type
         return type?.let { Declaration(it, namesComparableOfJava(it), definition) }
     }
-    val method = if (exact) declaredCallee(definition, part.name, types) else definition.methods.firstOrNull { method ->
-        method.name == part.name && method.parameters.size == types.size && types.indices.all { takes(method.parameters[it].type, types[it]) }
+    val named = definition.methods.filter { it.name == part.name && it.parameters.size == types.size }
+    val method = when (match) {
+        Match.ERASED -> declaredCallee(definition, part.name, types)
+        Match.GENERIC -> named.firstOrNull { method -> types.indices.all { takes(method.parameters[it].type, types[it]) } }
+        Match.NUMBER -> named.singleOrNull()
     }
     if (method != null) {
         val own = if (part.index == null) SignaturePart.resultOf(method) else SignaturePart.parameterOf(method, part.index)
         return Declaration(own.type, declaresComparableOfJava(definition, method, own), definition, method)
     }
     // The constructor that is not declared takes the properties
-    val type = if (exact || part.name != MethodDef.CONSTRUCTOR || part.index == null) null
+    val type = if (match == Match.ERASED || part.name != MethodDef.CONSTRUCTOR || part.index == null) null
         else definition.properties.takeIf { it.size == types.size }?.get(part.index)?.type
     return type?.let { Declaration(it, namesComparableOfJava(it), definition) }
 }
 
 /** The declaration of a part in a compiled type, or `null` where that declares no such member. */
-private fun KotlinWriteContext.declared(loaded: Class<*>, part: SignaturePart, exact: Boolean): Declaration? {
-    val unknown = if (exact) null else Declaration(part.type, false)
-    return try {
-        val member = membersOf(loaded, part, exact).minByOrNull { it.isSynthetic }
-        if (member != null) declared(member, part) else unknown.takeIf { part.name == MethodDef.CONSTRUCTOR }
-    } catch (e: LinkageError) {
-        // One that names a type which is not there
-        unknown
-    } catch (e: TypeNotPresentException) {
-        unknown
-    }
+private fun KotlinWriteContext.declared(loaded: Class<*>, part: SignaturePart, match: Match): Declaration? = try {
+    membersOf(loaded, part, match).minByOrNull { it.isSynthetic }?.let { declared(it, part) }
+} catch (e: LinkageError) {
+    // One that names a type which is not there
+    if (match == Match.ERASED) null else Declaration(part.type)
+} catch (e: TypeNotPresentException) {
+    if (match == Match.ERASED) null else Declaration(part.type)
 }
 
-/** The fields of the name, the constructors, or the methods, with the types of the parameters, or with variables for them. */
-private fun membersOf(loaded: Class<*>, part: SignaturePart, exact: Boolean): Sequence<Member> {
+/** The fields of the name, or the constructors or methods that match the types of the parameters. */
+private fun membersOf(loaded: Class<*>, part: SignaturePart, match: Match): List<Member> {
     val types = part.parameterTypes
     val classes = generateSequence(loaded) { it.superclass }
-    return when {
-        types == null -> classes.flatMap { it.declaredFields.asSequence() }.filter { it.name == part.name }
-        part.name == MethodDef.CONSTRUCTOR -> loaded.declaredConstructors.asSequence().filter { takes(it, types, exact) }
-        else -> (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).filter { it.name == part.name && takes(it, types, exact) }
+    if (types == null) {
+        return classes.flatMap { it.declaredFields.asSequence() }.filter { it.name == part.name }.toList()
+    }
+    val executables: List<Executable> = if (part.name == MethodDef.CONSTRUCTOR) loaded.declaredConstructors.toList()
+        else (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).filter { it.name == part.name }.toList()
+    val named = executables.filter { it.parameterCount == types.size }
+    return when (match) {
+        Match.ERASED -> named.filter { executable -> types.indices.all { takes(TypeHierarchy.typeDefOf(executable.parameterTypes[it]), types[it]) } }
+        Match.GENERIC -> named.filter { executable -> types.indices.all { takes(TypeHierarchy.typeDefOf(typeOfParameter(executable, it)), types[it]) } }
+        Match.NUMBER -> named.takeIf { overloads -> overloads.filter { !it.isSynthetic }.distinctBy { it.parameterTypes.toList() }.size == 1 }.orEmpty()
     }
 }
 
@@ -290,43 +311,53 @@ private fun KotlinWriteContext.declared(member: Member, part: SignaturePart): De
         member is Executable && part.index != null -> typeOfParameter(member, part.index)
         else -> (member as? Method)?.genericReturnType
     }?.let { TypeHierarchy.typeDefOf(it) }
-    if (type == null || !namesComparableOfJava(type) || !member.declaringClass.isAnnotationPresent(Metadata::class.java)) {
-        return Declaration(part.type, false)
+    val owner = member.declaringClass
+    if (type == null || !namesComparableOfJava(type) || !owner.isAnnotationPresent(Metadata::class.java)) {
+        return Declaration(part.type)
     }
     // The signature does not say whether null is taken
     val types = part.parameterTypes
     val declaredNullable = if (types == null || part.index == null) null
-        else declaresNullableParameter(ClassTypeDef.of(member.declaringClass), part.name, types, part.index, generationScope.typeLookup())
-    return Declaration(if (declaredNullable ?: part.type.isNullable) type.makeNullable() else type, true, member.declaringClass.name)
+        else declaresNullableParameter(ClassTypeDef.of(owner), part.name, types, part.index, generationScope.typeLookup())
+    return Declaration(if (declaredNullable ?: part.type.isNullable) type.makeNullable() else type, owner.name, variablesOf(owner), variablesOf(member as? GenericDeclaration))
 }
+
+private fun variablesOf(declaration: GenericDeclaration?): List<TypeDef.TypeVariable> =
+    declaration?.typeParameters.orEmpty().mapNotNull { TypeHierarchy.typeDefOf(it) as? TypeDef.TypeVariable }
 
 /** The generic type of a parameter, or the erased one where the signature leaves parameters out, as the one of a constructor can. */
 private fun typeOfParameter(executable: Executable, index: Int): Type =
     executable.genericParameterTypes.takeIf { it.size == executable.parameterCount }?.get(index) ?: executable.parameterTypes[index]
 
-private fun takes(executable: Executable, types: List<TypeDef>, exact: Boolean): Boolean = executable.parameterCount == types.size
-    && types.indices.all { takes(TypeHierarchy.typeDefOf(if (exact) executable.parameterTypes[it] else typeOfParameter(executable, it)), types[it]) }
-
 /** The declaration of a part in a type of the sources, or of a library, that the compiler knows: as in a compiled one. */
-private fun declared(element: ClassElement, part: SignaturePart): Declaration? {
+private fun declared(element: ClassElement, part: SignaturePart, match: Match): Declaration? {
     val types = part.parameterTypes
-    val (member, type) = if (types == null) {
-        val field: FieldElement? = element.getEnclosedElements(ElementQuery.ALL_FIELDS.named(part.name)).firstOrNull()
-        field to field?.genericField
+    val member: MemberElement?
+    val type: ClassElement?
+    if (types == null) {
+        member = element.getEnclosedElements(ElementQuery.ALL_FIELDS.named(part.name)).firstOrNull()
+        // A property of Kotlin need not have a field of its own
+        type = member?.genericField ?: return Declaration(part.type)
     } else {
-        val method = methodsOf(element, part.name).filter { it.parameters.size == types.size }
-            .minByOrNull { method -> types.indices.count { !takes(TypeDef.of(method.parameters[it].genericType), types[it]) } }
-        method to if (part.index == null) method?.genericReturnType else method?.parameters?.get(part.index)?.genericType
+        member = methodOf(element, part.name, types, match) ?: return null
+        type = if (part.index == null) member.genericReturnType else member.parameters[part.index].genericType
     }
-    return when {
-        type != null && namesComparableOfJava(type) -> Declaration(TypeDef.of(type), true, member?.declaringType?.name)
-        member != null || types == null || part.name == MethodDef.CONSTRUCTOR -> Declaration(part.type, false)
-        else -> null
+    return if (!namesComparableOfJava(type)) Declaration(part.type)
+        else Declaration(TypeDef.of(type), member.declaringType.name, variablesOf(member.declaringType.declaredGenericPlaceholders), variablesOf((member as? MethodElement)?.declaredTypeVariables.orEmpty()))
+}
+
+private fun methodOf(element: ClassElement, name: String, types: List<TypeDef>, match: Match): MethodElement? {
+    val methods: List<MethodElement> = if (name == MethodDef.CONSTRUCTOR) element.getEnclosedElements(ElementQuery.CONSTRUCTORS) else element.getEnclosedElements(ElementQuery.ALL_METHODS.named(name))
+    val named = methods.filter { it.parameters.size == types.size }
+    return when (match) {
+        Match.ERASED -> named.firstOrNull { method -> types.indices.all { takes(TypeDef.erasure(method.parameters[it].type), types[it]) } }
+        Match.GENERIC -> named.firstOrNull { method -> types.indices.all { takes(TypeDef.of(method.parameters[it].genericType), types[it]) } }
+        Match.NUMBER -> named.singleOrNull()
     }
 }
 
-private fun methodsOf(element: ClassElement, name: String): List<MethodElement> =
-    if (name == MethodDef.CONSTRUCTOR) element.getEnclosedElements(ElementQuery.CONSTRUCTORS) else element.getEnclosedElements(ElementQuery.ALL_METHODS.named(name))
+private fun variablesOf(placeholders: List<GenericPlaceholderElement>): List<TypeDef.TypeVariable> =
+    placeholders.map { placeholder -> TypeDef.variable(placeholder.variableName, placeholder.bounds.map { TypeDef.of(it) }) }
 
 /** Whether a type of the compiler names a `Comparable<? extends Number>`: any other has the variable of `Comparable` for its argument. */
 private fun namesComparableOfJava(type: ClassElement): Boolean = type.typeArguments.values.any { argument ->

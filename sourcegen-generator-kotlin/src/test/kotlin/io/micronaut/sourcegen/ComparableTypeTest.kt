@@ -624,13 +624,51 @@ class ComparableTypeTest {
         val variable = proxy(GenericPlaceholderElement::class.java, mapOf("getName" to { any.name }, "getVariableName" to { "T" }, "getBounds" to { listOf(any) },
             "getDeclaringElement" to { Optional.of(ClassElement.of(Comparable::class.java)) }))
         for ((name, bound) in listOf("java.lang.Comparable<out Number>" to ClassElement.of(Number::class.java), "Comparable<*>" to variable)) {
-            val argument = proxy(WildcardElement::class.java, mapOf("getName" to { bound.name }, "getUpperBounds" to { listOf(bound) }, "getLowerBounds" to { listOf<ClassElement>() }))
-            val comparable = ClassElement.of(Comparable::class.java, AnnotationMetadata.EMPTY_METADATA, mapOf("T" to argument))
-            val context = contextOf(type.name) { listOf(MethodElement.of(it, AnnotationMetadata.EMPTY_METADATA, comparable, comparable, "change", ParameterElement.of(comparable, "value"))) }
+            val comparable = comparableElementOf(bound)
+            val context = contextOf(elementOf(type.name) { listOf(methodElementOf(it, "change", comparable, comparable)) })
             compileAndLoad(render(definition, context), "package test\ninterface Source {\n    fun change(value: $name): $name\n}\n").use { loader ->
                 val cls = loader.loadClass(definition.name)
                 val implementation = cls.getConstructor().newInstance()
                 assertEquals(5, cls.getMethod("run", loader.loadClass(type.name)).invoke(implementation, implementation), name)
+            }
+        }
+    }
+
+    /** A method overrides the one of its parameters, also where another interface declares one of the name. */
+    @Test
+    fun methodOfTheSecondInterfaceIsOverridden() {
+        val text = ClassElement.of(String::class.java)
+        val comparable = comparableElementOf(ClassElement.of(Number::class.java))
+        val first = elementOf("test.First") { listOf(methodElementOf(it, "change", text, text)) }
+        val second = elementOf("test.Second") { listOf(methodElementOf(it, "change", comparable, comparable), methodElementOf(it, "join", text, comparable, ClassElement.of(CharSequence::class.java))) }
+        val change = { type: TypeDef -> MethodDef.builder("change").addModifiers(Modifier.PUBLIC).overrides().returns(type).addParameter("value", type).build { _, (value) -> value.returning() } }
+        val join = MethodDef.builder("join").addModifiers(Modifier.PUBLIC).overrides().returns(TypeDef.STRING).addParameter("value", BOUNDED).addParameter("text", TypeDef.of(CharSequence::class.java))
+            .build { _, (_, other) -> other.invoke("toString", TypeDef.STRING).returning() }
+        // Called with the types of the arguments, of which one is narrower
+        val run = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).addParameter("second", ClassTypeDef.of(second.name))
+            .build { _, (given) -> given.invoke("join", listOf(BOUNDED, TypeDef.STRING), TypeDef.STRING, listOf(given.invoke("change", listOf(BOUNDED), BOUNDED, listOf(constant(5))), constant("ab"))).returning() }
+        val definition = ClassDef.builder("test.Both").addModifiers(Modifier.PUBLIC).addSuperinterface(ClassTypeDef.of(first.name)).addSuperinterface(ClassTypeDef.of(second.name))
+            .addMethod(change(TypeDef.STRING)).addMethod(change(BOUNDED)).addMethod(join).addMethod(run).build()
+        val sources = "package test\ninterface First {\n    fun change(value: String): String\n}\ninterface Second {\n    fun change(value: java.lang.Comparable<out Number>): java.lang.Comparable<out Number>\n" +
+            "    fun join(value: java.lang.Comparable<out Number>, text: CharSequence): String\n}\n"
+        compileAndLoad(render(definition, contextOf(first, second)), sources).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            val both = cls.getConstructor().newInstance()
+            assertEquals("ab", cls.getMethod("run", loader.loadClass(second.name)).invoke(both, both))
+        }
+    }
+
+    /** A variable of a compiled method is its own, and not the one of the type that has the same name. */
+    @Test
+    fun variableOfACompiledMethodIsInferred() {
+        val type = TypeDef.parameterized(ClassTypeDef.of(Ranking::class.java), TypeDef.STRING)
+        val integers = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Int::class.javaObjectType)))
+        for (name in listOf("number", "any")) {
+            for ((named, given) in listOf(BOUNDED to BOUNDED, BOUNDED to integers, COMPARABLE to BOUNDED, COMPARABLE to integers)) {
+                val definition = ClassDef.builder("test.Describing").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).addParameter("source", type)
+                    .addParameter("value", given).build { _, (source, value) -> source.invoke(name, listOf(named), TypeDef.STRING, listOf(value)).returning() }).build()
+                val ranking = proxy(Ranking::class.java, mapOf(name to { arguments -> arguments[0].toString() }))
+                assertEquals("5", invokeRun(definition, ranking, 5), "$name of $named, given $given")
             }
         }
     }
@@ -777,6 +815,12 @@ class ComparableTypeTest {
 
         @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
         fun describe(value: java.lang.Comparable<out Number>?): String = value.toString()
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN", "TYPE_PARAMETER_SHADOWING")
+        fun <T : Number> number(value: java.lang.Comparable<out T>): String = value.toString()
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        fun <V> any(value: java.lang.Comparable<out V>): String = value.toString()
     }
 
     /** A use of a value of a type: a program whose method `run` writes the value made of its parameter to the type, and returns it. */
@@ -806,11 +850,25 @@ class ComparableTypeTest {
             StringWriter().also { KotlinWriteContext(context, definition).writeDefinition(it) }.toString()
 
         /** A context that knows a type compiled with the definition, and its interfaces. */
-        private fun contextOf(name: String, vararg interfaces: ClassElement, methods: (ClassElement) -> List<MethodElement> = { emptyList() }): VisitorContext {
+        private fun contextOf(name: String, vararg interfaces: ClassElement): VisitorContext = contextOf(elementOf(name, interfaces.toList()) { emptyList() })
+
+        private fun contextOf(vararg elements: ClassElement): VisitorContext =
+            proxy(VisitorContext::class.java, mapOf("getClassElement" to { arguments -> Optional.ofNullable(elements.firstOrNull { it.name == arguments[0] }) }))
+
+        private fun elementOf(name: String, interfaces: List<ClassElement> = emptyList(), methods: (ClassElement) -> List<MethodElement>): ClassElement {
             lateinit var element: ClassElement
-            element = proxy(ClassElement::class.java, mapOf("getName" to { name }, "getInterfaces" to { interfaces.toList() }, "getEnclosedElements" to { methods(element) }))
-            return proxy(VisitorContext::class.java, mapOf("getClassElement" to { arguments -> Optional.ofNullable(element.takeIf { arguments[0] == name }) }))
+            element = proxy(ClassElement::class.java, mapOf("getName" to { name }, "getInterfaces" to { interfaces }, "getEnclosedElements" to { methods(element) }))
+            return element
         }
+
+        /** What the compiler has for a `Comparable` of a bound. */
+        private fun comparableElementOf(bound: ClassElement): ClassElement {
+            val argument = proxy(WildcardElement::class.java, mapOf("getName" to { bound.name }, "getUpperBounds" to { listOf(bound) }, "getLowerBounds" to { listOf<ClassElement>() }))
+            return ClassElement.of(Comparable::class.java, AnnotationMetadata.EMPTY_METADATA, mapOf("T" to argument))
+        }
+
+        private fun methodElementOf(owner: ClassElement, name: String, returns: ClassElement, vararg parameters: ClassElement): MethodElement =
+            MethodElement.of(owner, AnnotationMetadata.EMPTY_METADATA, returns, returns, name, *parameters.mapIndexed { index, type -> ParameterElement.of(type, "p$index") }.toTypedArray())
 
         private fun <T> proxy(type: Class<T>, methods: Map<String, (Array<out Any?>) -> Any?>): T = type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { self, method, arguments ->
             val given = arguments ?: emptyArray()
