@@ -84,12 +84,14 @@ class TypeUtilsTest {
         assertEquals("[[I", TypeUtils.getDescriptor("[[I"));
         assertEquals("[Lcom/example/Item;", TypeUtils.getDescriptor("com.example.Item[]"));
         assertEquals("Lcom/example/Item;", TypeUtils.getDescriptor("com.example.Item"));
+        assertEquals("[[[Lcom/example/Outer$Inner;", TypeUtils.getDescriptor("com.example.Outer$Inner[][][]"));
     }
 
     @Test
     void buildsInternalNamesAndMethodDescriptors() {
         assertEquals("com/example/Item", TypeUtils.getInternalName("com.example.Item"));
         assertEquals("com/example/Item", TypeUtils.getInternalName("com.example.Item[]"));
+        assertEquals("com/example/Outer$Inner", TypeUtils.getInternalName("com.example.Outer$Inner[][]"));
 
         MethodDef method = MethodDef.builder("run")
             .addModifiers(Modifier.PUBLIC)
