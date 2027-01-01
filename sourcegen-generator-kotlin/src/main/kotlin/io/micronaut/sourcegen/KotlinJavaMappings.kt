@@ -15,6 +15,7 @@
  */
 package io.micronaut.sourcegen
 
+import com.squareup.kotlinpoet.COMPARABLE
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.ParameterizedTypeName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
@@ -67,6 +68,7 @@ internal object KotlinJavaMappings {
         data class Property(val name: String, val boxed: Boolean) : MappedCall
     }
 
+    const val JAVA_COMPARABLE = "java.lang.Comparable"
     private const val JAVA_STRING = "java.lang.String"
     private const val JAVA_OBJECT = "java.lang.Object"
     private const val JAVA_COLLECTION = "java.util.Collection<*>"
@@ -149,7 +151,9 @@ internal object KotlinJavaMappings {
     // The Java classes Kotlin maps onto its own: only kotlin.Throwable can be caught or thrown
     private val KOTLIN_CLASSES = mapOf(
         "java.lang.Throwable" to ClassName("kotlin", "Throwable"),
-        "java.lang.Number" to ClassName("kotlin", "Number")
+        "java.lang.Number" to ClassName("kotlin", "Number"),
+        JAVA_COMPARABLE to COMPARABLE,
+        "java.lang.Cloneable" to ClassName("kotlin", "Cloneable")
     )
 
     /**
@@ -296,7 +300,7 @@ internal object KotlinJavaMappings {
      * `kotlin.String.compareTo(String)`
      */
     fun isKotlinBuiltIn(owner: ClassTypeDef?): Boolean =
-        owner?.name == JAVA_STRING || owner?.name == "java.lang.Comparable"
+        owner?.name == JAVA_STRING || owner?.name == JAVA_COMPARABLE
 
     /**
      * @param owner      The owner of a called method

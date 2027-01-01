@@ -381,7 +381,9 @@ private fun KotlinWriteContext.renderReturned(
     val value = if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) returned.cast(returnType) else returned
     val acceptsNull = if (yieldedType != null) scope.yieldsNullable
         else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
-    return renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
+    val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
+    val refusesNull = yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef)
+    return if (refusesNull) CodeBlock.of("(%L)!!", rendered) else rendered
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(

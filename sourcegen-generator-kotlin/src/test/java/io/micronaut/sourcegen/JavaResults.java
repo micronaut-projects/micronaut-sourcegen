@@ -144,6 +144,11 @@ public final class JavaResults {
         }
     }
 
+    /** Takes values of types that Kotlin maps to its own. */
+    public interface Selector {
+        Comparable<String> select(Comparable<String> text, Comparable<? extends Number> number, Comparable<?> any, Cloneable array);
+    }
+
     /** Takes an array. */
     public interface Taker {
         boolean take(String[] values);

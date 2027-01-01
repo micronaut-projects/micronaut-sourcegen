@@ -42,7 +42,7 @@ internal fun KotlinWriteContext.buildFunction(objectDef: ObjectDef?, declaredMet
         .addModifiers(asKModifiers(method, modifiers))
         .addTypeVariables(method.typeVariables.map { asTypeVariable(it, objectDef, method) })
         .addParameters(functionParameters(objectDef, method))
-    if (method.isOverride) {
+    if (method.isOverride || overridesClone(objectDef, method)) {
         funBuilder.modifiers += KModifier.OVERRIDE
     }
     if (isOverridable(objectDef, method, modifiers)) {
@@ -74,6 +74,14 @@ internal fun KotlinWriteContext.buildFunction(objectDef: ObjectDef?, declaredMet
     return funBuilder.build()
 }
 
+/**
+ * Whether a method is the `clone` of a class that is `Cloneable`: Kotlin declares it there, and not in `Any`, where the model need not say
+ * that it overrides one. Its result is not null.
+ */
+internal fun KotlinWriteContext.overridesClone(objectDef: ObjectDef?, method: MethodDef): Boolean =
+    objectDef != null && method.name == "clone" && method.parameters.isEmpty() && Modifier.STATIC !in method.modifiers
+        && KotlinJavaMappings.compiledSupertypes(generationScope, objectDef).any { Cloneable::class.java.isAssignableFrom(it) }
+
 /** The builder of a function or a constructor, with the name and the result type Kotlin overrides it with. */
 private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: MethodDef): FunSpec.Builder {
     return if (method.isConstructor) {
@@ -99,7 +107,7 @@ private fun KotlinWriteContext.functionReturnType(objectDef: ObjectDef?, method:
         // A result that can be null, as the JVM's is, where the model does not say so
         type.copy(nullable = true)
     } else {
-        type
+        type.copy(nullable = type.isNullable && !overridesClone(objectDef, method))
     }
 }
 

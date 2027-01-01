@@ -176,6 +176,8 @@ private class Call(
     private fun declaredVariable(index: Int): String? = (declaredTypes?.get(index)?.let { TypeHierarchy.unwrap(it) } as? TypeDef.TypeVariable)?.name
 }
 
+private fun KotlinWriteContext.isComparison(call: Call): Boolean = isComparison(call.owner, call.objectDef, call.methodName, call.values.size)
+
 private fun KotlinWriteContext.callOf(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
@@ -418,7 +420,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
     } ?: castType else if (smartCast == null || explicitTypeArgument(argument) != null) modeledType(argument) else castType
     val (operand, type) = selectedAs(argument, passedType)
-    CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(type))
+    CodeBlock.of(AS_FORMAT, operand, type)
 }
 
 /**
@@ -492,7 +494,9 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
     }
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
     if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))
-        || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))) {
+        || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))
+        // Kotlin's Comparable<in String> takes no Any, and has no other overload to keep
+        || castType == TypeDef.OBJECT && !call.overloaded && isComparison(call)) {
         return null
     }
     val (operand, type) = selectedAs(argument, if (smartCast && explicitTypeArgument(argument) == null) castType!! else modeledType(argument))
@@ -599,8 +603,7 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
     }
     val (operand, type) = if (isNullLiteral(value)) CodeBlock.of("null") to asType(parameterType.makeNullable(), objectDef)
         else selectedAs(argument, parameterType, asType(parameterType, objectDef))
-    // Kotlin declares the parameter of a compiled method as its own Comparable
-    CodeBlock.of(CAST_FORMAT, operand, if (call.generated) type else asKotlinComparable(type))
+    CodeBlock.of(CAST_FORMAT, operand, type)
 }
 
 /** Whether the parameter pins the overload the argument selects. */
@@ -656,7 +659,10 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
         return rendered
     }
     if (calleeOf(result, objectDef) == null) {
-        return if (refusesNullable(argument, result)) asserted(result, rendered) else rendered
+        // The comparison of Java takes the literal too, and throws
+        val refused = refusesNullable(argument, result)
+            || canBeNullLiteral(result) && isComparison(call) && !isReceiverArgumentNullable(argument) && takesNull(argument) == false
+        return if (refused) asserted(result, rendered) else rendered
     }
     // The model need not say what an annotation of a compiled method does, nor that a value of a variable can be null
     val named = isTypedNullable(result, valueType.isNullable, objectDef)

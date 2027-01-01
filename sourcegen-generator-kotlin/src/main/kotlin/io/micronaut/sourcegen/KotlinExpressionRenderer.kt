@@ -224,8 +224,8 @@ internal fun KotlinWriteContext.renderExpressionCode(
     is NotEqualsStructurally -> renderStructuralEquality(objectDef, methodDef, scope, expressionDef.instance, expressionDef.other, true)
     is EqualsReferentially -> renderReferentialEquality(objectDef, methodDef, scope, expressionDef.instance, expressionDef.other, false)
     is NotEqualsReferentially -> renderReferentialEquality(objectDef, methodDef, scope, expressionDef.instance, expressionDef.other, true)
-    is Lambda -> renderLambda(objectDef, methodDef, scope, expressionDef)
-    is MethodReferenceExpression -> renderMethodReference(objectDef, methodDef, scope, expressionDef)
+    is Lambda -> asModelType(expressionDef.type, objectDef, methodDef, renderLambda(objectDef, methodDef, scope, expressionDef))
+    is MethodReferenceExpression -> asModelType(expressionDef.type(), objectDef, methodDef, renderMethodReference(objectDef, methodDef, scope, expressionDef))
     is StringConcatenation -> renderStringConcatenation(objectDef, methodDef, scope, expressionDef)
     else -> throw IllegalStateException("Unrecognized expression: $expressionDef")
 }
@@ -783,7 +783,7 @@ internal fun KotlinWriteContext.typedResult(
     acceptsNull: Boolean = false,
     typesLiterals: Boolean = false
 ): CodeBlock {
-    val castType = { nullable: Boolean -> asKotlinComparable(asType(type, objectDef, methodDef)).let { if (nullable) it.copy(nullable = true) else it } }
+    val castType = { nullable: Boolean -> asType(type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it } }
     return when {
         isWrittenAsItsType(result, type) -> rendered
         isSupertypeConstant(result) -> CodeBlock.of(AS_FORMAT, rendered, castType(false))
@@ -947,13 +947,6 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     return CodeBlock.of("%L", builder.build().toString())
 }
 
-/**
- * The type the lambda of a case is given.
- *
- * @property cast The type its result is cast to, or `null` where it has it
- */
-private class LambdaType(val name: TypeName, val cast: TypeName? = null)
-
 /** The type of the lambda of a case where Kotlin would type it by the literals it returns, and not as the model has it. */
 private fun KotlinWriteContext.typeOfLambda(
     objectDef: ObjectDef?,
@@ -961,7 +954,7 @@ private fun KotlinWriteContext.typeOfLambda(
     caseScope: KotlinRenderScope,
     expressionDef: SwitchYieldCase,
     typesLiterals: Boolean
-): LambdaType? {
+): TypeName? {
     val returned = yieldedBy(expressionDef)
     // The others are cast where they are returned
     val literals = returned.filterNot { requiresImplicitReturnCast(expressionDef.type, it.type()) || castsBranch(it, expressionDef.type) }
@@ -972,14 +965,7 @@ private fun KotlinWriteContext.typeOfLambda(
     val written = asType(expressionDef.type, objectDef, methodDef)
     val nullable = written.isNullable || caseScope.yieldsNullable || literals.any { canBeNullLiteral(it) }
         || returned.any { isNullLiteral(it) || castsBranch(it, expressionDef.type) && hasNullableKotlinType(it) }
-    val type = written.copy(nullable = nullable)
-    val casts = returned.filterNot(::isNullLiteral).map { castsBranch(it, expressionDef.type) }
-    return when {
-        type == asKotlinComparable(type) || casts.none { it } -> LambdaType(asKotlinComparable(type))
-        casts.all { it } -> LambdaType(type)
-        // A value that is cast is of Java's Comparable and a literal is of Kotlin's, which have no type in common
-        else -> LambdaType(ANY.copy(nullable = nullable), type)
-    }
+    return written.copy(nullable = nullable)
 }
 
 /** A case yielding from a branch, or before its end, is a lambda whose returns are the case's value. */
@@ -997,7 +983,7 @@ private fun KotlinWriteContext.renderYieldingLambda(
     val builder = CodeBlock.builder()
     val type = typeOfLambda(objectDef, methodDef, caseScope, expressionDef, typesLiterals)
     if (type != null) {
-        builder.add("kotlin.run<%T> %L@{\n", type.name, label)
+        builder.add("kotlin.run<%T> %L@{\n", type, label)
     } else {
         builder.add("kotlin.run %L@{\n", label)
     }
@@ -1008,9 +994,7 @@ private fun KotlinWriteContext.renderYieldingLambda(
             break
         }
     }
-    builder.unindent().add("}")
-    type?.cast?.let { builder.add(" as %T", it) }
-    return builder.build()
+    return builder.unindent().add("}").build()
 }
 
 private fun KotlinWriteContext.renderIsTrue(
@@ -1316,6 +1300,12 @@ private fun KotlinWriteContext.renderInvokeHashCodeMethod(
         return instanceExp.toBuilder().add(".contentHashCode()").build()
     }
     return instanceExp.toBuilder().add(".hashCode()").build()
+}
+
+/** A lambda or a reference that implements Java's `Comparable`, which is no Kotlin one before it is cast. */
+private fun KotlinWriteContext.asModelType(type: ClassTypeDef, objectDef: ObjectDef?, methodDef: MethodDef, implementation: CodeBlock): CodeBlock {
+    val name = asType(type, objectDef, methodDef)
+    return if (name is ParameterizedTypeName && name.rawType == COMPARABLE) CodeBlock.of(CAST_FORMAT, implementation, name) else implementation
 }
 
 /** A lambda implementing a functional interface, an expression body or the statements of a block one. */
