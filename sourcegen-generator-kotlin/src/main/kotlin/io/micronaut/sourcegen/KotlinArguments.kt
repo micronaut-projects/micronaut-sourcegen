@@ -90,10 +90,21 @@ private fun KotlinWriteContext.typeArgumentsOfResult(call: Call, method: MethodD
         return emptyMap()
     }
     val inferred = call.declaredTypes.orEmpty().flatMap { TypeOperations.variablesOf(it) }
-    return (call.declaredVariables(this) - inferred.toSet()).mapNotNull { name ->
-        val isResult = (TypeHierarchy.unwrap(declared) as? TypeDef.TypeVariable)?.name == name
-        (if (isResult) method.returnType else fixedType(declared, method.returnType, name)?.type)?.let { name to it }
-    }.toMap()
+    return (call.declaredVariables(this) - inferred.toSet()).mapNotNull { name -> typeOfVariable(name, declared, method.returnType)?.let { name to it } }.toMap()
+}
+
+/** What a variable of a declared type is in the type of the model, which for a wildcard is its bound. */
+private fun typeOfVariable(name: String, declared: TypeDef, type: TypeDef): TypeDef? {
+    val named = TypeHierarchy.unwrap(declared)
+    val given = (TypeHierarchy.unwrap(type) as? TypeDef.Wildcard)?.let { it.lowerBounds + it.upperBounds }?.first() ?: type
+    return when (named) {
+        is TypeDef.TypeVariable -> given.takeIf { named.name == name }
+        is TypeDef.Wildcard -> (named.lowerBounds + named.upperBounds).firstNotNullOfOrNull { typeOfVariable(name, it, given) }
+        is TypeDef.Array -> (TypeHierarchy.unwrap(given) as? TypeDef.Array)?.let { typeOfVariable(name, named.componentType, it.componentType) }
+        is ClassTypeDef.Parameterized -> named.typeArguments.zip((TypeHierarchy.unwrap(given) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty())
+            .firstNotNullOfOrNull { (argument, other) -> typeOfVariable(name, argument, other) }
+        else -> null
+    }
 }
 
 private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
@@ -108,8 +119,13 @@ private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: 
     val name = if (call.callMethod?.isConstructor == true) MethodDef.CONSTRUCTOR else call.methodName
     // A null is only cast where that selects the overload
     val none = isNullLiteral(value)
-    val type = if (types == null || name == null || vararg || none && rendered.toString() == "null") null
+    val type = if (types == null || name == null || none && rendered.toString() == "null") null
         else typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), valueType)
+    if (vararg && type is ParameterizedTypeName) {
+        // The array is spread, and any other value is an element of it
+        return if (valueType is TypeDef.Array) CodeBlock.of("*(%L as %T)", renderExpressionCode(objectDef, methodDef, scope, value), type)
+            else castToTypeOfJava(rendered, type.typeArguments.single())
+    }
     val instance = if (type != null && value is NewInstance) renderExpressionCode(objectDef, methodDef, scope, value, types!![index]) else rendered
     castToTypeOfJava(instance, type, none || type?.isNullable == true)
 }

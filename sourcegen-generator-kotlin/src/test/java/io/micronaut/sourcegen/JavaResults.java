@@ -161,6 +161,12 @@ public final class JavaResults {
         }
     }
 
+    /** A method that takes any number of comparables of some number. */
+    public interface NumberTaker {
+
+        Object first(Comparable<? extends Number>... values);
+    }
+
     /** Has a type that Kotlin maps to its own, which has no such argument. */
     public interface NumberChanger {
         Comparable<? extends Number> number(Comparable<? extends Number> value);

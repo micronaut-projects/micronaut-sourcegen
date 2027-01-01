@@ -121,8 +121,8 @@ private fun KotlinWriteContext.functionParameters(objectDef: ObjectDef?, method:
         val array = param.type as? TypeDef.Array
         if (array != null && index == method.parameters.size - 1 && overridesVarargs(objectDef, method)) {
             // `vararg parts: String` is the array the body reads
-            ParameterSpec.builder(param.name, withJavaWildcards(asType(if (array.dimensions == 1) array.componentType
-                else TypeDef.array(array.componentType, array.dimensions - 1), objectDef, method), false), KModifier.VARARG).build()
+            ParameterSpec.builder(param.name, withJavaWildcards(declaredType(if (array.dimensions == 1) array.componentType
+                else TypeDef.array(array.componentType, array.dimensions - 1), objectDef, method, SignaturePart.parameterOf(method, index)), false), KModifier.VARARG).build()
         } else {
             // A wrapper is nullable, as the JVM type Java takes, where the function declares its own signature
             val nullable = overridesEquals || declaresOwnSignature(method) && isBoxed(param.type)

@@ -142,6 +142,8 @@ class ComparableTypeTest {
                 .addMethod(MethodDef.builder("take").addModifiers(Modifier.PUBLIC).returns(type).addParameter("taken", type).build { _, (taken) -> taken.returning() })
                 .addMethod(MethodDef.builder("entries").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(TypeDef.TypeVariable("K")).addTypeVariable(element)
                     .returns(entries).addParameter("key", TypeDef.TypeVariable("K")).build { _, _ -> ClassTypeDef.of(Collections::class.java).invokeStatic("emptyMap", listOf(), entries).returning() })
+                .addMethod(MethodDef.builder("nothing").addModifiers(Modifier.PUBLIC, Modifier.STATIC).addTypeVariable(element).returns(listsOf(comparableOf(TypeDef.wildcardSubtypeOf(element))))
+                    .build { _, _ -> ClassTypeDef.of(Collections::class.java).invokeStatic("emptyList", listOf(), listsOf(comparableOf(TypeDef.wildcardSubtypeOf(element)))).returning() })
                 .addMethod(build(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addParameter("given", BOUNDED))).build()
             assertEquals(if (use == "receiver") expected.toString() else expected, invokeRun(definition, 5), use)
         }
@@ -728,6 +730,26 @@ class ComparableTypeTest {
         }
     }
 
+    /** A method that overrides one of varargs takes them as that one does, and is given an array or an element of it. */
+    @Test
+    fun varargsAreTaken() {
+        val types = listOf(ClassTypeDef.of(Taker::class.java), ClassTypeDef.of(JavaResults.NumberTaker::class.java))
+        val arguments = mapOf<String, (ExpressionDef) -> ExpressionDef>("array" to { BOUNDED.array().instantiate(it, constant(4)) }, "element" to { it })
+        val first = MethodDef.builder("first").addModifiers(Modifier.PUBLIC).overrides().returns(TypeDef.OBJECT).addParameter("values", BOUNDED.array())
+            .build { _, (values) -> values.arrayElement(0).returning() }
+        for (type in types) {
+            for ((name, argument) in arguments) {
+                val implementation = ClassTypeDef.of("test.Implementation")
+                for (receiver in listOf(type, implementation)) {
+                    val definition = ClassDef.builder(implementation.name).addModifiers(Modifier.PUBLIC).addSuperinterface(type).addMethod(first)
+                        .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("value", BOUNDED)
+                            .build { _, (value) -> implementation.instantiate().cast(receiver).invoke("first", listOf(BOUNDED.array()), TypeDef.OBJECT, listOf(argument(value))).returning() }).build()
+                    assertEquals(5, invokeRun(definition, 5), "$name of $receiver")
+                }
+            }
+        }
+    }
+
     /** A method that overrides one has the types of that one, whether it is of a compiled type, of a type argument or of a generated one. */
     @Test
     fun overrideHasTheBoundOfTheOverridden() {
@@ -854,6 +876,13 @@ class ComparableTypeTest {
         fun <V> any(value: java.lang.Comparable<out V>): String = value.toString()
     }
 
+    /** An interface of Kotlin that takes any number of values of Java's type. */
+    interface Taker {
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        fun first(vararg values: java.lang.Comparable<out Number>): Any
+    }
+
     /** A use of a value of a type: a program whose method `run` writes the value made of its parameter to the type, and returns it. */
     class Use(private val name: String, private val of: (ClassDef.ClassDefBuilder, VariableDef.This, TypeDef, ExpressionDef) -> StatementDef) {
 
@@ -874,11 +903,13 @@ class ComparableTypeTest {
         private val CLONEABLE = ClassTypeDef.of(Cloneable::class.java)
         private val BOUNDED = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Number::class.java)))
 
+        private fun listsOf(element: TypeDef): ClassTypeDef = TypeDef.parameterized(ClassTypeDef.of(List::class.java), element)
+
         private fun mapOf(value: TypeDef): ClassTypeDef = TypeDef.parameterized(ClassTypeDef.of(Map::class.java), if (value is TypeDef.TypeVariable) TypeDef.TypeVariable("K") else TypeDef.STRING, value)
 
         @JvmStatic
         fun generics(): List<Arguments> {
-            val lists = TypeDef.parameterized(ClassTypeDef.of(List::class.java), BOUNDED)
+            val lists = listsOf(BOUNDED)
             val optionals = TypeDef.parameterized(ClassTypeDef.of(Optional::class.java), BOUNDED)
             val streams = TypeDef.parameterized(ClassTypeDef.of(Stream::class.java), BOUNDED)
             val copies = TypeDef.parameterized(ClassTypeDef.of(ArrayList::class.java), BOUNDED)
@@ -887,7 +918,10 @@ class ComparableTypeTest {
             return listOf(
                 Arguments.of(lists, listOf<Any>(), none),
                 Arguments.of(lists, listOf<Any>(), ClassTypeDef.of(Collections::class.java).invokeStatic("unmodifiableList", listOf(TypeDef.of(List::class.java)), lists, none)),
-                // A variable that an argument tells is not named
+                // A variable that is named as the bound of a wildcard, and a wildcard of a variable
+                Arguments.of(lists, listOf<Any>(), ClassTypeDef.of("test.Generic").invokeStatic("nothing", listOf(), lists)),
+                Arguments.of(listsOf(TypeDef.wildcardSubtypeOf(BOUNDED)), listOf<Any>(), ClassTypeDef.of(Collections::class.java).invokeStatic("emptyList", listOf(), listsOf(TypeDef.wildcardSubtypeOf(BOUNDED)))),
+                // One that an argument tells is not named
                 Arguments.of(mapOf(BOUNDED), mapOf<String, Any>(), ClassTypeDef.of("test.Generic").invokeStatic("entries", listOf(TypeDef.OBJECT), mapOf(BOUNDED), constant("a"))),
                 Arguments.of(optionals, Optional.of(5), ClassTypeDef.of(Stream::class.java).invokeStatic("of", listOf(TypeDef.OBJECT), streams, given).invoke("findFirst", optionals)),
                 Arguments.of(BOUNDED, 5, ClassTypeDef.of(Optional::class.java).invokeStatic("empty", listOf(), optionals).invoke("orElse", listOf(TypeDef.OBJECT), BOUNDED, listOf(given))),
