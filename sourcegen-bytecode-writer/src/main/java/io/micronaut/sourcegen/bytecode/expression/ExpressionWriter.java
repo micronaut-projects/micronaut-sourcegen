@@ -18,6 +18,7 @@ package io.micronaut.sourcegen.bytecode.expression;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
+import io.micronaut.sourcegen.bytecode.core.Conversions;
 import io.micronaut.sourcegen.bytecode.core.InvocationPlan;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.ExpressionDef.Lambda;
@@ -124,7 +125,14 @@ public sealed interface ExpressionWriter
             writeExpression(generatorAdapter, context, expressionDef);
             return;
         }
-        ExpressionWriter.of(new ExpressionDef.Cast(expectedType, expressionDef)).write(generatorAdapter, context);
+        // Rejects a conversion the model does not allow, as a boolean to an int
+        ExpressionDef.Cast conversion = new ExpressionDef.Cast(expectedType, expressionDef);
+        if (Conversions.convertsValue(expressionDef, context.objectDef(), context.methodDef(), context.enclosingScope())) {
+            writeExpression(generatorAdapter, context, expressionDef);
+            CastExpressionWriter.cast(generatorAdapter, context, expressionDef.type(), expectedType);
+            return;
+        }
+        ExpressionWriter.of(conversion).write(generatorAdapter, context);
     }
 
     /**

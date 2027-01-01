@@ -19,12 +19,14 @@ import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.Alpha;
 import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.Receivers;
 import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.Zeta;
 import io.micronaut.sourcegen.bytecode.tck.OverloadFixtures.ZetaAlphaOne;
+import io.micronaut.sourcegen.model.AnnotationDef;
 import io.micronaut.sourcegen.model.ClassDef;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,6 +39,9 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -44,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Conversions: casts, boxing and unboxing, primitive widening of arguments and of requested return types,
@@ -60,6 +66,27 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
     "UnusedVariable"
 })
 public abstract class ConversionTck extends AbstractByteCodeWriterTck {
+
+    private static final AnnotationDef ANNOTATION = AnnotationDef.builder(ClassTypeDef.of("test.hardening.TypeUse")).build();
+
+    /** The positions that expect an {@code Object}, each returning the value it is given. */
+    private static final Map<String, Function<ExpressionDef, StatementDef>> OBJECT_POSITIONS = Map.of(
+        "returned", ExpressionDef::returning,
+        "assigned to a local", value -> {
+            var local = new VariableDef.Local("local", TypeDef.OBJECT);
+            return StatementDef.multi(new StatementDef.DefineAndAssign(local, value), local.returning());
+        },
+        "passed as an argument", value -> ClassTypeDef.of(Objects.class).invokeStatic("requireNonNullElse",
+            List.of(TypeDef.OBJECT, TypeDef.OBJECT), TypeDef.OBJECT, value, ExpressionDef.constant("null")).returning(),
+        "stored in an array", value -> TypeDef.OBJECT.array().instantiate(value).arrayElement(0).returning(),
+        "a branch of a conditional", value ->
+            new ExpressionDef.IfElse(ExpressionDef.trueValue().isTrue(), value, ExpressionDef.constant("other"), TypeDef.OBJECT).returning(),
+        "a result of a switch", value -> ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+            Map.of(ExpressionDef.constant(1), value), ExpressionDef.constant("other")).returning(),
+        "yielded by a switch", value -> ExpressionDef.constant(1).asExpressionSwitch(TypeDef.OBJECT,
+            Map.of(ExpressionDef.constant(1), new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, value.returning())),
+            ExpressionDef.constant("other")).returning()
+    );
 
     @Test
     public void writesUnboxingOfAnyNumberAndCastsThroughUnrelatedTypes() throws Exception {
@@ -485,5 +512,75 @@ public abstract class ConversionTck extends AbstractByteCodeWriterTck {
             (self, p) -> p.get(0).cast(ClassTypeDef.of(Long.class)).returning());
         InvocationTargetException thrown = assertThrows(InvocationTargetException.class, () -> invoke(run, new Object[] {null}));
         assertInstanceOf(NullPointerException.class, thrown.getCause());
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource("convertedValues")
+    public void castOfAValueIsNotReplacedByTheConversionItNeeds(String position,
+                                                                String cast,
+                                                                TypeDef source,
+                                                                Function<ExpressionDef, ExpressionDef> conversion,
+                                                                Object argument,
+                                                                Object expected) throws Exception {
+        // Object run(Object p0) { return ((Number) p0).longValue(); } - boxed as a Long, whichever number p0 is
+        Method run = run("test.hardening.ConvertedValue", TypeDef.OBJECT, List.of(source), (self, p) ->
+            OBJECT_POSITIONS.get(position).apply(conversion.apply(p.getFirst())));
+        assertEquals(expected, invoke(run, argument));
+    }
+
+    private static Stream<Arguments> convertedValues() {
+        ClassTypeDef longBox = ClassTypeDef.of(Long.class);
+        return OBJECT_POSITIONS.keySet().stream().sorted().flatMap(position -> Stream.of(
+            convertedValue(position, "Object to long", TypeDef.OBJECT, value -> value.cast(TypeDef.Primitive.LONG), 5, 5L),
+            convertedValue(position, "Object to int", TypeDef.OBJECT, value -> value.cast(TypeDef.Primitive.INT), 2.5, 2),
+            convertedValue(position, "conditional of Objects to long", TypeDef.OBJECT, value ->
+                value.isNull().doIfElse(new ExpressionDef.Constant(TypeDef.OBJECT, 7), new ExpressionDef.Constant(TypeDef.OBJECT, 5))
+                    .cast(TypeDef.Primitive.LONG), "any", 5L),
+            convertedValue(position, "Object to an annotated long", TypeDef.OBJECT, value -> value.cast(TypeDef.Primitive.LONG.annotated(ANNOTATION)), 5, 5L),
+            convertedValue(position, "int to an annotated Long", TypeDef.Primitive.INT, value -> value.cast(longBox.annotated(ANNOTATION)), 5, 5L),
+            convertedValue(position, "int to Long", TypeDef.Primitive.INT, value -> value.cast(longBox), 5, 5L),
+            convertedValue(position, "int to long to Integer", TypeDef.Primitive.INT, value ->
+                value.cast(TypeDef.Primitive.LONG).cast(ClassTypeDef.of(Integer.class)), 5, 5),
+            convertedValue(position, "Object to long to Object", TypeDef.OBJECT, value ->
+                value.cast(TypeDef.Primitive.LONG).cast(TypeDef.OBJECT), 5, 5)
+        ));
+    }
+
+    private static Arguments convertedValue(String position, String cast, TypeDef source,
+                                            Function<ExpressionDef, ExpressionDef> conversion, Object argument, Object expected) {
+        return Arguments.of(position, cast, source, conversion, argument, expected);
+    }
+
+    @Test
+    public void valueCastToAPrimitiveIsUnboxedWhereAReferenceIsExpected() throws Exception {
+        // Object run(Object p0) { return ((Number) p0).longValue(); }
+        Method run = run("test.hardening.UncheckedPrimitiveCast", TypeDef.OBJECT, List.of(TypeDef.OBJECT), (self, p) ->
+            p.getFirst().cast(TypeDef.Primitive.LONG).returning());
+        assertInstanceOf(NullPointerException.class,
+            assertThrows(InvocationTargetException.class, () -> invoke(run, new Object[] {null})).getCause());
+        assertInstanceOf(ClassCastException.class,
+            assertThrows(InvocationTargetException.class, () -> invoke(run, "text")).getCause());
+    }
+
+    @Test
+    public void castOfAValueIsNotConvertedToATypeTheModelDoesNotConvertItTo() {
+        // int run(Object p0) { return (boolean) p0; }, and the other way round
+        for (List<TypeDef> types : List.of(List.<TypeDef>of(TypeDef.Primitive.BOOLEAN, TypeDef.Primitive.INT),
+            List.<TypeDef>of(TypeDef.Primitive.INT, TypeDef.Primitive.BOOLEAN))) {
+            var error = assertThrows(IllegalArgumentException.class, () ->
+                run("test.hardening.RejectedConversion", types.get(1), List.of(TypeDef.OBJECT), (self, p) ->
+                    p.getFirst().cast(types.get(0)).returning()));
+            assertTrue(error.getMessage().contains("a conversion between a boolean and a boolean"), error::getMessage);
+        }
+    }
+
+    @Test
+    public void objectCastToCharIsCheckedBeforeItIsWidened() throws Exception {
+        // long run(Object p0) { return (char) p0; }
+        Method run = run("test.hardening.WidenedChar", TypeDef.Primitive.LONG, List.of(TypeDef.OBJECT), (self, p) ->
+            p.getFirst().cast(TypeDef.Primitive.CHAR).returning());
+        assertEquals(97L, invoke(run, 'a'));
+        assertInstanceOf(ClassCastException.class,
+            assertThrows(InvocationTargetException.class, () -> invoke(run, 97)).getCause());
     }
 }

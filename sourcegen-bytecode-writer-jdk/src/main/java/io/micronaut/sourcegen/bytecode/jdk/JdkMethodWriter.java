@@ -159,24 +159,24 @@ final class JdkMethodWriter {
                 code.athrow();
             }
             case StatementDef.DefineAndAssign define -> {
-                writeExpression(new ExpressionDef.Cast(define.variable().type(), define.expression()));
+                writeConverted(define.expression(), define.variable().type());
                 int slot = code.allocateLocal(kind(define.variable().type()));
                 locals.put(define.variable().name(), new Local(define.variable().type(), slot));
                 store(define.variable().type(), slot);
             }
             case StatementDef.Assign assign -> {
                 Local local = local(assign.variable().name());
-                writeExpression(new ExpressionDef.Cast(local.type(), assign.expression()));
+                writeConverted(assign.expression(), local.type());
                 store(local.type(), local.slot());
             }
             case StatementDef.PutField putField -> {
                 writeExpression(putField.field().instance());
-                writeExpression(new ExpressionDef.Cast(putField.field().type(), putField.expression()));
+                writeConverted(putField.expression(), putField.field().type());
                 code.putfield(classDesc(putField.field().declaringType()), putField.field().name(),
                     memberDesc(putField.field().declaringType(), putField.field().name(), putField.field().type()));
             }
             case StatementDef.PutStaticField putStaticField -> {
-                writeExpression(new ExpressionDef.Cast(putStaticField.field().type(), putStaticField.expression()));
+                writeConverted(putStaticField.expression(), putStaticField.field().type());
                 code.putstatic(classDesc(putStaticField.field().ownerType()), putStaticField.field().name(),
                     memberDesc(putStaticField.field().ownerType(), putStaticField.field().name(), putStaticField.field().type()));
             }
@@ -255,7 +255,7 @@ final class JdkMethodWriter {
             code.return_();
             return;
         }
-        writeExpression(new ExpressionDef.Cast(returnType, expression));
+        writeConverted(expression, returnType);
         TypeKind returnKind = kind(returnType);
         if (cleanups.isEmpty()) {
             code.return_(returnKind);
@@ -277,7 +277,7 @@ final class JdkMethodWriter {
         if (expression == null) {
             throw new IllegalStateException("Switch yield return has no value");
         }
-        writeExpression(new ExpressionDef.Cast(yieldTarget.type(), expression));
+        writeConverted(expression, yieldTarget.type());
         store(yieldTarget.type(), yieldTarget.slot());
         writeCleanups(yieldTarget.cleanups());
         code.goto_(yieldTarget.end());
@@ -696,7 +696,7 @@ final class JdkMethodWriter {
      * throws for null, as javac switches on them.
      */
     private void writeSwitchSelector(ExpressionDef selector) {
-        writeExpression(new ExpressionDef.Cast(TypeDef.Primitive.INT, selector));
+        writeConverted(selector, TypeDef.Primitive.INT);
     }
 
     private static int switchKey(ExpressionDef.Constant constant) {
@@ -735,7 +735,7 @@ final class JdkMethodWriter {
         // A wrapper is unboxed, negated as the primitive it holds and boxed again: the model types the
         // negation as its operand
         TypeDef operand = TypeDef.Primitive.unboxIfPossible(math.type());
-        writeExpression(new ExpressionDef.Cast(operand, math.expression()));
+        writeConverted(math.expression(), operand);
         if (math.opType() == ExpressionDef.MathUnaryOperation.OpType.NEGATE) {
             switch (kind(operand)) {
                 case INT -> code.ineg();
@@ -779,7 +779,7 @@ final class JdkMethodWriter {
                 TypeDef element = elementType(array.type());
                 for (int i = 0; i < array.expressions().size(); i++) {
                     code.dup().loadConstant(i);
-                    writeExpression(new ExpressionDef.Cast(element, array.expressions().get(i)));
+                    writeConverted(array.expressions().get(i), element);
                     code.arrayStore(exactKind(element));
                 }
             }
@@ -791,7 +791,7 @@ final class JdkMethodWriter {
             case ExpressionDef.GetPropertyValue property ->
                 // The same idiom the ASM writer uses: the read method when the property has one,
                 // the field otherwise. A direct getfield would break on a private field.
-                writeExpression(new ExpressionDef.Cast(property.type(), JavaIdioms.getPropertyValue(property)));
+                writeConverted(JavaIdioms.getPropertyValue(property), property.type());
             case ExpressionDef.InvokeGetClassMethod getClass -> {
                 writeExpression(getClass.instance());
                 code.invokevirtual(ConstantDescs.CD_Object, "getClass", MethodTypeDesc.of(ConstantDescs.CD_Class));
@@ -848,7 +848,7 @@ final class JdkMethodWriter {
     void writeInstanceInitializer(ClassDef classDef, io.micronaut.sourcegen.model.FieldDef field,
                                   ExpressionDef initializer) {
         code.aload(code.receiverSlot());
-        writeExpression(new ExpressionDef.Cast(field.getType(), initializer));
+        writeConverted(initializer, field.getType());
         code.putfield(classDesc(classDef.asTypeDef()), field.getName(), classDesc(field.getType()));
     }
 
@@ -1074,9 +1074,9 @@ final class JdkMethodWriter {
         writeCondition(ifElse.condition(), null, elseLabel);
         // Both branches must leave the result type on the stack, boxed or unboxed as needed, so
         // that the two paths agree where they join
-        writeExpression(new ExpressionDef.Cast(ifElse.type(), ifElse.ifExpression()));
+        writeConverted(ifElse.ifExpression(), ifElse.type());
         code.goto_(end).labelBinding(elseLabel);
-        writeExpression(new ExpressionDef.Cast(ifElse.type(), ifElse.elseExpression()));
+        writeConverted(ifElse.elseExpression(), ifElse.type());
         code.labelBinding(end);
     }
 
@@ -1115,7 +1115,7 @@ final class JdkMethodWriter {
             }
             return;
         }
-        writeExpression(new ExpressionDef.Cast(type, value));
+        writeConverted(value, type);
         if (end != null) {
             code.goto_(end);
         }
@@ -1541,6 +1541,21 @@ final class JdkMethodWriter {
         return local;
     }
 
+    /**
+     * Writes a value where another type is expected, converted to it. A cast of the value converts it first: an
+     * {@code Object} cast to a {@code long} is a {@code Long} where an {@code Object} is expected.
+     */
+    private void writeConverted(ExpressionDef expression, TypeDef expectedType) {
+        // Rejects a conversion the model does not allow, as a boolean to an int
+        ExpressionDef.Cast conversion = new ExpressionDef.Cast(expectedType, expression);
+        if (Conversions.convertsValue(expression, objectDef, methodDef, enclosingScope)) {
+            writeExpression(expression);
+            writeConversion(expression.type(), expectedType);
+        } else {
+            writeCast(conversion);
+        }
+    }
+
     private void writeCast(ExpressionDef.Cast cast) {
         // Only the last cast of a chain is written, unless an inner one converts or checks what it does not
         ExpressionDef expression = Conversions.castOperand(cast, objectDef, methodDef, enclosingScope);
@@ -1799,7 +1814,7 @@ final class JdkMethodWriter {
             writeExpression(expression);
             return;
         }
-        writeExpression(new ExpressionDef.Cast(expectedType, expression));
+        writeConverted(expression, expectedType);
     }
 
     private void store(TypeDef type, int slot) {

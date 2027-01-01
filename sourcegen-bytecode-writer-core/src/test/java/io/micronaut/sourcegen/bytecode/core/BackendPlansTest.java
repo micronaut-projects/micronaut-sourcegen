@@ -110,6 +110,24 @@ class BackendPlansTest {
     }
 
     @Test
+    void writesTheCastsThatConvertAValueToAPrimitiveOrABox() {
+        ExpressionDef object = new ExpressionDef.Constant(TypeDef.OBJECT, 5);
+        ExpressionDef number = ExpressionDef.constant(5);
+        ClassTypeDef integer = ClassTypeDef.of(Integer.class);
+        ClassTypeDef box = ClassTypeDef.of(Long.class);
+        for (ExpressionDef converted : List.of(object.cast(TypeDef.Primitive.LONG), object.cast(TypeDef.Primitive.INT), object.cast(box),
+            number.cast(TypeDef.Primitive.LONG), number.cast(box), number.cast(TypeDef.Primitive.LONG).cast(integer),
+            object.cast(TypeDef.Primitive.LONG).cast(box))) {
+            assertTrue(Conversions.convertsValue(converted, OWNER, ENCLOSING, EnclosingScope.NONE), converted::toString);
+        }
+        // Not a cast, one that changes nothing but the box the value gets anyway, and casts between references
+        for (ExpressionDef kept : List.of(object, number, number.cast(TypeDef.Primitive.INT), number.cast(integer), number.cast(TypeDef.OBJECT),
+            object.cast(TypeDef.STRING), object.cast(TypeDef.Primitive.LONG).cast(TypeDef.OBJECT))) {
+            assertFalse(Conversions.convertsValue(kept, OWNER, ENCLOSING, EnclosingScope.NONE), kept::toString);
+        }
+    }
+
+    @Test
     void plansInvocations() {
         InvocationPlan size = InvocationPlan.ofInstance(ExpressionDef.constant(null).cast(ClassTypeDef.of(List.class)),
             MethodDef.builder("size").returns(TypeDef.Primitive.INT).build(), List.of(), OWNER, ENCLOSING);

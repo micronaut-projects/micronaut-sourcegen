@@ -115,6 +115,29 @@ public final class Conversions {
     }
 
     /**
+     * Whether a value is a cast that converts it to a primitive or to the box of one. Where a value of another type is
+     * expected, such a cast is written and its result converted: the conversion a return, an assignment or an argument
+     * adds is no cast of the model, so it does not stand for the cast it follows, as the last cast of a chain
+     * {@linkplain #castOperand does}. An {@code Object} cast to a {@code long} is a {@code Long} where an
+     * {@code Object} is expected, as javac boxes {@code return (long) value}.
+     *
+     * @param value          The value
+     * @param current        The definition being written, if any
+     * @param enclosing      The method being written, if any
+     * @param enclosingScope The enclosing scope of the class being written
+     * @return True if the value is to be written before it is converted
+     * @since 2.3
+     */
+    public static boolean convertsValue(ExpressionDef value,
+                                        @Nullable ObjectDef current,
+                                        @Nullable MethodDef enclosing,
+                                        EnclosingScope enclosingScope) {
+        return value instanceof ExpressionDef.Cast cast
+            && TypeDef.Primitive.unboxIfPossible(TypeHierarchy.unwrap(cast.type())) instanceof TypeDef.Primitive primitive
+            && !primitive.equals(TypeHierarchy.unwrap(castOperand(cast, current, enclosing, enclosingScope).type()));
+    }
+
+    /**
      * Whether a cast of a chain checks what the cast after it does not: a narrowing of a reference to a type the
      * outer cast's is not a subtype of.
      */
