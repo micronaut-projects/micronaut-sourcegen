@@ -1097,7 +1097,8 @@ public sealed interface ClassTypeDef extends TypeDef {
 
         @Override
         public String getCanonicalName() {
-            return classElement.getCanonicalName();
+            // ClassElement.getCanonicalName() unwraps an optional to the type of its value
+            return classElement.isOptional() ? classElement.getName() : classElement.getCanonicalName();
         }
 
         @Override
