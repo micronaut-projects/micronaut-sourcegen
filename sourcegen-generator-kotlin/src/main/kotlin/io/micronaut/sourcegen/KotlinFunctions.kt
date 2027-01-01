@@ -97,8 +97,7 @@ private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: Me
 
 /** The result type of a function: the iterator of a Java `Iterable` is the mutable one, and a result can be null. */
 private fun KotlinWriteContext.functionReturnType(objectDef: ObjectDef?, method: MethodDef): TypeName {
-    val type = withJavaWildcards(if (declaresComparableOfJava(objectDef, method, SignaturePart.resultOf(method))) asTypeOfJava(method.returnType, objectDef, method)
-        else asType(method.returnType, objectDef, method), false)
+    val type = withJavaWildcards(declaredType(method.returnType, objectDef, method, SignaturePart.resultOf(method)), false)
     // The iterator of a Java `Iterable` is the mutable one, which the read-only type does not override
     val raw = ((method.returnType as? ClassTypeDef.Parameterized)?.rawType ?: method.returnType as? ClassTypeDef)?.name
     return if (method.isOverride && (raw == "java.util.Iterator" || raw == "java.util.ListIterator")) {
@@ -130,8 +129,7 @@ private fun KotlinWriteContext.functionParameters(objectDef: ObjectDef?, method:
             val type = if (nullable) param.type.makeNullable() else param.type
             ParameterSpec.builder(
                 param.name,
-                withJavaWildcards(if (declaresComparableOfJava(objectDef, method, SignaturePart.parameterOf(method, index))) asTypeOfJava(type, objectDef, method)
-                    else asType(type, objectDef, method), true)
+                withJavaWildcards(declaredType(type, objectDef, method, SignaturePart.parameterOf(method, index)), true)
             ).addAnnotations(param.annotations.filter(::appliesToParameter).map { asAnnotationSpec(it) }).build()
         }
     }
@@ -143,23 +141,28 @@ private fun isOverridable(objectDef: ObjectDef?, method: MethodDef, modifiers: S
         && !method.modifiers.contains(Modifier.STATIC) && Modifier.PRIVATE !in modifiers
         && Modifier.FINAL !in modifiers && Modifier.ABSTRACT !in modifiers
 
-private fun KotlinWriteContext.renderBody(funBuilder: FunSpec.Builder, objectDef: ObjectDef?, renderingObjectDef: ObjectDef?, method: MethodDef, scope: KotlinRenderScope) {
-    // A constructor delegates in its header, `constructor() : this("d")`, not by a statement of its body
+/** Renders the call of another constructor, if it is the first statement of one: in its header, `constructor() : this("d")`, and not in its body. */
+private fun KotlinWriteContext.renderDelegation(funBuilder: FunSpec.Builder, objectDef: ObjectDef?, method: MethodDef, scope: KotlinRenderScope): Boolean {
     val delegation = if (method.isConstructor) method.statements.firstOrNull() else null
-    var delegated = false
-    scope.readsParameters = true
     if (delegation is InvokeSuperConstructor) {
         funBuilder.callSuperConstructor(renderArguments(objectDef, method, scope, (objectDef as? ClassDef)?.superclass,
             MethodDef.CONSTRUCTOR, delegation.method, delegation.method.parameters.map { it.type }, delegation.values))
-        delegated = true
-    } else if (delegation is InvokeInstanceMethod && delegation.method.isConstructor
+        return true
+    }
+    if (delegation is InvokeInstanceMethod && delegation.method.isConstructor
         && (delegation.instance is VariableDef.Super || delegation.instance is VariableDef.This)) {
         val arguments = renderArguments(objectDef, method, scope,
             if (delegation.instance is VariableDef.Super) (objectDef as? ClassDef)?.superclass else objectDef?.asTypeDef(),
             MethodDef.CONSTRUCTOR, delegation.method, delegation.method.parameters.map { it.type }, delegation.values)
         if (delegation.instance is VariableDef.Super) funBuilder.callSuperConstructor(arguments) else funBuilder.callThisConstructor(arguments)
-        delegated = true
+        return true
     }
+    return false
+}
+
+private fun KotlinWriteContext.renderBody(funBuilder: FunSpec.Builder, objectDef: ObjectDef?, renderingObjectDef: ObjectDef?, method: MethodDef, scope: KotlinRenderScope) {
+    scope.readsParameters = true
+    val delegated = renderDelegation(funBuilder, objectDef, method, scope)
     scope.readsParameters = false
     if (method.statements.size > if (delegated) 1 else 0) {
         method.parameters.filterIndexed { index, _ -> declaresComparableOfJava(objectDef, method, SignaturePart.parameterOf(method, index)) }

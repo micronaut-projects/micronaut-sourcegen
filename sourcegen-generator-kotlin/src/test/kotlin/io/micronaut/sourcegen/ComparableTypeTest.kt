@@ -542,6 +542,25 @@ class ComparableTypeTest {
         compileAndLoad(source).use { loader ->
             val changer = loader.loadClass("test.Incomplete").getConstructor().newInstance() as JavaResults.IncompleteChanger
             assertEquals(5, JavaResults.IncompleteChanger::class.java.getMethod("number", Comparable::class.java).invoke(changer, 5))
+            // The field of a class that has one of such a type
+            assertEquals(5, changer.javaClass.getMethod("held", JavaResults.IncompleteHolder::class.java).invoke(changer, JavaResults.IncompleteHolder()))
+        }
+    }
+
+    /** A null is passed to the overload of the model, whatever `Comparable` that one takes. */
+    @Test
+    fun nullSelectsTheOverload() {
+        val nullable = TypeDef.STRING.makeNullable()
+        val overload = { type: TypeDef, name: String -> MethodDef.builder("take").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).addParameter("value", type)
+            .build { _, _ -> constant(name).returning() } }
+        val bounded = overload(BOUNDED.makeNullable(), "bounded")
+        val text = overload(nullable, "text")
+        for ((method, expected) in listOf(bounded to "bounded", text to "text")) {
+            for (value in listOf(nullValue(), Constant(BOUNDED.makeNullable(), null))) {
+                val definition = ClassDef.builder("test.Overloads").addModifiers(Modifier.PUBLIC).addMethod(bounded).addMethod(text)
+                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).build { self, _ -> self.invoke(method, value).returning() }).build()
+                assertEquals(expected, invokeRun(definition), render(definition))
+            }
         }
     }
 
@@ -751,6 +770,8 @@ object IncompleteSource {
         val number = MethodDef.builder("number").addModifiers(Modifier.PUBLIC).overrides().returns(bounded).addParameter("value", bounded).build { self, (value) ->
             StatementDef.multi(self.invoke("toString", listOf(), TypeDef.STRING, listOf()) as StatementDef, value.returning())
         }
-        return render(ClassDef.builder("test.Incomplete").addModifiers(Modifier.PUBLIC).addSuperinterface(ClassTypeDef.of(JavaResults.IncompleteChanger::class.java)).addMethod(number).build())
+        val held = MethodDef.builder("held").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("holder", ClassTypeDef.of(JavaResults.IncompleteHolder::class.java))
+            .build { _, (holder) -> holder.field("number", bounded).returning() }
+        return render(ClassDef.builder("test.Incomplete").addModifiers(Modifier.PUBLIC).addSuperinterface(ClassTypeDef.of(JavaResults.IncompleteChanger::class.java)).addMethod(number).addMethod(held).build())
     }
 }

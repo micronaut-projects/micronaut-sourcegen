@@ -76,6 +76,10 @@ internal fun KotlinWriteContext.asTypeOfJava(
 internal fun castToTypeOfJava(value: CodeBlock, type: TypeName?, nullable: Boolean = type?.isNullable == true): CodeBlock =
     if (type == null) value else CodeBlock.of("(%L) as %T", value, type.copy(nullable = nullable))
 
+/** A type of the signature of a method as it is declared there. */
+internal fun KotlinWriteContext.declaredType(type: TypeDef, objectDef: ObjectDef?, method: MethodDef, part: SignaturePart): TypeName =
+    if (declaresComparableOfJava(objectDef, method, part)) asTypeOfJava(type, objectDef, method) else asType(type, objectDef, method)
+
 /** What gives a parameter that has Java's `Comparable` Kotlin's type in the statements that follow. */
 internal fun asParameterOfKotlin(name: String, type: TypeName): CodeBlock = CodeBlock.of("val %N = %N as %T\n", name, name, type)
 
@@ -226,15 +230,13 @@ private fun KotlinWriteContext.declared(definition: ObjectDef, part: SignaturePa
     return type?.let { Declaration(it, namesComparableOfJava(it), definition) }
 }
 
-/** Whether a compiled type declares a member: a method with the types of the parameters, or with variables for them. */
+/** Whether a compiled type declares a member: a constructor, a field, or a method with the types of the parameters, or with variables for them. */
 private fun declares(loaded: Class<*>, part: SignaturePart, exact: Boolean): Boolean {
     val types = part.parameterTypes
     val classes = generateSequence(loaded) { it.superclass }
-    if (types == null || part.name == MethodDef.CONSTRUCTOR) {
-        return types != null || classes.any { type -> type.declaredFields.any { it.name == part.name } }
-    }
     return try {
-        (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).filter { it.name == part.name && it.parameterCount == types.size }.any { method ->
+        if (types == null) classes.any { type -> type.declaredFields.any { it.name == part.name } }
+        else part.name == MethodDef.CONSTRUCTOR || (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).filter { it.name == part.name && it.parameterCount == types.size }.any { method ->
             val declared: Array<out Type> = if (exact) method.parameterTypes else method.genericParameterTypes
             types.indices.all { takes(TypeHierarchy.typeDefOf(declared[it]), types[it]) }
         }
@@ -277,21 +279,22 @@ private fun withArguments(type: TypeName, bounded: Set<String> = emptySet(), arg
  */
 internal fun withJavaWildcards(type: TypeName, taken: Boolean): TypeName = when {
     type is ParameterizedTypeName -> {
-        val comparable = type.rawType == COMPARABLE
-        val arguments = type.typeArguments.map { argument ->
-            // What a Comparable is given is taken by it
-            val named = withJavaWildcards(argument, taken || comparable)
-            when {
-                !comparable -> named
-                named is WildcardTypeName -> if (named.inTypes.isEmpty()) named else WildcardTypeName.consumerOf(annotated(named.inTypes.single(), WILDCARD))
-                else -> if (taken) annotated(named, SUPPRESS_WILDCARDS) else named
-            }
-        }
+        val arguments = type.typeArguments.map { if (type.rawType == COMPARABLE) argumentOfComparable(it, taken) else withJavaWildcards(it, taken) }
         if (arguments == type.typeArguments) type else type.copy(type.isNullable, type.annotations, type.tags, arguments)
     }
     type !is WildcardTypeName || type == STAR -> type
     type.inTypes.isNotEmpty() -> WildcardTypeName.consumerOf(withJavaWildcards(type.inTypes.single(), taken))
     else -> WildcardTypeName.producerOf(withJavaWildcards(type.outTypes.single(), taken))
+}
+
+/** The argument of a `Comparable`, which takes what it is given. */
+private fun argumentOfComparable(argument: TypeName, taken: Boolean): TypeName {
+    val named = withJavaWildcards(argument, true)
+    return when {
+        named is WildcardTypeName && named.inTypes.isNotEmpty() -> WildcardTypeName.consumerOf(annotated(named.inTypes.single(), WILDCARD))
+        named is WildcardTypeName || !taken -> named
+        else -> annotated(named, SUPPRESS_WILDCARDS)
+    }
 }
 
 private fun annotated(type: TypeName, annotation: AnnotationSpec): TypeName = type.copy(type.isNullable, type.annotations + annotation, type.tags)

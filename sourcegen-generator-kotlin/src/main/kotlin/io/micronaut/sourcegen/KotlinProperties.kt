@@ -138,7 +138,8 @@ internal fun KotlinWriteContext.buildProperty(
     if (initializer != null) {
         val init = MethodDef.builder(name).returns(typeDef).build()
         val value = renderAssigned(objectDef, init, KotlinRenderScope.root(init), initializer, typeDef)
-        propertyBuilder.initializer(castToTypeOfJava(value, if (namesComparableOfJava(typeDef) && !isNullLiteral(initializer)) asTypeOfJava(typeDef, objectDef, null, staticContext) else null))
+        val comparable = typeDef.takeIf { namesComparableOfJava(it) && !isNullLiteral(initializer) }?.let { asTypeOfJava(it, objectDef, null, staticContext) }
+        propertyBuilder.initializer(castToTypeOfJava(value, comparable))
     } else if ((typeDef.isNullable || nullified) && nullInitializer) {
         propertyBuilder.initializer("null")
     }

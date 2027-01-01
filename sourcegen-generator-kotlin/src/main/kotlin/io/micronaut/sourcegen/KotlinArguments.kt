@@ -87,8 +87,11 @@ private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeB
 private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: CodeBlock): CodeBlock = with(argument) {
     val types = call.callMethod?.parameters?.map { it.type }?.takeIf { it.size == call.values.size } ?: call.sameArityTypes
     val name = if (call.callMethod?.isConstructor == true) MethodDef.CONSTRUCTOR else call.methodName
-    if (types == null || name == null || vararg || isNullLiteral(value)) rendered
-        else castToTypeOfJava(rendered, typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), valueType))
+    // A null is only cast where that selects the overload
+    val none = isNullLiteral(value)
+    val type = if (types == null || name == null || vararg || none && rendered.toString() == "null") null
+        else typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), valueType)
+    castToTypeOfJava(rendered, type, none || type?.isNullable == true)
 }
 
 /**

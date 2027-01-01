@@ -2106,10 +2106,30 @@ private fun KotlinWriteContext.renderSuper(objectDef: ObjectDef?, variableDef: V
     return CodeBlock.of("super");
 }
 
+/** Declares a parameter of a lambda that a reference is written as, with a name that nothing has where it is written. */
+private fun argumentName(index: Int, lambdaScope: KotlinRenderScope): String =
+    generateSequence(0) { it + 1 }.map { "arg$index" + if (it == 0) "" else "_$it" }
+        .first { !lambdaScope.isTaken(it) }
+        .also { lambdaScope.declare(it) }
+
+/** The type an argument of a narrowed method is cast to. One the model declares nullable is written nullable, as the method is, and takes `null`. */
+private fun KotlinWriteContext.adaptedType(reference: MethodReferenceExpression, index: Int, type: TypeDef, objectDef: ObjectDef?, methodDef: MethodDef): TypeName {
+    val nullable = reference.method().parameters.getOrNull(index)?.type?.isNullable == true
+    return asType(if (nullable) type.makeNullable() else type, objectDef, methodDef)
+}
+
+/** The constructor, the method of the local that holds the receiver, or the static method that a reference names. */
+private fun KotlinWriteContext.calledByReference(reference: MethodReferenceExpression, receiver: String?): CodeBlock = when {
+    reference.isConstructor -> CodeBlock.of("%T", asClassName(reference.owner()))
+    receiver != null -> CodeBlock.of("%N.%N", receiver, reference.method().name)
+    else -> CodeBlock.of("%T.%N", asStaticOwnerName(reference.owner()), reference.method().name)
+}
+
 /**
  * A reference to a generated method that override resolution narrowed, or that has Java's `Comparable` where the
- * interface has Kotlin's or the other way round, as a lambda converting its arguments and result. A receiver other than `this` or a parameter, which the model never assigns, is
- * read once where the reference is created, as the reference would.
+ * interface has Kotlin's or the other way round, as a lambda converting its arguments and result. A receiver other
+ * than `this` or a parameter, which the model never assigns, is read once where the reference is created, as the
+ * reference would.
  */
 private fun KotlinWriteContext.renderAdaptedReference(
     objectDef: ObjectDef?,
@@ -2133,27 +2153,18 @@ private fun KotlinWriteContext.renderAdaptedReference(
     val captured = instance != null && instance !is VariableDef.This && instance !is VariableDef.Super
         && (instance !is VariableDef.MethodParameter || nullableReceiver)
     val receiver = if (captured) lambdaScope.allocate("target").also { lambdaScope.declare(it) } else null
-    val names = argumentTypes.indices.map { index ->
-        generateSequence(0) { it + 1 }.map { "arg$index" + if (it == 0) "" else "_$it" }
-            .first { !lambdaScope.isTaken(it) }
-            .also { lambdaScope.declare(it) }
-    }
+    val names = argumentTypes.indices.map { argumentName(it, lambdaScope) }
     val arguments = argumentTypes.mapIndexed { index, type ->
-        // A parameter the model declares nullable is written nullable, as the method is, and takes `null`
-        val nullable = reference.method().parameters.getOrNull(index)?.type?.isNullable == true
-        val cast = comparables.getOrNull(index) ?: type?.let { asType(if (nullable) it.makeNullable() else it, objectDef, methodDef) }
-        if (cast == null) CodeBlock.of("%N", names[index]) else CodeBlock.of("%N as %T", names[index], cast)
+        val name = CodeBlock.of("%N", names[index])
+        val cast = comparables.getOrNull(index) ?: type?.let { adaptedType(reference, index, it, objectDef, methodDef) }
+        cast?.let { CodeBlock.of(AS_FORMAT, name, it) } ?: name
     }
-    val called = when {
-        reference.isConstructor -> CodeBlock.of("%T", asClassName(reference.owner()))
-        receiver != null -> CodeBlock.of("%N.%N", receiver, reference.method().name)
-        instance != null -> CodeBlock.of("%L.%N", renderExpressionCode(objectDef, methodDef, scope, instance), reference.method().name)
-        else -> CodeBlock.of("%T.%N", asStaticOwnerName(reference.owner()), reference.method().name)
-    }
-    var call = CodeBlock.of("%L(%L)", called, arguments.joinToCode(", "))
-    (comparableResult ?: adaptation?.resultType()?.let { asType(it, objectDef, methodDef) })?.let { call = CodeBlock.of(CAST_FORMAT, call, it) }
+    val called = if (instance != null && receiver == null) CodeBlock.of("%L.%N", renderExpressionCode(objectDef, methodDef, scope, instance), reference.method().name)
+        else calledByReference(reference, receiver)
+    val call = CodeBlock.of("%L(%L)", called, arguments.joinToCode(", "))
+    val result = comparableResult ?: adaptation?.resultType()?.let { asType(it, objectDef, methodDef) }
     val lambda = CodeBlock.of(
-        "%T { %L -> %L }", asSamType(reference.type(), objectDef, null), names.joinToString(", "), call
+        "%T { %L -> %L }", asSamType(reference.type(), objectDef, null), names.joinToString(", "), result?.let { CodeBlock.of(CAST_FORMAT, call, it) } ?: call
     )
     if (receiver == null) {
         return lambda
