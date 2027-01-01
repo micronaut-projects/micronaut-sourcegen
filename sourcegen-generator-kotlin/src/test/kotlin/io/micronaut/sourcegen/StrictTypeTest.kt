@@ -119,8 +119,14 @@ class StrictTypeTest {
             for (list in listOf(of(supertypes), of(of(supertypes)), of(TypeDef.wildcardSubtypeOf(of(supertypes))))) {
                 assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(list.array()).returning() })
             }
-            val returned = TypeDef.parameterized(Class::class.java, TypeDef.parameterized(Class::class.java, TypeDef.wildcardSupertypeOf(TypeDef.STRING)).array())
-            assertEquals(Class::class.java.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(TypeDef.parameterized(Class::class.java, supertypes).array()).returning() })
+            val maps = { key: TypeDef -> TypeDef.parameterized(Map::class.java, key, TypeDef.of(Int::class.javaObjectType)) }
+            val classes = { named: TypeDef -> TypeDef.parameterized(Class::class.java, named) }
+            for ((of, expected) in listOf(classes to Class::class.java, maps to Map::class.java, { named: TypeDef -> classes(maps(named)) } to Class::class.java)) {
+                val returned = classes(of(TypeDef.wildcardSupertypeOf(TypeDef.STRING)).array())
+                assertEquals(expected.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(of(supertypes).array()).returning() })
+            }
+            val values = TypeDef.parameterized(Map::class.java, TypeDef.STRING, supertypes)
+            assertEquals(Map::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(values.array()).returning() })
         }
         // The first of two bounds is out of the bounds of the class
         val task = TypeDef.TypeVariable("T", listOf(TypeDef.of(Number::class.java), TypeDef.of(Runnable::class.java)))
