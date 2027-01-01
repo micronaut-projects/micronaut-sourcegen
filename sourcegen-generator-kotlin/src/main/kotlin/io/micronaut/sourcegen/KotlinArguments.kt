@@ -85,8 +85,10 @@ private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeB
 
 /** An argument cast to the type of the parameter of a generated method that takes Java's `Comparable`. */
 private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: CodeBlock): CodeBlock = with(argument) {
-    val method = call.callMethod?.takeIf { it.parameters.size == call.values.size && !vararg && !isNullLiteral(value) }
-    method?.let { called -> typeOfJava(call.owner, objectDef, called) { it.parameters[index].type } }?.let { castToTypeOfJava(rendered, it, objectDef, methodDef) } ?: rendered
+    val types = call.callMethod?.parameters?.map { it.type }?.takeIf { it.size == call.values.size } ?: call.sameArityTypes
+    val name = if (call.callMethod?.isConstructor == true) MethodDef.CONSTRUCTOR else call.methodName
+    if (types == null || name == null || vararg || isNullLiteral(value)) rendered
+        else castToTypeOfJava(rendered, typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), valueType))
 }
 
 /**

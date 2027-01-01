@@ -76,7 +76,7 @@ internal fun KotlinWriteContext.buildProperties(
                     .map { prop: PropertyDef ->
                         ParameterSpec.builder(
                             prop.name,
-                            withJavaWildcards(asType(prop.type, objectDef), true)
+                            withJavaWildcards(asTypeOfJava(prop.type, objectDef, null), true)
                         ).build()
                     }.toList()
             ).build()
@@ -116,7 +116,7 @@ internal fun KotlinWriteContext.buildProperty(
 ): PropertySpec {
     val propertyBuilder = PropertySpec.builder(
         name,
-        withJavaWildcards(asType(typeDef, objectDef, staticContext), Modifier.FINAL !in modifiers).let { if (nullified) it.copy(nullable = true) else it },
+        withJavaWildcards(asTypeOfJava(typeDef, objectDef, null, staticContext), Modifier.FINAL !in modifiers).let { if (nullified) it.copy(nullable = true) else it },
         asKModifiers(modifiers)
     )
     docs.forEach(Consumer { format: String -> propertyBuilder.addKdoc(format) })
@@ -137,9 +137,8 @@ internal fun KotlinWriteContext.buildProperty(
     }
     if (initializer != null) {
         val init = MethodDef.builder(name).returns(typeDef).build()
-        propertyBuilder.initializer(
-            renderAssigned(objectDef, init, KotlinRenderScope.root(init), initializer, typeDef)
-        )
+        val value = renderAssigned(objectDef, init, KotlinRenderScope.root(init), initializer, typeDef)
+        propertyBuilder.initializer(castToTypeOfJava(value, if (namesComparableOfJava(typeDef) && !isNullLiteral(initializer)) asTypeOfJava(typeDef, objectDef, null, staticContext) else null))
     } else if ((typeDef.isNullable || nullified) && nullInitializer) {
         propertyBuilder.initializer("null")
     }
@@ -156,7 +155,7 @@ internal fun KotlinWriteContext.buildConstructorProperty(
 ): PropertySpec {
     val propertyBuilder = PropertySpec.builder(
         name,
-        withJavaWildcards(asType(typeDef, objectDef), true),
+        withJavaWildcards(asTypeOfJava(typeDef, objectDef, null), true),
         asKModifiers(modifiers)
     )
     docs.forEach(Consumer { format: String -> propertyBuilder.addKdoc(format) })

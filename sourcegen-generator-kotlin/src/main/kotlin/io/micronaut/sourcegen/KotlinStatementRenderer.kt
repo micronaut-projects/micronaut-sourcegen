@@ -322,18 +322,10 @@ private fun KotlinWriteContext.renderStatement(
     if (statementDef is PutField || statementDef is PutStaticField) {
         val field = if (statementDef is PutField) statementDef.field else (statementDef as PutStaticField).field
         val value = if (statementDef is PutField) statementDef.expression else (statementDef as PutStaticField).expression
-        return renderVariable(objectDef, methodDef, scope, field, true).toBuilder()
-            .add(" = ")
-            // A field holding the JVM default is a nullable property
-            .add(renderAssigned(objectDef, methodDef, scope, value, field.type(), isMaybeNull(objectDef, methodDef, field, scope)))
-            .build()
+        return renderAssignment(objectDef, methodDef, scope, field, value)
     }
     if (statementDef is Assign) {
-        return renderVariable(objectDef, methodDef, scope, statementDef.variable, true).toBuilder()
-            .add(" = ")
-            .add(renderAssigned(objectDef, methodDef, scope, statementDef.expression, statementDef.variable.type(),
-                isMaybeNull(objectDef, methodDef, statementDef.variable, scope)))
-            .build()
+        return renderAssignment(objectDef, methodDef, scope, statementDef.variable, statementDef.expression)
     }
     if (statementDef is DefineAndAssign) {
         return renderDefineAndAssign(objectDef, methodDef, scope, statementDef)
@@ -343,6 +335,20 @@ private fun KotlinWriteContext.renderStatement(
     }
 
     throw IllegalStateException("Unrecognized statement: $statementDef")
+}
+
+private fun KotlinWriteContext.renderAssignment(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    variable: VariableDef,
+    value: ExpressionDef
+): CodeBlock {
+    // A field holding the JVM default is a nullable property
+    val nullable = isMaybeNull(objectDef, methodDef, variable, scope)
+    val rendered = renderAssigned(objectDef, methodDef, scope, value, variable.type(), nullable)
+    val type = if (isNullLiteral(value)) null else fieldTypeOfJava(objectDef, methodDef, variable)
+    return CodeBlock.of("%L = %L", renderVariableName(objectDef, methodDef, scope, variable, true), castToTypeOfJava(rendered, type, nullable || variable.type().isNullable))
 }
 
 private fun KotlinWriteContext.renderReturn(
@@ -383,9 +389,10 @@ private fun KotlinWriteContext.renderReturned(
     val acceptsNull = if (yieldedType != null) scope.yieldsNullable
         else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
     val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
+    val comparable = if (yieldedType != null) scope.comparableOfJava
+        else if (declaresComparableOfJava(objectDef, methodDef, SignaturePart.resultOf(methodDef))) asTypeOfJava(returnType, objectDef, methodDef) else null
     return when {
-        if (yieldedType == null) declaresComparableOfJava(objectDef, methodDef) { it.returnType } else scope.returnsComparableOfJava ->
-            castToTypeOfJava(rendered, if (acceptsNull) returnType.makeNullable() else returnType, objectDef, methodDef)
+        comparable != null -> castToTypeOfJava(rendered, comparable, acceptsNull || returnType.isNullable)
         yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef) ->
             // The result of Kotlin's is not null, which is not checked of an element of a list
             asType(returnType, objectDef, methodDef).copy(nullable = false).let { type ->

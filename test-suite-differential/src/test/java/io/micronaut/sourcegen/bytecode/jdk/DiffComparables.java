@@ -62,6 +62,11 @@ final class DiffComparables {
             TypeDef type = comparableOf(argument);
             written(m, "parameter of " + type, type, uses().get("argument"), v -> v.value().cast(type));
         }
+        TypeDef number = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Number.class)));
+        for (String use : List.of("result", "local", "field", "argument", "element")) {
+            written(m, "Integer written to a Comparable of some number " + use, number, uses().get(use), Values::integer);
+        }
+        constructed(m, number);
         bounded(m);
         compared(m);
         nullable(m);
@@ -227,6 +232,20 @@ final class DiffComparables {
                     self.field(held).assign(p.get(1)),
                     self.invoke(clone).cast(type).newLocal("copy", copy -> StatementDef.multi(
                         self.field(held).assign(constant("changed")), copy.field(held).returning()))))), TYPES, INPUTS);
+    }
+
+    /** A class whose constructor takes the value it holds, from another one that delegates to it. */
+    private static void constructed(DiffModels m, TypeDef type) {
+        String name = m.nextName();
+        ClassTypeDef self = ClassTypeDef.of(name);
+        FieldDef held = FieldDef.builder("held", type).addModifiers(Modifier.PUBLIC).build();
+        m.addClass("comparable, constructor that takes a Comparable of some number", ClassDef.builder(name).addModifiers(Modifier.PUBLIC).addField(held)
+            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).build((that, p) -> that.field(held).assign(constant(1))))
+            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("value", type).build((that, p) -> that.field(held).assign(p.get(0))))
+            .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addParameter("value", type).addParameter("flag", TypeDef.Primitive.BOOLEAN)
+                .build((that, p) -> StatementDef.multi(that.invokeConstructor(List.of(type), p.get(0)), p.get(1).isTrue().doIf(that.field(held).assign(constant(2))))))
+            .addMethod(run("run", TypeDef.OBJECT).build((that, p) -> self.instantiate(List.of(type, TypeDef.Primitive.BOOLEAN), p.get(2), p.get(0)).newLocal("created", created ->
+                created.field(held).returning()))), TYPES, INPUTS);
     }
 
     /** A class whose own clone gives null for a value that is no text. */

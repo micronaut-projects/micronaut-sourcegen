@@ -24,13 +24,18 @@ import com.squareup.kotlinpoet.ParameterizedTypeName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.STAR
 import com.squareup.kotlinpoet.TypeName
+import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.WildcardTypeName
+import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
+import io.micronaut.sourcegen.model.EnumDef
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.MethodReferenceExpression
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
+import java.lang.reflect.TypeVariable
+import javax.lang.model.element.Modifier
 
 /*
  * The types of `Comparable` in signatures, which Java sees. Kotlin's is one of `in T`: it has no argument for a `Comparable<? extends Number>`, and its
@@ -53,18 +58,26 @@ internal fun KotlinWriteContext.parameterizedType(name: ClassName, arguments: Li
 }
 
 /** A type of a signature that has Java's `Comparable`. */
-internal fun KotlinWriteContext.asTypeOfJava(typeDef: TypeDef, objectDef: ObjectDef?, methodDef: MethodDef): TypeName {
+internal fun KotlinWriteContext.asTypeOfJava(
+    typeDef: TypeDef,
+    objectDef: ObjectDef?,
+    methodDef: MethodDef?,
+    staticContext: Boolean = methodDef?.modifiers?.contains(Modifier.STATIC) == true
+): TypeName {
     writesJavaType = true
     try {
-        return asType(typeDef, objectDef, methodDef)
+        return asType(typeDef, objectDef, methodDef, staticContext)
     } finally {
         writesJavaType = false
     }
 }
 
-/** A value of a body cast to the type of a signature that has Java's `Comparable`. */
-internal fun KotlinWriteContext.castToTypeOfJava(value: CodeBlock, type: TypeDef, objectDef: ObjectDef?, methodDef: MethodDef): CodeBlock =
-    CodeBlock.of("(%L) as %T", value, asTypeOfJava(type, objectDef, methodDef))
+/** A value of a body cast to the type of a signature, where that has Java's `Comparable`. */
+internal fun castToTypeOfJava(value: CodeBlock, type: TypeName?, nullable: Boolean = type?.isNullable == true): CodeBlock =
+    if (type == null) value else CodeBlock.of("(%L) as %T", value, type.copy(nullable = nullable))
+
+/** What gives a parameter that has Java's `Comparable` Kotlin's type in the statements that follow. */
+internal fun asParameterOfKotlin(name: String, type: TypeName): CodeBlock = CodeBlock.of("val %N = %N as %T\n", name, name, type)
 
 /** Whether a type names a `Comparable<? extends Number>`. */
 internal fun namesComparableOfJava(type: TypeDef): Boolean = when (val named = TypeHierarchy.unwrap(type)) {
@@ -78,59 +91,162 @@ internal fun namesComparableOfJava(type: TypeDef): Boolean = when (val named = T
 }
 
 /**
- * Whether a generated function has Java's `Comparable` in a part of its signature: one that overrides another has what that one has.
+ * A part of a declaration that has a type, as the model uses it: the result or a parameter of a method, or a field.
  *
- * @param part The result or a parameter of a method
+ * @property name           The name of the method, `<init>` for a constructor, or of the field
+ * @property parameterTypes The types of the parameters of the method, or `null` for a field
+ * @property index          The index of the parameter, or `null` for the result
+ * @property type           The type
  */
-internal fun KotlinWriteContext.declaresComparableOfJava(objectDef: ObjectDef?, method: MethodDef, part: (MethodDef) -> TypeDef): Boolean =
-    !method.isConstructor && namesComparableOfJava(part(method))
-        && (objectDef == null || !method.isOverride || inheritedType(objectDef, method, part)?.let(::namesComparableOfJava) != false)
+internal class SignaturePart(val name: String, val parameterTypes: List<TypeDef>?, val index: Int?, val type: TypeDef) {
+
+    /** The part of a method. */
+    fun of(method: MethodDef): TypeDef = if (index == null) method.returnType else method.parameters[index].type
+
+    companion object {
+        fun resultOf(method: MethodDef) = SignaturePart(nameOf(method), method.parameters.map { it.type }, null, method.returnType)
+
+        fun parameterOf(method: MethodDef, index: Int) = SignaturePart(nameOf(method), method.parameters.map { it.type }, index, method.parameters[index].type)
+
+        private fun nameOf(method: MethodDef) = if (method.isConstructor) MethodDef.CONSTRUCTOR else method.name
+    }
+}
 
 /**
- * The type with Java's `Comparable` that the method of a type, which is called or implemented by a lambda, has in a part of its signature, or `null` where
- * that has Kotlin's: a method of a compiled type has for Kotlin, and so has one whose type is an argument of the receiver.
+ * What declares a part of a signature.
+ *
+ * @property type       The type it is declared with
+ * @property ofJava     Whether that has Java's `Comparable`
+ * @property definition The generated definition that declares it, or `null`
+ * @property method     The method of the definition, or `null`
  */
-internal fun KotlinWriteContext.typeOfJava(type: TypeDef?, objectDef: ObjectDef?, method: MethodDef, part: (MethodDef) -> TypeDef): TypeDef? =
-    if (type == null || method.isConstructor) null else (declaredType(type, objectDef, method, part) ?: part(method)).takeIf(::namesComparableOfJava)
+private class Declaration(val type: TypeDef, val ofJava: Boolean, val definition: ObjectDef? = null, val method: MethodDef? = null)
+
+/** Whether a generated function has Java's `Comparable` in a part of its signature: one that overrides another has what that one has. */
+internal fun KotlinWriteContext.declaresComparableOfJava(objectDef: ObjectDef?, method: MethodDef, part: SignaturePart): Boolean =
+    namesComparableOfJava(part.type) && (objectDef == null || !method.isOverride || declarationOf(part) { exact -> inherited(objectDef, part, exact) }?.ofJava != false)
+
+/**
+ * The type with Java's `Comparable` that a part of the signature of a member has, or `null` where that has Kotlin's: a member of a compiled type has for
+ * Kotlin, and so has one whose type is an argument of the receiver.
+ *
+ * @param receiver  The type whose member is called, read or written, or implemented by a lambda
+ * @param objectDef The definition it is used in
+ * @param methodDef The method it is used in
+ * @param part      The part, as the model uses it
+ * @param passed    The type of the value that is passed, which tells what a variable of the method is
+ */
+internal fun KotlinWriteContext.typeOfJava(
+    receiver: ClassTypeDef?,
+    objectDef: ObjectDef?,
+    methodDef: MethodDef?,
+    part: SignaturePart,
+    passed: TypeDef? = null
+): TypeName? {
+    val declaration = receiver?.let { declarationOf(part) { exact -> find(it, objectDef, part, exact) } }
+    return when {
+        receiver == null || declaration?.ofJava == false || declaration == null && !namesComparableOfJava(part.type) -> null
+        declaration == null -> asTypeOfJava(part.type, objectDef, methodDef)
+        passed != null && namesComparableOfJava(passed) && declaration.method?.typeVariables.orEmpty().isNotEmpty() -> asTypeOfJava(passed, objectDef, methodDef)
+        else -> {
+            val definition = declaration.definition
+            val arguments = definition?.let { TypeHierarchy.asSupertype(receiver, it.asTypeDef().name, generationScope.hierarchyLookup()) }
+                ?.let { TypeHierarchy.typeArguments(it, generationScope.hierarchyLookup()) }.orEmpty()
+                .mapValues { (_, argument) -> asType((argument as? TypeDef.Wildcard)?.upperBounds?.firstOrNull() ?: argument, objectDef, methodDef) }
+            withArguments(asTypeOfJava(declaration.type, definition, declaration.method)) { arguments[it.name] ?: if (definition === objectDef) it else it.bounds.first() }
+        }
+    }
+}
 
 /**
  * The type a reference to a method converts a part of its signature to, where one of the method and the interface has Java's `Comparable` and the other
  * has Kotlin's, or `null` where both have the same.
  *
- * @param taken Whether the method takes the part, and the interface gives it
+ * @param index The index of a parameter, which the method takes of the interface, or `null` for the result, which the interface takes of the method
  */
 internal fun KotlinWriteContext.convertedComparable(
     owner: ClassTypeDef?,
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     reference: MethodReferenceExpression,
-    taken: Boolean,
-    part: (MethodDef) -> TypeDef
+    index: Int?
 ): TypeName? {
-    val ofMethod = typeOfJava(owner, objectDef, reference.method(), part)
-    val ofInterface = typeOfJava(reference.type(), objectDef, reference.target(), part)
+    fun partOf(method: MethodDef) = if (index == null) SignaturePart.resultOf(method) else SignaturePart.parameterOf(method, index)
+    val part = partOf(reference.method())
+    val ofMethod = typeOfJava(owner, objectDef, methodDef, part)
+    val ofInterface = typeOfJava(reference.type(), objectDef, methodDef, partOf(reference.target()))
     if ((ofMethod == null) == (ofInterface == null)) {
         return null
     }
-    return (if (taken) ofMethod else ofInterface)?.let { asTypeOfJava(it, objectDef, methodDef) } ?: asType(part(reference.method()), objectDef, methodDef)
+    return (if (index == null) ofInterface else ofMethod) ?: asType(part.type, objectDef, methodDef)
 }
 
-private fun KotlinWriteContext.inheritedType(definition: ObjectDef, method: MethodDef, part: (MethodDef) -> TypeDef): TypeDef? =
-    TypeHierarchy.superTypesOf(definition).firstNotNullOfOrNull { declaredType(it, null, method, part) }
+/** The declaration of a part: the one of the very signature, wherever it is inherited from, before one that is generic. */
+private fun declarationOf(part: SignaturePart, find: (Boolean) -> Declaration?): Declaration? =
+    (if (part.parameterTypes == null) null else find(true)) ?: find(false)
 
-/** The type a method of a type or of one of its supertypes declares, an `Object` where it has Kotlin's `Comparable`, or `null` where none is known to declare it. */
-private fun KotlinWriteContext.declaredType(type: TypeDef, objectDef: ObjectDef?, method: MethodDef, part: (MethodDef) -> TypeDef): TypeDef? {
+private fun KotlinWriteContext.inherited(definition: ObjectDef, part: SignaturePart, exact: Boolean): Declaration? =
+    TypeHierarchy.superTypesOf(definition).firstNotNullOfOrNull { find(it, null, part, exact) }
+
+/** The declaration of a part in a type or in one of its supertypes, or `null` where none is known to declare it. */
+private fun KotlinWriteContext.find(type: TypeDef, objectDef: ObjectDef?, part: SignaturePart, exact: Boolean): Declaration? {
     val definition = generationScope.definitionOf(TypeHierarchy.unwrap(type) as? ClassTypeDef, objectDef)
     if (definition != null) {
-        val declared = declaredCallee(definition, method.name, method.parameters.map { it.type })
-            ?: definition.methods.firstOrNull { it.name == method.name && it.parameters.size == method.parameters.size }
-            ?: return inheritedType(definition, method, part)
-        return if (declaresComparableOfJava(definition, declared, part)) part(declared) else TypeDef.OBJECT
+        return declared(definition, part, exact) ?: if (part.name == MethodDef.CONSTRUCTOR) null else inherited(definition, part, exact)
     }
     val loaded = loadedClass(type, generationScope.typeLookup())
-    val isOfKotlin = if (loaded == null) namesComparableOfJava(type)
-        else loaded.methods.any { it.name == method.name && it.parameterCount == method.parameters.size }
-    return if (isOfKotlin) TypeDef.OBJECT else null
+    val isOfKotlin = when {
+        loaded != null -> declares(loaded, part, exact)
+        // One of the sources, or one that has it as an argument
+        else -> !exact && (namesComparableOfJava(type) || (type as? ClassTypeDef)?.let { generationScope.typeLookup().classElement(it.name) } != null)
+    }
+    return if (isOfKotlin) Declaration(part.type, false) else null
+}
+
+private fun KotlinWriteContext.declared(definition: ObjectDef, part: SignaturePart, exact: Boolean): Declaration? {
+    val types = part.parameterTypes
+    if (types == null) {
+        val fields = (definition as? ClassDef)?.fields ?: (definition as? EnumDef)?.fields.orEmpty()
+        val type = fields.firstOrNull { it.name == part.name }?.type ?: definition.properties.firstOrNull { it.name == part.name }?.type
+        return type?.let { Declaration(it, namesComparableOfJava(it), definition) }
+    }
+    val method = if (exact) declaredCallee(definition, part.name, types) else definition.methods.firstOrNull { method ->
+        method.name == part.name && method.parameters.size == types.size && method.parameters.indices.all { index ->
+            val type = TypeHierarchy.unwrap(method.parameters[index].type)
+            type is TypeDef.TypeVariable || TypeHierarchy.erasedName(type) == TypeHierarchy.erasedName(types[index])
+        }
+    }
+    if (method != null) {
+        val own = if (part.index == null) SignaturePart.resultOf(method) else SignaturePart.parameterOf(method, part.index)
+        return Declaration(own.type, declaresComparableOfJava(definition, method, own), definition, method)
+    }
+    // The constructor that is not declared takes the properties
+    val type = if (exact || part.name != MethodDef.CONSTRUCTOR || part.index == null) null
+        else definition.properties.takeIf { it.size == types.size }?.get(part.index)?.type
+    return type?.let { Declaration(it, namesComparableOfJava(it), definition) }
+}
+
+/** Whether a compiled type declares a member: a method with the types of the parameters, or with variables for them. */
+private fun declares(loaded: Class<*>, part: SignaturePart, exact: Boolean): Boolean {
+    val types = part.parameterTypes
+    val classes = generateSequence(loaded) { it.superclass }
+    if (types == null || part.name == MethodDef.CONSTRUCTOR) {
+        return types != null || classes.any { type -> type.declaredFields.any { it.name == part.name } }
+    }
+    return (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).any { method ->
+        method.name == part.name && method.parameterCount == types.size && types.indices.all { index ->
+            method.parameterTypes[index].name == TypeHierarchy.erasedName(types[index]) || !exact && method.genericParameterTypes[index] is TypeVariable<*>
+        }
+    }
+}
+
+/** A type with other types for its variables. */
+private fun withArguments(type: TypeName, argumentOf: (TypeVariableName) -> TypeName): TypeName = when (type) {
+    is TypeVariableName -> argumentOf(type)
+    is ParameterizedTypeName -> type.copy(type.isNullable, type.annotations, type.tags, type.typeArguments.map { withArguments(it, argumentOf) })
+    is WildcardTypeName -> if (type == STAR) type else if (type.inTypes.isNotEmpty()) WildcardTypeName.consumerOf(withArguments(type.inTypes.single(), argumentOf))
+        else WildcardTypeName.producerOf(withArguments(type.outTypes.single(), argumentOf))
+    else -> type
 }
 
 /**

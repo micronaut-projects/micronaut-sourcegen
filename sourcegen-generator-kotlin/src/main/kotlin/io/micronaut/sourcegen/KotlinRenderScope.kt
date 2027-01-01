@@ -15,6 +15,8 @@
  */
 package io.micronaut.sourcegen
 
+import com.squareup.kotlinpoet.TypeName
+import com.squareup.kotlinpoet.UNIT
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.TypeDef
 
@@ -104,7 +106,7 @@ internal class KotlinRenderScope private constructor(
             ownReturnType = value
             ownYieldsNullable = false
             ownRefusesNull = false
-            ownReturnsComparableOfJava = false
+            ownComparableOfJava = NO_COMPARABLE
         }
 
     private var ownYieldsNullable: Boolean? = null
@@ -125,13 +127,22 @@ internal class KotlinRenderScope private constructor(
             ownRefusesNull = value
         }
 
-    private var ownReturnsComparableOfJava: Boolean? = null
+    private var ownComparableOfJava: TypeName? = null
 
-    /** Whether a `return` of the scope is the result of a lambda whose interface gives Java's `Comparable`. */
-    var returnsComparableOfJava: Boolean
-        get() = ownReturnsComparableOfJava ?: parent?.returnsComparableOfJava ?: false
+    /** The type with Java's `Comparable` that the interface of a lambda gives, whose result a `return` of the scope is, or `null`. */
+    var comparableOfJava: TypeName?
+        get() = (ownComparableOfJava ?: parent?.comparableOfJava)?.takeIf { it != NO_COMPARABLE }
         set(value) {
-            ownReturnsComparableOfJava = value
+            ownComparableOfJava = value ?: NO_COMPARABLE
+        }
+
+    private var ownReadsParameters: Boolean? = null
+
+    /** Whether what is rendered reads the parameters of a constructor as it declares them, which its body has with Kotlin's types. */
+    var readsParameters: Boolean
+        get() = ownReadsParameters ?: parent?.readsParameters ?: false
+        set(value) {
+            ownReadsParameters = value
         }
 
     /**
@@ -211,6 +222,8 @@ internal class KotlinRenderScope private constructor(
     }
 
     companion object {
+        private val NO_COMPARABLE: TypeName = UNIT
+
         /**
          * @param owner The method the scope belongs to
          * @return A root scope

@@ -27,6 +27,7 @@ import io.micronaut.sourcegen.KotlinCompileAssertions.render
 import io.micronaut.sourcegen.KotlinCompileAssertions.runMethod
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ClassTypeDef
+import io.micronaut.sourcegen.model.EnumDef
 import io.micronaut.sourcegen.model.ExpressionDef
 import io.micronaut.sourcegen.model.ExpressionDef.Constant
 import io.micronaut.sourcegen.model.ExpressionDef.constant
@@ -35,6 +36,8 @@ import io.micronaut.sourcegen.model.FieldDef
 import io.micronaut.sourcegen.model.InterfaceDef
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.ObjectDef
+import io.micronaut.sourcegen.model.PropertyDef
+import io.micronaut.sourcegen.model.RecordDef
 import io.micronaut.sourcegen.model.StatementDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
@@ -398,6 +401,121 @@ class ComparableTypeTest {
             withJava(loader, "Caller" to caller) { java ->
                 assertEquals(listOf(6, 5, null, 7, 5, 5, 8, 5), java.loadClass("test.Caller").methods.first { it.name == "run" }.invoke(null, newInstance(java, definition)))
             }
+        }
+    }
+
+    /** So have a field, a property, a component of a record and a parameter of a constructor, whose values are read and assigned with Kotlin's type. */
+    @Test
+    fun fieldsAndConstructorsHaveTheirBoundInJava() {
+        val nullable = BOUNDED.makeNullable()
+        val constructor = { MethodDef.constructor().addModifiers(Modifier.PUBLIC) }
+        val run = { body: (VariableDef.This, List<VariableDef.MethodParameter>) -> StatementDef -> MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).build(body) }
+        val field = { name: String, type: TypeDef -> FieldDef.builder(name, type).addModifiers(Modifier.PUBLIC) }
+        val parent = ClassDef.builder("test.Parent").addModifiers(Modifier.PUBLIC).addField(field("value", BOUNDED).build())
+            .addMethod(constructor().addParameter("value", BOUNDED).build { self, (value) -> self.field("value", BOUNDED).put(value) }).build()
+        val assigned = ClassDef.builder("test.Assigned").addModifiers(Modifier.PUBLIC).addField(field("value", BOUNDED).build()).addField(field("other", nullable).build())
+            .addField(field("initial", BOUNDED).initializer(constant(3)).build())
+            .addField(field("shared", BOUNDED).addModifiers(Modifier.STATIC).initializer(constant(4)).build())
+            .addMethod(constructor().addParameter("value", BOUNDED).build { self, (value) -> self.field("value", BOUNDED).put(value) })
+            .addMethod(run { self, _ -> StatementDef.multi(self.field("other", nullable).put(self.field("initial", BOUNDED)), self.field("initial", BOUNDED).put(constant(8)),
+                ClassTypeDef.of("test.Assigned").getStaticField("shared", BOUNDED).put(self.field("value", BOUNDED)),
+                self.field("other", nullable).isNull.ifTrue(constant("null").returning()),
+                listOf(self.field("value", BOUNDED), self.field("other", nullable), self.field("initial", BOUNDED), ClassTypeDef.of("test.Assigned").getStaticField("shared", BOUNDED))
+                    .let { ClassTypeDef.of(java.util.Arrays::class.java).invokeStatic("asList", listOf<TypeDef>(TypeDef.array(TypeDef.OBJECT)), ClassTypeDef.of(List::class.java), listOf(TypeDef.array(TypeDef.OBJECT).instantiate(it))) }.returning()) })
+            .build()
+        val child = { name: String, body: (VariableDef.MethodParameter) -> List<StatementDef> -> ClassDef.builder(name).addModifiers(Modifier.PUBLIC).superclass(parent.asTypeDef())
+            .addMethod(constructor().addParameter("value", BOUNDED).build { self, (value) -> StatementDef.multi(listOf<StatementDef>(self.superRef().invokeConstructor(listOf(BOUNDED), value)) + body(value)) })
+            .addMethod(run { self, _ -> self.superRef().field("value", BOUNDED).returning() }) }
+        val bean = ClassDef.builder("test.Bean").addModifiers(Modifier.PUBLIC).addProperty(PropertyDef.builder("value").ofType(BOUNDED).addModifiers(Modifier.PUBLIC).build())
+            .addMethod(run { self, _ -> ClassTypeDef.of("test.Bean").instantiate(listOf(BOUNDED), self.field("value", BOUNDED)).field("value", BOUNDED).returning() }).build()
+        val record = RecordDef.builder("test.Pair").addModifiers(Modifier.PUBLIC).addProperty(PropertyDef.builder("value").ofType(BOUNDED).build())
+            .addMethod(constructor().addParameter("value", BOUNDED).build { self, (value) -> StatementDef.multi(
+                value.invoke("toString", listOf(), TypeDef.STRING, listOf()) as StatementDef, self.field("value", BOUNDED).put(value)) })
+            .addMethod(run { self, _ -> ClassTypeDef.of("test.Pair").instantiate(listOf(BOUNDED), constant(5)).invoke("value", listOf(), BOUNDED, listOf()).returning() }).build()
+        val values = listOf(5)
+        for ((definition, expected) in listOf(
+            assigned to listOf(5, 3, 8, 5), child("test.Delegating") { emptyList() }.build() to 5, bean to 5, record to 5,
+            child("test.Checking") { value -> listOf(value.invoke("toString", listOf(), TypeDef.STRING, listOf()) as StatementDef) }.build() to 5
+        )) {
+            compile(definition, parent).use { loader ->
+                val cls = loader.loadClass(definition.name)
+                val created = cls.constructors.single { it.parameterCount == 1 }
+                assertEquals("java.lang.Comparable<? extends java.lang.Number>", created.genericParameterTypes.single().typeName, definition.name)
+                val types = cls.methods.filter { it.name.startsWith("get") && it.returnType == Comparable::class.java }.map { it.genericReturnType.typeName }.toSet()
+                assertEquals(setOf("java.lang.Comparable<? extends java.lang.Number>"), types, definition.name)
+                assertEquals(expected, cls.getMethod("run").invoke(created.newInstance(*values.toTypedArray())), definition.name)
+            }
+        }
+        val constants = EnumDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addEnumConstant("FIVE", constant(5)).addField(FieldDef.builder("value", BOUNDED).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build())
+            .addMethod(MethodDef.constructor().addModifiers(Modifier.PRIVATE).addParameter("value", BOUNDED).build { self, (value) -> self.field("value", BOUNDED).put(value) })
+            .addMethod(run { self, _ -> self.field("value", BOUNDED).returning() }).build()
+        compile(constants).use { loader ->
+            val cls = loader.loadClass(constants.name)
+            assertEquals(5, cls.getMethod("run").invoke(cls.enumConstants.single()))
+        }
+    }
+
+    /** An overload that is inherited is not taken for the one of the type itself. */
+    @Test
+    fun overloadOfTheParentIsCalled() {
+        val take = { type: TypeDef, result: String -> MethodDef.builder("take").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).addParameter("value", type).build { _, _ -> constant(result).returning() } }
+        val parent = ClassDef.builder("test.Parent").addModifiers(Modifier.PUBLIC).addMethod(take(TypeDef.STRING, "text")).build()
+        for ((value, expected) in listOf(constant("a") to "text", constant(1) to "number")) {
+            val type = if (expected == "text") TypeDef.STRING else BOUNDED
+            val run = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.STRING).build { self, _ -> self.invoke("take", listOf(type), TypeDef.STRING, listOf(value)).returning() }
+            val definition = ClassDef.builder("test.Child").addModifiers(Modifier.PUBLIC).superclass(parent.asTypeDef()).addMethod(take(BOUNDED, "number")).addMethod(run).build()
+            compile(definition, parent).use { loader -> assertEquals(expected, loader.loadClass(definition.name).getMethod("run").invoke(newInstance(loader, definition))) }
+        }
+    }
+
+    /** The bound that is a variable is the argument of the receiver, or is inferred. */
+    @Test
+    fun boundIsAVariable() {
+        val variable = TypeDef.variable("T", TypeDef.of(Number::class.java))
+        val bounded = comparableOf(TypeDef.wildcardSubtypeOf(variable))
+        val same = { MethodDef.builder("same").addModifiers(Modifier.PUBLIC).returns(bounded).addParameter("value", bounded) }
+        val sink = ClassDef.builder("test.Sink").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addField(FieldDef.builder("value", bounded.makeNullable()).addModifiers(Modifier.PUBLIC).build())
+            .addMethod(same().build { self, (value) -> StatementDef.multi(self.field("value", bounded.makeNullable()).put(value), value.returning()) })
+            .addMethod(MethodDef.builder("again").addModifiers(Modifier.PUBLIC).returns(bounded).addParameter("value", bounded).build { self, (value) -> self.invoke(same().build(), value).returning() }).build()
+        val changer = InterfaceDef.builder("test.Changer").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addMethod(same().addModifiers(Modifier.ABSTRACT).build()).build()
+        val inferring = MethodDef.builder("inferring").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).returns(bounded).addParameter("value", bounded).build { _, (value) -> value.returning() }
+        val integer = TypeDef.of(Int::class.javaObjectType)
+        val integers = comparableOf(TypeDef.wildcardSubtypeOf(integer))
+        val typed = listOf(integers)
+        val (sinkOf, changerOf) = listOf(sink, changer).map { TypeDef.parameterized((it.asTypeDef() as ClassTypeDef.Parameterized).rawType, integer) }
+        val onSink = { use: (VariableDef) -> StatementDef -> sinkOf.instantiate().newLocal("sink", use) }
+        val uses = mapOf<String, (ExpressionDef, ExpressionDef) -> ExpressionDef>(
+            "inferred" to { self, value -> self.invoke(inferring, value) },
+            "lambda" to { _, value -> changerOf.getLambda().implement { _, (given) -> given.returning() }.invoke("same", typed, integers, listOf(value)) },
+            "reference" to { self, value -> changerOf.methodReference(self, inferring).invoke("same", typed, integers, listOf(value)) }
+        )
+        val statements = uses.mapValues { (_, use) -> { self: ExpressionDef, value: ExpressionDef -> use(self, value).returning() } } + mapOf(
+            "typed" to { _, value -> onSink { it.invoke("same", typed, integers, listOf(value)).returning() } },
+            "declared" to { _, value -> onSink { it.invoke(same().build(), value).returning() } },
+            "nested" to { _, value -> onSink { it.invoke("again", typed, integers, listOf(value)).returning() } },
+            "erased" to { _, value -> onSink { it.invoke("same", listOf<TypeDef>(COMPARABLE), COMPARABLE, listOf(value)).returning() } },
+            "field" to { _, value -> onSink { StatementDef.multi(it.field("value", integers.makeNullable()).put(value), it.field("value", integers.makeNullable()).returning()) } }
+        )
+        for ((name, use) in statements) {
+            val definition = ClassDef.builder("test.Use").addModifiers(Modifier.PUBLIC).addMethod(inferring).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                .addParameter("value", integers).build { self, (value) -> use(self, value) }).build()
+            compile(definition, sink, changer).use { loader ->
+                assertEquals(5, loader.loadClass(definition.name).getMethod("run", Comparable::class.java).invoke(newInstance(loader, definition), 5), name)
+            }
+        }
+    }
+
+    /** An interface of the sources has the types Kotlin gives it, as a compiled one has. */
+    @Test
+    fun interfaceOfTheSourcesIsImplemented() {
+        val type = ClassTypeDef.of("test.Source")
+        val change = { MethodDef.builder("change").addModifiers(Modifier.PUBLIC).returns(BOUNDED).addParameter("value", BOUNDED) }
+        val definition = ClassDef.builder("test.Implementation").addModifiers(Modifier.PUBLIC).addSuperinterface(type).addMethod(change().overrides().build { _, (value) -> value.returning() })
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("source", type).build { _, (source) -> source.invoke(change().build(), constant(5)).returning() }).build()
+        compileAndLoad(render(definition, contextOf(type.name)), "package test\ninterface Source {\n    fun change(value: Comparable<*>): Comparable<*>\n}\n").use { loader ->
+            val cls = loader.loadClass(definition.name)
+            val implementation = cls.getConstructor().newInstance()
+            assertEquals(5, cls.getMethod("run", loader.loadClass(type.name)).invoke(implementation, implementation))
         }
     }
 

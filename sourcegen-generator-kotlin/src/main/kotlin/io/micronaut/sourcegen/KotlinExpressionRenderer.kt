@@ -1313,7 +1313,7 @@ private fun KotlinWriteContext.asResultOfKotlin(
     rendered: CodeBlock
 ): CodeBlock {
     val method = if (call is InvokeInstanceMethod) call.method else (call as InvokeStaticMethod).method
-    if (!namesComparableOfJava(call.type()) && (call.type() == TypeDef.OBJECT || typeOfJava(owner, objectDef, method) { it.returnType } == null)) {
+    if (!namesComparableOfJava(call.type()) && (call.type() == TypeDef.OBJECT || typeOfJava(owner, objectDef, methodDef, SignaturePart.resultOf(method)) == null)) {
         return rendered
     }
     val nullable = !rendered.toString().endsWith("!!") && (acceptsNull || isKotlinNullable(call, objectDef, methodDef, scope))
@@ -1343,7 +1343,7 @@ private fun KotlinWriteContext.renderLambda(
     lambdaScope.yieldsNullable = implementation.returnType.isNullable
         || takesNullableVariables(implementation.returnType) && (takesNull ?: givesNullableVariable(implementation, objectDef))
     lambdaScope.refusesNull = takesNull == false
-    lambdaScope.returnsComparableOfJava = typeOfJava(expressionDef.type, objectDef, expressionDef.target) { it.returnType } != null
+    lambdaScope.comparableOfJava = typeOfJava(expressionDef.type, objectDef, methodDef, SignaturePart.resultOf(expressionDef.target))
     // A renamed parameter does not take the name of a local the body declares
     implementation.statements.forEach { declaredLocals(it).forEach(lambdaScope::declare) }
     val builder = CodeBlock.builder()
@@ -1445,10 +1445,10 @@ private fun KotlinWriteContext.addLambdaParameters(
         val emittedName = if (scope.isTaken(param.name)) lambdaScope.allocate(param.name) else param.name
         lambdaScope.rename(param.name, emittedName)
         val type = asType(param.type, objectDef, methodDef)
-        val ofJava = typeOfJava(lambda.type, objectDef, lambda.target) { it.parameters[index].type } != null
-        builder.add(if (index > 0) ", %N: %T" else "%N: %T", emittedName, if (ofJava) asTypeOfJava(param.type, objectDef, methodDef) else type)
-        if (ofJava) {
-            comparables.add("val %N = %N as %T\n", emittedName, emittedName, type)
+        val comparable = typeOfJava(lambda.type, objectDef, methodDef, SignaturePart.parameterOf(lambda.target, index))
+        builder.add(if (index > 0) ", %N: %T" else "%N: %T", emittedName, comparable ?: type)
+        if (comparable != null) {
+            comparables.add(asParameterOfKotlin(emittedName, type))
         }
     }
     return comparables.build()
@@ -1467,7 +1467,7 @@ private fun KotlinWriteContext.renderExpressionBody(
     result?.let { renderVariableConstant(objectDef, implementation, lambdaScope, it, type) }?.let { return it }
     val rendered = if (result != null && lambdaScope.refusesNull && takesNullableVariables(type)) renderAssigned(objectDef, implementation, lambdaScope, result, type)
         else renderExpressionCode(objectDef, implementation, lambdaScope, result, acceptsNull = lambdaScope.yieldsNullable)
-    return if (lambdaScope.returnsComparableOfJava) castToTypeOfJava(rendered, type, objectDef, implementation) else rendered
+    return lambdaScope.comparableOfJava?.let { castToTypeOfJava(rendered, it, it.isNullable || lambdaScope.yieldsNullable) } ?: rendered
 }
 
 /** Whether a lambda results in a value of a type variable that can be null. */
@@ -1899,6 +1899,28 @@ internal fun KotlinWriteContext.renderVariable(
     variableDef: VariableDef,
     raw: Boolean = false
 ): CodeBlock {
+    val rendered = renderVariableName(objectDef, methodDef, scope, variableDef, raw)
+    val ofJava = if (variableDef is VariableDef.MethodParameter) scope.readsParameters && namesComparableOfJava(variableDef.type)
+        && scope.parameterOwner(variableDef.name)?.isConstructor == true
+        else fieldTypeOfJava(objectDef, methodDef, variableDef) != null
+    return if (ofJava) CodeBlock.of(CAST_FORMAT, rendered, asType(if (raw) variableDef.type().makeNullable() else variableDef.type(), objectDef, methodDef)) else rendered
+}
+
+/** The type of a field, where that has Java's `Comparable`. */
+internal fun KotlinWriteContext.fieldTypeOfJava(objectDef: ObjectDef?, methodDef: MethodDef?, variable: VariableDef): TypeName? = when (variable) {
+    is VariableDef.Field -> typeOfJava(ownerOf(objectDef, variable.declaringType), objectDef, methodDef, SignaturePart(variable.name, null, null, variable.type))
+    is VariableDef.StaticField -> typeOfJava(variable.ownerType, objectDef, methodDef, SignaturePart(variable.name, null, null, variable.type))
+    else -> null
+}
+
+/** A variable as it is declared, which is assigned. */
+internal fun KotlinWriteContext.renderVariableName(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef?,
+    scope: KotlinRenderScope,
+    variableDef: VariableDef,
+    raw: Boolean
+): CodeBlock {
     if (!raw && (variableDef is VariableDef.Field || variableDef is VariableDef.StaticField)) {
         renderNullifiedField(objectDef, methodDef, scope, variableDef)?.let { return it }
     }
@@ -1948,7 +1970,7 @@ private fun KotlinWriteContext.renderNullifiedField(
     }
     val name = if (variableDef is VariableDef.Field) variableDef.name else (variableDef as VariableDef.StaticField).name
     if (owner != null && name in nullifiedFields(owner)) {
-        return CodeBlock.of("%L!!", renderVariable(objectDef, methodDef, scope, variableDef, true))
+        return CodeBlock.of("%L!!", renderVariableName(objectDef, methodDef, scope, variableDef, true))
     }
     return null
 }
@@ -2043,8 +2065,8 @@ private fun KotlinWriteContext.renderSuper(objectDef: ObjectDef?, variableDef: V
 }
 
 /**
- * A reference to a generated method that override resolution narrowed, or that has Java's `Comparable` where the interface has Kotlin's or the other way round, as a lambda converting its
- * arguments and result. A receiver other than `this` or a parameter, which the model never assigns, is
+ * A reference to a generated method that override resolution narrowed, or that has Java's `Comparable` where the
+ * interface has Kotlin's or the other way round, as a lambda converting its arguments and result. A receiver other than `this` or a parameter, which the model never assigns, is
  * read once where the reference is created, as the reference would.
  */
 private fun KotlinWriteContext.renderAdaptedReference(
@@ -2056,8 +2078,8 @@ private fun KotlinWriteContext.renderAdaptedReference(
 ): CodeBlock? {
     val owner = if (instance != null) ownerOf(objectDef, instance.type()) else reference.owner()
     val adaptation = if (instance != null) OverrideResolver.adaptReference(owner, objectDef, methodDef, reference, generationScope, true) else null
-    val comparables = reference.method().parameters.indices.map { index -> convertedComparable(owner, objectDef, methodDef, reference, true) { it.parameters[index].type } }
-    val comparableResult = convertedComparable(owner, objectDef, methodDef, reference, false) { it.returnType }
+    val comparables = reference.method().parameters.indices.map { convertedComparable(owner, objectDef, methodDef, reference, it) }
+    val comparableResult = convertedComparable(owner, objectDef, methodDef, reference, null)
     if (adaptation == null && (comparables + comparableResult).all { it == null }) {
         return null
     }

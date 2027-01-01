@@ -97,7 +97,7 @@ private fun KotlinWriteContext.functionBuilder(objectDef: ObjectDef?, method: Me
 
 /** The result type of a function: the iterator of a Java `Iterable` is the mutable one, and a result can be null. */
 private fun KotlinWriteContext.functionReturnType(objectDef: ObjectDef?, method: MethodDef): TypeName {
-    val type = withJavaWildcards(if (declaresComparableOfJava(objectDef, method) { it.returnType }) asTypeOfJava(method.returnType, objectDef, method)
+    val type = withJavaWildcards(if (declaresComparableOfJava(objectDef, method, SignaturePart.resultOf(method))) asTypeOfJava(method.returnType, objectDef, method)
         else asType(method.returnType, objectDef, method), false)
     // The iterator of a Java `Iterable` is the mutable one, which the read-only type does not override
     val raw = ((method.returnType as? ClassTypeDef.Parameterized)?.rawType ?: method.returnType as? ClassTypeDef)?.name
@@ -130,7 +130,8 @@ private fun KotlinWriteContext.functionParameters(objectDef: ObjectDef?, method:
             val type = if (nullable) param.type.makeNullable() else param.type
             ParameterSpec.builder(
                 param.name,
-                withJavaWildcards(if (declaresComparableOfJava(objectDef, method) { it.parameters[index].type }) asTypeOfJava(type, objectDef, method) else asType(type, objectDef, method), true)
+                withJavaWildcards(if (declaresComparableOfJava(objectDef, method, SignaturePart.parameterOf(method, index))) asTypeOfJava(type, objectDef, method)
+                    else asType(type, objectDef, method), true)
             ).addAnnotations(param.annotations.filter(::appliesToParameter).map { asAnnotationSpec(it) }).build()
         }
     }
@@ -146,6 +147,7 @@ private fun KotlinWriteContext.renderBody(funBuilder: FunSpec.Builder, objectDef
     // A constructor delegates in its header, `constructor() : this("d")`, not by a statement of its body
     val delegation = if (method.isConstructor) method.statements.firstOrNull() else null
     var delegated = false
+    scope.readsParameters = true
     if (delegation is InvokeSuperConstructor) {
         funBuilder.callSuperConstructor(renderArguments(objectDef, method, scope, (objectDef as? ClassDef)?.superclass,
             MethodDef.CONSTRUCTOR, delegation.method, delegation.method.parameters.map { it.type }, delegation.values))
@@ -158,11 +160,10 @@ private fun KotlinWriteContext.renderBody(funBuilder: FunSpec.Builder, objectDef
         if (delegation.instance is VariableDef.Super) funBuilder.callSuperConstructor(arguments) else funBuilder.callThisConstructor(arguments)
         delegated = true
     }
-    method.parameters.forEachIndexed { index, parameter ->
-        if (method.statements.isNotEmpty() && declaresComparableOfJava(objectDef, method) { it.parameters[index].type }) {
-            // The body has Kotlin's
-            funBuilder.addStatement("val %N = %N as %T", parameter.name, parameter.name, asType(parameter.type, objectDef, method))
-        }
+    scope.readsParameters = false
+    if (method.statements.size > if (delegated) 1 else 0) {
+        method.parameters.filterIndexed { index, _ -> declaresComparableOfJava(objectDef, method, SignaturePart.parameterOf(method, index)) }
+            .forEach { funBuilder.addCode(asParameterOfKotlin(it.name, asType(it.type, objectDef, method))) }
     }
     for ((index, statement) in method.statements.withIndex()) {
         if (delegated && index == 0) {
