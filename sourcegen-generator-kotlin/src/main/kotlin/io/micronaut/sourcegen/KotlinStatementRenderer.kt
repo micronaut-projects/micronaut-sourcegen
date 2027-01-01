@@ -392,13 +392,14 @@ internal fun KotlinWriteContext.renderYield(
     scope: KotlinRenderScope,
     statementDef: StatementDef,
     objectDef: ObjectDef?,
-    type: TypeDef
+    type: TypeDef,
+    typesLiterals: Boolean
 ) {
     if (statementDef is StatementDef.Return) {
         // The value of the branch is its last expression: a `return` would leave the function
         val result = statementDef.expression?.let { KotlinConversions.coerce(it, type) }
         val rendered = renderExpressionCode(objectDef, methodDef, scope, result)
-        builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, result, rendered, type))
+        builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, typesLiterals = typesLiterals))
     } else {
         throw java.lang.IllegalStateException("The last statement of SwitchYieldCase should be a return. Found: $statementDef")
     }
