@@ -111,7 +111,7 @@ public final class JavaResults {
     /** Says something of a method that has nothing to do with null. */
     @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
     public @interface Label {
-        Kind value();
+        Kind when();
 
         /** A test removes the constant where the annotation is read. */
         enum Kind {
@@ -222,7 +222,7 @@ public final class JavaResults {
 
         /** Gives an object or null, and has another annotation. */
         public interface LabelledGiver {
-            @Label(Label.Kind.CURRENT)
+            @Label(when = Label.Kind.CURRENT)
             @org.jspecify.annotations.Nullable
             Object give();
         }

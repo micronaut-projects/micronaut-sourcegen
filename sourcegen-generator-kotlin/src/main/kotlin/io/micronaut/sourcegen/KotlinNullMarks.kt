@@ -39,7 +39,7 @@ import kotlin.reflect.KTypeParameter
  * Whether the parameters of a method take null, and its result or a field can be null, as Kotlin sees them.
  */
 
-private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull", "NonNullDecl", "NonNullType", "RecentlyNonNull")
+internal val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull", "NonNullDecl", "NonNullType", "RecentlyNonNull")
 private val NULLABLE = setOf("Nullable", "CheckForNull", "PossiblyNull", "NullableDecl", "NullableType", "RecentlyNullable")
 
 /** The packages of the annotations Kotlin knows a nullable type and one that is not by, whatever its settings. */

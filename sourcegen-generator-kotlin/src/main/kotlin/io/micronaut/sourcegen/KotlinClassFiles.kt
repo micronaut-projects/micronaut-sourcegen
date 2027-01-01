@@ -83,7 +83,7 @@ internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: 
 /** The annotations of elements that are there at runtime, with what they set of whether a value is null: the `when` of a `@Nonnull`. */
 private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> = elements.flatMap { it?.annotations.orEmpty().toList() }.map { annotation ->
     val type = annotation.annotationClass.java
-    val applies = type.declaredMethods.filter { it.name == "when" && it.returnType.isEnum && it.trySetAccessible() }
+    val applies = if (type.simpleName in NOT_NULL) type.declaredMethods.filter { it.name == "when" && it.returnType.isEnum && it.trySetAccessible() } else emptyList()
     Annotation.of(ClassDesc.of(type.name), applies.map { AnnotationElement.of(it.name, AnnotationValue.of(it.invoke(annotation))) })
 }
 
