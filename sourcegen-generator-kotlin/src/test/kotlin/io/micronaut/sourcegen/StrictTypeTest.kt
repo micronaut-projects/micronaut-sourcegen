@@ -736,20 +736,44 @@ class StrictTypeTest {
     @Test
     fun lambdaGivesNullToAnInterfaceOfANullableType() {
         val taking = listOf(NullableGiver::class.java, InheritedGiver::class.java, JavaGiver::class.java, JavaResults.TextGiver::class.java, JavaResults.Marked.NullableGiver::class.java,
-            JavaResults.InheritedNullableGiver::class.java, InheritedOptionalGiver::class.java)
+            JavaResults.InheritedNullableGiver::class.java, InheritedOptionalGiver::class.java, JavaResults.Marked.PlatformGiver::class.java)
         val refusing = listOf(TextGiver::class.java, JavaResults.Marked.TextGiver::class.java, JavaResults.AnnotatedGiver::class.java, JavaResults.InheritedTextGiver::class.java, InheritedNonNullGiver::class.java)
         for (type in (taking + refusing).map { ClassTypeDef.of(it) }) {
             for (result in listOf<(ExpressionDef) -> ExpressionDef>({ it }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, NULLABLE_STRING) })) {
                 val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type)
                     .addParameter("value", NULLABLE_STRING).build { _, (value) -> type.lambda.implement { _, _ -> result(value).returning() }.returning() }).build()
-                compile(definition).use { loader ->
-                    val cls = loader.loadClass(definition.name)
-                    for (value in listOf("ab", null)) {
-                        val given = cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), value)
-                        val give = given.javaClass.interfaces[0].getMethod("give")
-                        assertEquals(value ?: if (taking.any { it.name == type.name }) null else FAILED, outcomeOf { give.invoke(given) }, render(definition))
-                    }
-                }
+                assertEquals(listOf("ab", if (taking.any { it.name == type.name }) null else FAILED), givenOfEach(definition), render(definition))
+            }
+        }
+    }
+
+    /** An interface that passes its own variable on gives what the lambda's type does for that one, and a raw one what the lambda gives. */
+    @Test
+    fun lambdaGivesNullToAnInterfaceOfAnotherVariable() {
+        val variable = TypeDef.TypeVariable("X")
+        for (giver in listOf(RenamedGiver::class.java, JavaResults.Marked.RenamedGiver::class.java, JavaResults.Marked.PassedGiver::class.java, JavaResults.RenamedGiver::class.java)) {
+            val ofText = if (giver == JavaResults.RenamedGiver::class.java) null else FAILED
+            for ((argument, type, expected) in listOf(Triple(NULLABLE_STRING, NULLABLE_STRING, null), Triple(variable, variable, null), Triple(null, NULLABLE_STRING, null), Triple(TypeDef.STRING, NULLABLE_STRING, ofText))) {
+                val lambdaType = ClassTypeDef.of(giver).let { if (argument == null) it else TypeDef.parameterized(it, argument) }
+                val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).returns(lambdaType)
+                    .addParameter("value", type).build { _, (value) -> lambdaType.lambda.implement { _, _ -> value.returning() }.returning() }).build()
+                assertEquals(listOf("ab", expected), givenOfEach(definition), render(definition))
+            }
+        }
+    }
+
+    /** The nullable type of a variable of a generated interface is written as the variable, which takes no null for a text. */
+    @Test
+    fun lambdaGivesNoNullToAGeneratedInterfaceOfAText() {
+        val variable = TypeDef.TypeVariable("T")
+        val giver = InterfaceDef.builder("Giver").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+            .addMethod(MethodDef.builder("give").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT).returns(variable.makeNullable()).build()).build()
+        for ((argument, expected) in listOf(TypeDef.STRING to FAILED, NULLABLE_STRING to null)) {
+            for (type in listOf(NULLABLE_STRING, TypeDef.OBJECT)) {
+                val lambdaType = TypeDef.parameterized(ClassTypeDef.of(giver), argument)
+                val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addInnerType(giver).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                    .addParameter("value", NULLABLE_STRING).build { _, (value) -> lambdaType.lambda.implement { _, _ -> ExpressionDef.IfElse(value.isNull, nullValue(), value, type).returning() }.returning() }).build()
+                assertEquals(listOf("ab", expected), givenOfEach(definition), render(definition))
             }
         }
     }
@@ -991,6 +1015,16 @@ class StrictTypeTest {
             listOf("ab", null).map { outcomeOf { run.invoke(cls.getConstructor().newInstance(), *arguments, it) } }
         }
 
+        /** What the lambda that the method `run` of a definition returns gives for a text and for null. */
+        private fun givenOfEach(definition: ClassDef): List<Any?> = compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            val run = cls.methods.first { it.name == "run" }
+            listOf("ab", null).map { value ->
+                val given = run.invoke(cls.getConstructor().newInstance(), value)
+                outcomeOf { given.javaClass.interfaces[0].getMethod("give").invoke(given) }
+            }
+        }
+
         private fun generic(variable: TypeDef.TypeVariable, ofMethod: Boolean, returns: TypeDef, body: (VariableDef.This, ExpressionDef) -> StatementDef): ClassDef {
             val definition = ClassDef.builder("test.Variables").addModifiers(Modifier.PUBLIC)
                 .addField(FieldDef.builder("held", TypeDef.OBJECT).addModifiers(Modifier.PUBLIC).build()).addMethod(TAKE)
@@ -1060,6 +1094,9 @@ fun interface JavaGiver : JavaResults.Giver
 
 /** Gives a text that is not null. */
 fun interface TextGiver : VariableGiver<String>
+
+/** Gives what its own variable says. */
+fun interface RenamedGiver<R> : VariableGiver<R>
 
 /** Gives no null, whatever its variable says. */
 interface NonNullGiver<T> : VariableGiver<T & Any>

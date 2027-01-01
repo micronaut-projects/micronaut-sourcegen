@@ -1324,7 +1324,7 @@ private fun KotlinWriteContext.renderLambda(
     val lambdaScope = scope.nested(implementation)
     copies.forEach { (name, copy) -> lambdaScope.copyLocal(name, copy) }
     lambdaScope.returnType = implementation.returnType
-    val takesNull = takesNullResult(expressionDef, objectDef)
+    val takesNull = takesNullResult(expressionDef, methodDef, objectDef)
     lambdaScope.yieldsNullable = implementation.returnType.isNullable
         || takesNullableVariables(implementation.returnType) && (takesNull ?: givesNullableVariable(implementation, objectDef))
     lambdaScope.refusesNull = takesNull == false

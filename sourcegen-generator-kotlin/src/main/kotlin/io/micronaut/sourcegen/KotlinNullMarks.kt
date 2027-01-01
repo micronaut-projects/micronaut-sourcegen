@@ -227,26 +227,25 @@ internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: Me
  * Whether a lambda takes `null` as its result, or `null` where nothing is known of its interface: one of a compiled Java interface does,
  * whose result is of a platform type where nothing says that it is not null, and one of a generated interface where that is written so.
  */
-internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, objectDef: ObjectDef?): Boolean? {
+internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, methodDef: MethodDef, objectDef: ObjectDef?): Boolean? {
     val target = lambda.target
+    // Whether the lambda's type gives a nullable type for a variable of its interface, or `null` for a raw one: Kotlin infers it from what the lambda gives
+    val givesNullable = { variables: List<String>, name: String? ->
+        (lambda.type as? ClassTypeDef.Parameterized)?.typeArguments?.getOrNull(variables.indexOf(name))
+            ?.let { it.isNullable || isNullableVariable(it, functionsAround(methodDef, objectDef), objectDef) }
+    }
     val definition = generationScope.definitionOf(lambda.type, objectDef)
     if (definition != null) {
-        return definition.methods.firstOrNull { it.name == target.name && it.parameters.size == target.parameters.size && it.statements.isEmpty() }
-            ?.let { it.returnType.isNullable || returnsNullable(definition, it) }
+        val method = definition.methods.firstOrNull { it.name == target.name && it.parameters.size == target.parameters.size && it.statements.isEmpty() } ?: return null
+        // The nullable type of a variable is written as the variable
+        return givesNullable(TypeOperations.typeVariablesOf(definition).map { it.name }, (TypeHierarchy.unwrap(method.returnType) as? TypeDef.TypeVariable)?.name)
+            ?: (method.returnType.isNullable || returnsNullable(definition, method))
     }
     val type = loadedClass(lambda.type, generationScope.typeLookup()) ?: return null
     return try {
         (type.declaredMethods.toList() + type.methods).firstOrNull { method ->
             Modifier.isAbstract(method.modifiers) && method.name == target.name && method.parameterCount == target.parameters.size
-        }?.let { method ->
-            val known = knownNullness(annotationsOfResult(method).mapNotNull { nullnessOf(it, method.declaringClass) })
-            val given = (method.genericReturnType as? TypeVariable<*>)?.let { argumentOf(type, it) }
-            when {
-                known != null -> known
-                given != null && given.variable == null -> given.allowsNull
-                else -> !(isNullMarked(method, method.declaringClass) || isKotlin(method.declaringClass))
-            }
-        }
+        }?.let { takesNullResult(type, it, givesNullable) }
     } catch (e: LinkageError) {
         // A type of a signature is not there
         null
@@ -255,11 +254,23 @@ internal fun KotlinWriteContext.takesNullResult(lambda: Lambda, objectDef: Objec
     }
 }
 
+private fun takesNullResult(type: Class<*>, method: Method, givesNullable: (List<String>, String?) -> Boolean?): Boolean? {
+    val known = knownNullness(annotationsOfResult(method).mapNotNull { nullnessOf(it, method.declaringClass) })
+    val given = (method.genericReturnType as? TypeVariable<*>)?.let { argumentOf(type, it) }
+    return when {
+        known != null -> known
+        given != null && given.variable == null -> given.allowsNull
+        given?.allowsNull == true || !isNullMarked(method, method.declaringClass) && !isKotlin(method.declaringClass) -> true
+        given != null -> givesNullable(type.typeParameters.map { it.name }, given.variable?.name)
+        else -> false
+    }
+}
+
 /**
  * What an interface gives for a variable of one it extends.
  *
  * @property variable   Its own variable, or `null` where it gives another type or says whether the one of the variable can be null
- * @property allowsNull Whether the type can be null, or `null` where that is not known
+ * @property allowsNull Whether the type can be null, or `null` where that is not known, as of a variable
  */
 private class TypeArgument(val variable: TypeVariable<*>?, val allowsNull: Boolean? = null)
 
@@ -267,8 +278,14 @@ private class TypeArgument(val variable: TypeVariable<*>?, val allowsNull: Boole
 private fun argumentOf(type: Class<*>, variable: TypeVariable<*>): TypeArgument? =
     if (type == variable.genericDeclaration) TypeArgument(variable)
     else type.genericInterfaces.indices.firstNotNullOfOrNull { index ->
-        val argument = argumentOf(type.interfaces[index], variable)
-        if (argument?.variable == null) argument else argumentOf(type, index, type.interfaces[index].typeParameters.indexOf(argument.variable))
+        val between = argumentOf(type.interfaces[index], variable)
+        if (between?.variable == null) {
+            between
+        } else {
+            val given = argumentOf(type, index, type.interfaces[index].typeParameters.indexOf(between.variable))
+            // One of Java between them makes it of a platform type, whatever it is given
+            if (between.allowsNull == true && given.variable == null) TypeArgument(null, true) else given
+        }
     }
 
 /** What an interface gives for a variable of the one it extends, by their indices. */
@@ -277,9 +294,9 @@ private fun argumentOf(type: Class<*>, extended: Int, index: Int): TypeArgument 
     val said = if (isKotlin(type)) givesNullable(type, type.interfaces[extended], index)
         else knownNullness(annotationsOfTypeArgument(type, extended, index).mapNotNull { nullnessOf(it, type) })
     return when {
-        variable != null && said == null -> TypeArgument(variable)
         // One of Java can be null where nothing says that it is not
-        else -> TypeArgument(null, said ?: if (isKotlin(type)) null else !isNullMarked(type, type))
+        said != null || variable == null -> TypeArgument(null, said ?: if (isKotlin(type)) null else !isNullMarked(type, type))
+        else -> TypeArgument(variable, if (isKotlin(type) || isNullMarked(type, type)) null else true)
     }
 }
 

@@ -104,6 +104,10 @@ public final class JavaResults {
     public interface TextGiver extends Marked.VariableGiver<String> {
     }
 
+    /** Gives what its own variable says, or null for all that its declaration says. */
+    public interface RenamedGiver<R> extends Marked.VariableGiver<R> {
+    }
+
     /** Gives a text that is not null, as an annotation says that is not there at runtime. */
     public interface AnnotatedGiver extends Marked.VariableGiver<@org.eclipse.jdt.annotation.NonNull String> {
     }
@@ -163,6 +167,18 @@ public final class JavaResults {
         /** Gives what its variable says. */
         public interface VariableGiver<T extends @org.jspecify.annotations.Nullable Object> {
             T give();
+        }
+
+        /** Gives what its own variable says. */
+        public interface RenamedGiver<R extends @org.jspecify.annotations.Nullable Object> extends VariableGiver<R> {
+        }
+
+        /** Gives a text, or null as the one between is not null-marked. */
+        public interface PlatformGiver extends JavaResults.RenamedGiver<String> {
+        }
+
+        /** Gives what its own variable says, whatever the one between does. */
+        public interface PassedGiver<Q extends @org.jspecify.annotations.Nullable Object> extends JavaResults.RenamedGiver<Q> {
         }
 
         /** Gives no null, whatever its variable says. */
