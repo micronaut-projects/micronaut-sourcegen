@@ -1,10 +1,14 @@
 package io.micronaut.sourcegen.model;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.inject.ast.ClassElement;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 
 
 class ClassTypeDefTest {
@@ -147,6 +151,16 @@ class ClassTypeDefTest {
             TypeDef.parameterized(ClassTypeDef.of(List.class), List.of(ClassTypeDef.STRING)),
             TypeDef.parameterized(ClassTypeDef.of(List.class), List.of(ClassTypeDef.CLASS))
         );
+    }
+
+    @Test
+    void testCanonicalNameOfOptionalIsNotItsValueType() {
+        ClassElement optional = ClassElement.of(Optional.class, AnnotationMetadata.EMPTY_METADATA, Map.of("T", ClassElement.of(String.class)));
+        // The elements of Groovy classes inherit this unwrapping from ClassElement
+        Assertions.assertEquals(String.class.getName(), optional.getCanonicalName());
+
+        Assertions.assertEquals(Optional.class.getName(), ClassTypeDef.of(optional).getCanonicalName());
+        Assertions.assertEquals(OptionalInt.class.getName(), ClassTypeDef.of(ClassElement.of(OptionalInt.class)).getCanonicalName());
     }
 
 }
