@@ -780,6 +780,8 @@ class StrictTypeTest {
                 val definition = givenBy(TypeDef.parameterized(ClassTypeDef.of(giver), variable), variable, value)
                 assertEquals(listOf("ab", FAILED), givenOfEach(definition), render(definition))
             }
+            val constant = givenBy(TypeDef.parameterized(ClassTypeDef.of(giver), variable), variable) { Constant(variable, "constant") }
+            assertEquals(listOf("constant", "constant"), givenOfEach(constant), render(constant))
         }
     }
 

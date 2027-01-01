@@ -108,7 +108,8 @@ internal fun KotlinWriteContext.renderVariableNull(
     val nullable = isNullableVariable(target, functionsAround(methodDef, objectDef), objectDef)
     if (scope.refusesNull && nullable) {
         val converted = if (isConverted(value, target)) value.cast(target) else value
-        return asserted(converted, renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = true))
+        return renderVariableConstant(objectDef, methodDef, scope, converted, target)?.let { CodeBlock.of("(%L)!!", it) }
+            ?: asserted(converted, renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = true))
     }
     if (!canBeNullLiteral(value) || type !is TypeVariableName
         && (!scope.refusesNull || type.isNullable || isPrimitiveType(target) || !isNullLiteral(value) && isConverted(value, target))) {
