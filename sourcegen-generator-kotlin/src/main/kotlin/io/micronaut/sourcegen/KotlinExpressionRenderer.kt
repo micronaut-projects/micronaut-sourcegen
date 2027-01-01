@@ -109,7 +109,7 @@ internal fun KotlinWriteContext.renderVariableNull(
         return null
     }
     val rendered = if (isNullLiteral(value)) CodeBlock.of("null") else renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = true)
-    if (type !is TypeVariableName) {
+    if (type !is TypeVariableName && target == TypeDef.OBJECT) {
         // The interface can give a type that the model does not name
         return CodeBlock.of("%L!!", castOperand(value, rendered))
     }

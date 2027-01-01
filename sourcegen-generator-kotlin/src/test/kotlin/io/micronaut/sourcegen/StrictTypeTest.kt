@@ -718,6 +718,23 @@ class StrictTypeTest {
         }
     }
 
+    /** The null of a variable is refused by a lambda of another type. */
+    @Test
+    fun lambdaOfAnotherTypeGivesNoNull() {
+        val variable = TypeDef.TypeVariable("T")
+        val type = TypeDef.parameterized(VariableGiver::class.java, TypeDef.STRING)
+        val definition = generic(variable, true, type) { _, value ->
+            type.lambda.implement { _, _ -> ExpressionDef.IfElse(value.isNull, nullValue(), value, variable).returning() }.returning()
+        }
+        compile(definition).use { loader ->
+            val cls = loader.loadClass(definition.name)
+            for (value in listOf("ab", null)) {
+                val given = cls.getMethod("run", Any::class.java).invoke(cls.getConstructor().newInstance(), value)
+                assertEquals(value ?: FAILED, outcomeOf { VariableGiver::class.java.getMethod("give").invoke(given) }, render(definition))
+            }
+        }
+    }
+
     /** The type an interface sets a variable of its parameter to says nothing of its result. */
     @Test
     fun lambdaGivesNoNullToAnInterfaceThatSetsItsParameter() {
@@ -730,6 +747,20 @@ class StrictTypeTest {
                 val map = JavaResults.Marked.TextMapper::class.java.getMethod("map", Any::class.java)
                 assertEquals(value ?: FAILED, outcomeOf { map.invoke(mapper, "text") }, render(definition))
             }
+        }
+    }
+
+    /** So does its initializer. */
+    @Test
+    fun initializerIsAValueOfAVariable() {
+        val variable = TypeDef.TypeVariable("T")
+        val source = MethodDef.builder("source").addModifiers(Modifier.PUBLIC).returns(variable).build { _, _ -> nullValue().cast(variable).returning() }
+        val given = VariableDef.This().invoke(source)
+        for (value in listOf(given, given.cast(TypeDef.OBJECT), ExpressionDef.IfElse(given.isNull, given, constant("other"), TypeDef.OBJECT))) {
+            val held = FieldDef.builder("held", TypeDef.OBJECT).addModifiers(Modifier.PUBLIC).initializer(value).build()
+            val definition = ClassDef.builder("test.Initialized").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addMethod(source).addField(held)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT.makeNullable()).build { self, _ -> self.field(held).returning() }).build()
+            assertEquals(null, invokeRun(definition), render(definition))
         }
     }
 
@@ -962,7 +993,7 @@ class StrictTypeTest {
 }
 
 /** Gives what its variable says. */
-interface VariableGiver<T> {
+fun interface VariableGiver<T> {
     fun give(): T
 }
 
