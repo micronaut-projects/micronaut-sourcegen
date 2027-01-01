@@ -100,6 +100,10 @@ internal fun isKotlinValueType(type: TypeDef): Boolean {
 internal fun isFloatingPointBox(type: TypeDef): Boolean =
     KotlinConversions.unboxed(type).let { it == TypeDef.Primitive.FLOAT || it == TypeDef.Primitive.DOUBLE }
 
+/** Whether a type is one of a floating point number, or the box of one. */
+internal fun isFloatingPoint(type: TypeDef): Boolean =
+    TypeHierarchy.unwrap(type).let { it == TypeDef.Primitive.FLOAT || it == TypeDef.Primitive.DOUBLE } || isFloatingPointBox(type)
+
 /**
  * The class of a type, where it can be loaded: the box of a primitive, which is what Kotlin checks a value of its
  * against another type.

@@ -1282,21 +1282,52 @@ private fun KotlinWriteContext.renderStructuralEquality(
     // One operand written as an `Any?` is enough for Kotlin to call `equals`. A constant typed as a supertype needs it, as
     // the other operand tells the type of its literal: the 5 of `p0 is Long && p0 == 5` is a Long. So does a box of a
     // floating point number, which Kotlin compares as a number with another, where a NaN equals no other: it knows one by
-    // its type or its cast, and the other maybe by a check of the variable before
+    // its type or its cast, and the other maybe by a check of the variable before. And so do two values that Kotlin knows
+    // as others than the model does, by a check or a cast, also of one in an operand: they are rendered first
+    val rendered = listOf(left, right).map { it to renderExpressionCode(objectDef, methodDef, scope, it, acceptsNull = true) }
     val asAny = constant ?: left.takeIf {
-        references && listOf(left, right).any {
+        references && (listOf(left, right).any {
             isFloatingPointBox(referencedType(it)) || isFloatingPointBox(sourceTypeOf(it, methodDef, objectDef))
+        } || comparesOtherTypes(knownTypes(left, scope), knownTypes(right, scope)))
+    }
+    val (first, second) = rendered.map { (operand, code) ->
+        if (operand === asAny) writtenAsAny(operand, code) else if (requiresParentheses(operand)) addParentheses(code) else code
+    }
+    return CodeBlock.builder().add(first).add(if (negated) " != " else " == ").add(second).build()
+}
+
+/**
+ * The types Kotlin knows a compared value by: its own, and of a conditional or a switch also the ones of its results. A
+ * variable that was checked or cast before can be of any type, which is `null`.
+ *
+ * @param yielded Whether the value is returned by a case of a switch, which can check a variable where it is not known here
+ */
+private fun knownTypes(operand: ExpressionDef, scope: KotlinRenderScope, yielded: Boolean = false): Set<TypeDef?> {
+    // A cast to Object, and one to the type a value has, is not written
+    val value = withoutUnwrittenCasts(if (TypeHierarchy.unwrap(operand.type()) == TypeDef.OBJECT) collapseNestedCasts(operand) else operand)
+    return when {
+        isNullLiteral(value) -> emptySet()
+        smartCastKey(value)?.let { yielded || scope.isSmartCast(it) } == true -> setOf(null)
+        value is Cast -> setOf(value.type)
+        else -> resultsOf(value).flatMapTo(mutableSetOf()) { knownTypes(it, scope, yielded || value is SwitchYieldCase) } + referencedType(value)
+    }
+}
+
+/**
+ * Whether Kotlin may know two compared values by types it does not call `equals` for: it compares none of unrelated
+ * types, makes an integer literal one of the type of the other, and compares two floating point numbers as numbers.
+ */
+private fun comparesOtherTypes(left: Set<TypeDef?>, right: Set<TypeDef?>): Boolean = left.any { leftType ->
+    right.any { rightType ->
+        val types = listOf(leftType, rightType).map { type -> type?.let { boundOf(it).makeNullable() } }
+        when {
+            types.any { it == TypeDef.OBJECT.makeNullable() } -> false
+            leftType == null || rightType == null -> true
+            isFloatingPoint(leftType) && isFloatingPoint(rightType) || unrelatedTypes(leftType, rightType) -> true
+            // How a class that is only being generated relates to another is not known here
+            else -> types[0] != types[1] && types.any { javaClassOf(it!!) == null }
         }
     }
-    val renderOperand = { operand: ExpressionDef ->
-        if (operand === asAny) renderWrittenAsAny(objectDef, methodDef, scope, operand)
-        else renderExpressionWithParentheses(objectDef, methodDef, scope, operand, acceptsNull = true)
-    }
-    return CodeBlock.builder()
-        .add(renderOperand(left))
-        .add(if (negated) " != " else " == ")
-        .add(renderOperand(right))
-        .build()
 }
 
 /** The equality of the contents of two arrays, also of the arrays in one of several dimensions. */
@@ -1441,13 +1472,10 @@ private fun KotlinWriteContext.renderWrittenAsAny(
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     operand: ExpressionDef
-): CodeBlock {
-    var rendered = renderExpressionCode(objectDef, methodDef, scope, operand, acceptsNull = true)
-    if (requiresCastOperandParentheses(unwrapCasts(operand)) || operand is Cast) {
-        rendered = addParentheses(rendered)
-    }
-    return CodeBlock.of(CAST_FORMAT, rendered, ANY.copy(nullable = true))
-}
+): CodeBlock = writtenAsAny(operand, renderExpressionCode(objectDef, methodDef, scope, operand, acceptsNull = true))
+
+private fun writtenAsAny(operand: ExpressionDef, rendered: CodeBlock): CodeBlock = CodeBlock.of(CAST_FORMAT,
+    if (requiresCastOperandParentheses(unwrapCasts(operand)) || operand is Cast) addParentheses(rendered) else rendered, ANY.copy(nullable = true))
 
 /** The operand of a cast, read as it is: a `null` it holds is the cast's. */
 private fun KotlinWriteContext.renderCastOperand(

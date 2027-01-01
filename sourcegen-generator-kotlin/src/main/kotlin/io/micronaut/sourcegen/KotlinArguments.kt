@@ -489,11 +489,11 @@ private fun composedOf(value: ExpressionDef): List<ExpressionDef> = when (value)
 }
 
 /**
- * The name Kotlin smart casts a value by: a parameter, a local, or a property of `this` or of a type, which
- * a cast of a `val` smart casts for the statements that follow.
+ * The name Kotlin smart casts a value by: a parameter, a local, or a property of `this`, of a type or of another such
+ * value, which a cast of a `val` smart casts for the statements that follow.
  */
 internal fun smartCastKey(value: ExpressionDef): String? = stableName(value) ?: when (value) {
-    is VariableDef.Field -> if (value.instance is VariableDef.This) "this.${value.name}" else null
+    is VariableDef.Field -> (if (value.instance is VariableDef.This) "this" else smartCastKey(withoutUnwrittenCasts(value.instance)))?.let { "$it.${value.name}" }
     is VariableDef.StaticField -> "${value.ownerType.name}.${value.name}"
     else -> null
 }
