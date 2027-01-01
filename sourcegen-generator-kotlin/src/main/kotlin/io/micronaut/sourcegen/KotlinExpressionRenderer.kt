@@ -1348,7 +1348,7 @@ private fun KotlinWriteContext.asResultOfKotlin(
 ): CodeBlock {
     val method = if (call is InvokeInstanceMethod) call.method else (call as InvokeStaticMethod).method
     // One of a variable is of what the variable is inferred as
-    val named = namesComparableOfJava(call.type()) && declaredResult(owner, objectDef, method)?.let { namesComparableOfJava(it) } != false
+    val named = namesComparableOfJava(call.type()) && declaredResult(owner, objectDef, method)?.let { (type, _) -> namesComparableOfJava(type) } != false
     if (!named && (call.type() == TypeDef.OBJECT || typeOfJava(owner, objectDef, methodDef, SignaturePart.resultOf(method)) == null)) {
         return rendered
     }

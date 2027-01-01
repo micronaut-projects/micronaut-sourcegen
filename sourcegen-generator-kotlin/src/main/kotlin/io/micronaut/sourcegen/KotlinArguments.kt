@@ -69,13 +69,12 @@ internal fun KotlinWriteContext.renderMethodArguments(
     val call = callOf(objectDef, methodDef, scope, owner, callMethod.name, callMethod, callMethod.parameters.map { it.type }, values)
     val arguments = argumentsOf(call)
     val builder = CodeBlock.builder()
-    val types = arguments.firstNotNullOfOrNull { argument -> explicitTypeArgument(argument)?.let { mapOf(call.inferredVariable(argument.index) to it) } }
-        ?: typeArgumentsOfResult(call, callMethod)
-    if (types.isNotEmpty()) {
+    val types = arguments.firstNotNullOfOrNull { argument ->
+        explicitTypeArgument(argument)?.let { type -> call.declaredVariables(this).map { name -> type.takeIf { name == call.inferredVariable(argument.index) } } }
+    } ?: typeArgumentsOfResult(call, callMethod)
+    if (types.any { it != null }) {
         // The others are inferred
-        builder.add("<%L>", call.declaredVariables(this).map { name ->
-            types[name]?.let { CodeBlock.of("%T", asType(it, objectDef, methodDef)) } ?: CodeBlock.of("_")
-        }.joinToCode(", "))
+        builder.add("<%L>", types.map { type -> if (type == null) CodeBlock.of("_") else CodeBlock.of("%T", asType(type, objectDef, methodDef)) }.joinToCode(", "))
     }
     return builder.add("(").add(renderArguments(arguments)).add(")").build()
 }
@@ -83,14 +82,13 @@ internal fun KotlinWriteContext.renderMethodArguments(
 /**
  * The type arguments that no parameter of a method names, as the one of an `emptyList()`, where its result has a `Comparable<? extends Number>`: that is cast
  * to the type of the model, and Kotlin infers nothing from a cast.
+ *
+ * @return One for each variable of the method, `null` for one that is inferred
  */
-private fun KotlinWriteContext.typeArgumentsOfResult(call: Call, method: MethodDef): Map<String?, TypeDef> {
-    val declared = if (call.sameArityTypes == null || !namesComparableOfJava(method.returnType)) null else declaredResult(call.owner, call.objectDef, method)
-    if (declared == null) {
-        return emptyMap()
-    }
+private fun KotlinWriteContext.typeArgumentsOfResult(call: Call, method: MethodDef): List<TypeDef?> {
+    val (declared, variables) = (if (namesComparableOfJava(method.returnType)) declaredResult(call.owner, call.objectDef, method) else null) ?: return emptyList()
     val inferred = call.declaredTypes.orEmpty().flatMap { TypeOperations.variablesOf(it) }
-    return (call.declaredVariables(this) - inferred.toSet()).mapNotNull { name -> typeOfVariable(name, declared, method.returnType)?.let { name to it } }.toMap()
+    return variables.map { name -> if (name in inferred) null else typeOfVariable(name, declared, method.returnType) }
 }
 
 /** What a variable of a declared type is in the type of the model, which for a wildcard is its bound. */
@@ -100,7 +98,11 @@ private fun typeOfVariable(name: String, declared: TypeDef, type: TypeDef): Type
     return when (named) {
         is TypeDef.TypeVariable -> given.takeIf { named.name == name }
         is TypeDef.Wildcard -> (named.lowerBounds + named.upperBounds).firstNotNullOfOrNull { typeOfVariable(name, it, given) }
-        is TypeDef.Array -> (TypeHierarchy.unwrap(given) as? TypeDef.Array)?.let { typeOfVariable(name, named.componentType, it.componentType) }
+        is TypeDef.Array -> (TypeHierarchy.unwrap(given) as? TypeDef.Array)?.let { array ->
+            // The variable can be of an array itself
+            val dimensions = array.dimensions - named.dimensions
+            typeOfVariable(name, named.componentType, if (dimensions > 0) TypeDef.array(array.componentType, dimensions) else array.componentType)
+        }
         is ClassTypeDef.Parameterized -> named.typeArguments.zip((TypeHierarchy.unwrap(given) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty())
             .firstNotNullOfOrNull { (argument, other) -> typeOfVariable(name, argument, other) }
         else -> null
@@ -113,21 +115,26 @@ private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
 private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeBlock =
     arguments.map { argument -> comparableArgument(argument, ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) }) }.joinToCode(", ")
 
-/** An argument cast to the type of the parameter of a generated method that takes Java's `Comparable`. */
+/** An argument cast to the type of the parameter of a method that takes Java's `Comparable`. */
 private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: CodeBlock): CodeBlock = with(argument) {
-    val types = call.callMethod?.parameters?.map { it.type }?.takeIf { it.size == call.values.size } ?: call.sameArityTypes
-    val name = if (call.callMethod?.isConstructor == true) MethodDef.CONSTRUCTOR else call.methodName
     // A null is only cast where that selects the overload
     val none = isNullLiteral(value)
-    val type = if (types == null || name == null || none && rendered.toString() == "null") null
-        else typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), valueType)
-    if (vararg && type is ParameterizedTypeName) {
+    val type = if (none && rendered.toString() == "null") null else parameterOfJava(argument)
+    when {
         // The array is spread, and any other value is an element of it
-        return if (valueType is TypeDef.Array) CodeBlock.of("*(%L as %T)", renderExpressionCode(objectDef, methodDef, scope, value), type)
+        type is ParameterizedTypeName && vararg -> if (valueType is TypeDef.Array) CodeBlock.of("*(%L as %T)", renderExpressionCode(objectDef, methodDef, scope, value), type)
             else castToTypeOfJava(rendered, type.typeArguments.single())
+        type != null && value is NewInstance -> castToTypeOfJava(renderExpressionCode(objectDef, methodDef, scope, value, call.modelTypes!![index]), type)
+        else -> castToTypeOfJava(rendered, type, none || type?.isNullable == true)
     }
-    val instance = if (type != null && value is NewInstance) renderExpressionCode(objectDef, methodDef, scope, value, types!![index]) else rendered
-    castToTypeOfJava(instance, type, none || type?.isNullable == true)
+}
+
+/** The type of the parameter of a method that takes Java's `Comparable`, or `null` for any other. */
+private fun KotlinWriteContext.parameterOfJava(argument: Argument): TypeName? = with(argument) {
+    val types = call.modelTypes
+    val name = if (call.callMethod?.isConstructor == true) MethodDef.CONSTRUCTOR else call.methodName
+    val passed = if (vararg && valueType !is TypeDef.Array) valueType.array() else valueType
+    if (types == null || name == null) null else typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), passed)
 }
 
 /**
@@ -214,6 +221,9 @@ private class Call(
     val selectingTypes: List<TypeDef?>,
     val overloaded: Boolean
 ) {
+    /** The parameters as the model names them, where there is one for each value. */
+    val modelTypes: List<TypeDef>? = callMethod?.parameters?.map { it.type }?.takeIf { it.size == values.size } ?: sameArityTypes
+
     /** The name of the variable a parameter is declared as where the call infers it: none that the receiver fixes. */
     fun inferredVariable(index: Int): String? = declaredVariable(index)?.takeIf { it !in receiverArguments }
 

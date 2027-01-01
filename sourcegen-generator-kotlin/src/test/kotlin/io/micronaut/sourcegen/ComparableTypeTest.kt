@@ -750,6 +750,43 @@ class ComparableTypeTest {
         }
     }
 
+    /** The variable of a method is of what the elements of the varargs are of, and is an array where the result has more dimensions than it is declared with. */
+    @Test
+    fun variableOfAnArrayIsInferred() {
+        val type = ClassTypeDef.of(Taker::class.java)
+        val integers = comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Int::class.javaObjectType)))
+        val taker = proxy(Taker::class.java, mapOf("any" to { arguments -> (arguments[0] as Array<*>)[0] }, "arrays" to { arrayOf<Array<Comparable<*>>>(arrayOf(5)) }))
+        for (given in listOf(integers, BOUNDED)) {
+            for (argument in listOf<(ExpressionDef) -> ExpressionDef>({ it }, { given.array().instantiate(it) })) {
+                val definition = ClassDef.builder("test.Taken").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+                    .addParameter("source", type).addParameter("value", given).build { _, (source, value) -> source.invoke("any", listOf(BOUNDED.array()), TypeDef.OBJECT, listOf(argument(value))).returning() }).build()
+                assertEquals(5, invokeRun(definition, taker, 5), "$given")
+            }
+        }
+        val arrays = ClassDef.builder("test.Taken").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(BOUNDED.array(2)).addParameter("source", type)
+            .build { _, (source) -> source.invoke("arrays", listOf(TypeDef.of(Class::class.java)), BOUNDED.array(2), listOf(constant(TypeDef.OBJECT))).newLocal("local") { it.returning() } }).build()
+        assertEquals(5, (invokeRun(arrays, taker) as Array<*>).let { (it[0] as Array<*>)[0] })
+    }
+
+    /** The type argument of a method of the sources, which only the compiler knows, is named too. */
+    @Test
+    fun typeArgumentOfAMethodOfTheSourcesIsNamed() {
+        val variable = proxy(GenericPlaceholderElement::class.java, mapOf("getName" to { "java.lang.Object" }, "getVariableName" to { "E" }, "getBounds" to { listOf<ClassElement>(ClassElement.of(Any::class.java)) }))
+        val returned = ClassElement.of(List::class.java, AnnotationMetadata.EMPTY_METADATA, mapOf("E" to variable))
+        val context = contextOf(elementOf("test.Source") { owner -> listOf(proxy(MethodElement::class.java, mapOf("getName" to { "empty" }, "getParameters" to { arrayOf<ParameterElement>() },
+            "getGenericReturnType" to { returned }, "getReturnType" to { returned }, "getDeclaringType" to { owner }, "getDeclaredTypeVariables" to { listOf(variable) }))) })
+        val lists = listsOf(BOUNDED)
+        for ((returns, use) in listOf<Pair<TypeDef, (ExpressionDef) -> ExpressionDef>>(TypeDef.STRING to { it.invoke("toString", TypeDef.STRING) }, lists to { it })) {
+            val definition = ClassDef.builder("test.Named").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(returns).addParameter("source", ClassTypeDef.of("test.Source"))
+                .build { _, (source) -> use(source.invoke("empty", listOf(), lists, listOf())).returning() }).build()
+            compileAndLoad(render(definition, context), "package test\nopen class Source {\n    fun <E> empty(): List<E> = listOf()\n}\n").use { loader ->
+                val cls = loader.loadClass(definition.name)
+                val source = loader.loadClass("test.Source")
+                assertEquals("[]", cls.getMethod("run", source).invoke(cls.getConstructor().newInstance(), source.getConstructor().newInstance()).toString())
+            }
+        }
+    }
+
     /** A method that overrides one has the types of that one, whether it is of a compiled type, of a type argument or of a generated one. */
     @Test
     fun overrideHasTheBoundOfTheOverridden() {
@@ -881,6 +918,11 @@ class ComparableTypeTest {
 
         @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
         fun first(vararg values: java.lang.Comparable<out Number>): Any
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        fun <T : Number> any(vararg values: java.lang.Comparable<out T>): Any = values[0]
+
+        fun <E> arrays(type: Class<*>): Array<E> = throw UnsupportedOperationException(type.name)
     }
 
     /** A use of a value of a type: a program whose method `run` writes the value made of its parameter to the type, and returns it. */

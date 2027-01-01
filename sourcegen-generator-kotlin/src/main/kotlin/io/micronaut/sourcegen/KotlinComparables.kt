@@ -142,7 +142,7 @@ internal class SignaturePart(val name: String, val parameterTypes: List<TypeDef>
 private class Declaration(val type: TypeDef, val ofJava: Boolean, val owner: String?, val definition: ObjectDef?, val method: MethodDef?, val inferred: List<String>) {
 
     /** One that is not generated and has Kotlin's `Comparable`, or none. */
-    constructor(type: TypeDef) : this(type, false, null, null, null, emptyList())
+    constructor(type: TypeDef, ofMethod: List<TypeDef.TypeVariable> = emptyList()) : this(type, false, null, null, null, ofMethod.map { it.name })
 
     /** One of a definition. */
     constructor(type: TypeDef, ofJava: Boolean, definition: ObjectDef, method: MethodDef? = null)
@@ -192,10 +192,10 @@ internal fun KotlinWriteContext.typeOfJava(
     }
 }
 
-/** The type a method is declared to give, with the variables it names, or `null` where it is not known. */
-internal fun KotlinWriteContext.declaredResult(receiver: ClassTypeDef?, objectDef: ObjectDef?, method: MethodDef): TypeDef? {
+/** What a method is declared to give, or `null` where it is not known: the type with the variables it names, and the names of all that the method has. */
+internal fun KotlinWriteContext.declaredResult(receiver: ClassTypeDef?, objectDef: ObjectDef?, method: MethodDef): Pair<TypeDef, List<String>>? {
     val part = SignaturePart.resultOf(method)
-    return receiver?.let { type -> declarationOf(part, Match.entries) { find(type, objectDef, part, it) } }?.type
+    return receiver?.let { type -> declarationOf(part, Match.entries) { find(type, objectDef, part, it) } }?.let { it.type to it.inferred }
 }
 
 /** The type a part is declared with, as it is for a receiver, whose arguments its variables are. */
@@ -319,7 +319,7 @@ private fun KotlinWriteContext.declared(member: Member, part: SignaturePart): De
     }?.let { TypeHierarchy.typeDefOf(it) }
     val owner = member.declaringClass
     if (type == null || !namesComparableOfJava(type) || !owner.isAnnotationPresent(Metadata::class.java)) {
-        return Declaration(type ?: part.type)
+        return Declaration(type ?: part.type, variablesOf(member as? GenericDeclaration))
     }
     // The signature does not say whether null is taken
     val types = part.parameterTypes
@@ -348,8 +348,9 @@ private fun declared(element: ClassElement, part: SignaturePart, match: Match): 
         member = methodOf(element, part.name, types, match) ?: return null
         type = if (part.index == null) member.genericReturnType else member.parameters[part.index].genericType
     }
-    return if (!namesComparableOfJava(type)) Declaration(TypeDef.of(type))
-        else Declaration(TypeDef.of(type), member.declaringType.name, variablesOf(member.declaringType.declaredGenericPlaceholders), variablesOf((member as? MethodElement)?.declaredTypeVariables.orEmpty()))
+    val ofMethod = variablesOf((member as? MethodElement)?.declaredTypeVariables.orEmpty())
+    return if (!namesComparableOfJava(type)) Declaration(TypeDef.of(type), ofMethod)
+        else Declaration(TypeDef.of(type), member.declaringType.name, variablesOf(member.declaringType.declaredGenericPlaceholders), ofMethod)
 }
 
 private fun methodOf(element: ClassElement, name: String, types: List<TypeDef>, match: Match): MethodElement? {
