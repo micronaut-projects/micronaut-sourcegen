@@ -119,6 +119,12 @@ public final class JavaResults {
         }
     }
 
+    /** Is named as an annotation that Kotlin knows, and is another one. */
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface NotNull {
+        Label.Kind when();
+    }
+
     /** Gives no null, as an annotation says whose value is the default one. */
     public interface NonnullGiver {
         @javax.annotation.Nonnull
@@ -223,6 +229,7 @@ public final class JavaResults {
         /** Gives an object or null, and has another annotation. */
         public interface LabelledGiver {
             @Label(when = Label.Kind.CURRENT)
+            @NotNull(when = Label.Kind.CURRENT)
             @org.jspecify.annotations.Nullable
             Object give();
         }
