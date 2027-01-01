@@ -114,6 +114,19 @@ internal object KotlinConversions {
     }
 
     /**
+     * A value typed as a supertype of the box of a primitive, a `Number` or a `Comparable`, written to the primitive: the
+     * bytecode unboxes it through `Number`, which converts any number. A constant is written as one of the primitive.
+     * A `char` is only unboxed from a `Character`, and a `boolean` from a `Boolean`.
+     */
+    private fun unboxedSupertype(value: ExpressionDef, valueType: TypeDef, target: TypeDef.Primitive): ExpressionDef {
+        if (value is ExpressionDef.Constant) {
+            return if (value.value is Number && target != CHAR) convertedConstant(value, target) ?: value else value
+        }
+        val box = javaClassOf(target)
+        return if (box != null && javaClassOf(boundOf(valueType))?.isAssignableFrom(box) == true) value.cast(target) else value
+    }
+
+    /**
      * The primitive of a wrapper a primitive of another numeric type is written to: an `int` returned as a `Long`
      * is converted, `v.toLong()`, as the bytecode converts it before boxing.
      */
@@ -160,11 +173,12 @@ internal object KotlinConversions {
         val valueType = TypeHierarchy.unwrap(value.type())
         boxedOtherPrimitive(targetType, valueType)?.let { return coerce(value, it) }
         if (targetType is TypeDef.Primitive) {
-            if (targetType == valueType || targetType == TypeDef.VOID || targetType == BOOLEAN) {
+            if (targetType == valueType || targetType == TypeDef.VOID) {
                 return value
             }
-            val source = valueType as? TypeDef.Primitive ?: unboxed(valueType) ?: return value
-            if (source == BOOLEAN || source == TypeDef.VOID || source == targetType && value !is ExpressionDef.Constant) {
+            val source = valueType as? TypeDef.Primitive ?: unboxed(valueType) ?: return unboxedSupertype(value, valueType, targetType)
+            if (targetType == BOOLEAN || source == BOOLEAN || source == TypeDef.VOID
+                || source == targetType && value !is ExpressionDef.Constant) {
                 // Kotlin types the wrapper of the primitive as the primitive
                 return value
             }

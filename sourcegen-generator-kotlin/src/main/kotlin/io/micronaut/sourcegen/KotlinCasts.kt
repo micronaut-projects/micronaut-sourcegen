@@ -96,6 +96,10 @@ internal fun isKotlinValueType(type: TypeDef): Boolean {
     return unwrapped is TypeDef.Primitive && unwrapped != TypeDef.VOID || KotlinConversions.unboxed(unwrapped) != null
 }
 
+/** Whether a type is the box of a floating point number. */
+internal fun isFloatingPointBox(type: TypeDef): Boolean =
+    KotlinConversions.unboxed(type).let { it == TypeDef.Primitive.FLOAT || it == TypeDef.Primitive.DOUBLE }
+
 /**
  * The class of a type, where it can be loaded: the box of a primitive, which is what Kotlin checks a value of its
  * against another type.
@@ -109,6 +113,12 @@ internal fun javaClassOf(type: TypeDef): Class<*>? = when (val unwrapped = TypeH
         arrayClass
     }
     else -> loadedClass(unwrapped)
+}
+
+/** The type a value has beneath its annotations: the first bound of a type variable, which the JVM knows it as. */
+internal fun boundOf(type: TypeDef): TypeDef {
+    val unwrapped = TypeHierarchy.unwrap(type)
+    return if (unwrapped is TypeDef.TypeVariable) unwrapped.bounds.firstOrNull()?.let { boundOf(it) } ?: TypeDef.OBJECT else unwrapped
 }
 
 internal fun primitiveClassOf(type: TypeDef.Primitive): Class<*>? =
@@ -140,7 +150,7 @@ internal fun castCanFail(cast: Cast): Boolean {
 
 /** The type of the value written for an operand read as it is, whose casts are left out. */
 internal fun referencedType(operand: ExpressionDef): TypeDef =
-    if (operand is Cast) collapseNestedCasts(operand.expressionDef).type() else operand.type()
+    (if (operand is Cast) collapseNestedCasts(operand.expressionDef) else operand).let { if (it is Constant) literalTypeOf(it) else it.type() }
 
 internal fun unwrapCasts(expressionDef: ExpressionDef): ExpressionDef {
     var expression = expressionDef

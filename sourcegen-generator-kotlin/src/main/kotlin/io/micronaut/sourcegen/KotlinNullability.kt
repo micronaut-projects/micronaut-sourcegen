@@ -369,6 +369,9 @@ internal fun KotlinWriteContext.sourceTypeOf(value: ExpressionDef, methodDef: Me
     if (value is VariableDef.MethodParameter) {
         parameterSourceType(value, methodDef)?.let { return it }
     }
+    if (value is Constant) {
+        return literalTypeOf(value)
+    }
     return value.type()
 }
 
@@ -410,7 +413,11 @@ private fun KotlinWriteContext.branchesType(
     if (results.any { it is Constant && it.value == null }) {
         return modelType
     }
-    val types = results.map { sourceTypeOf(it, methodDef, objectDef) }.distinct()
+    val types = results.map { if (isTypedResult(it, modelType)) modelType else sourceTypeOf(it, methodDef, objectDef) }.distinct()
+    if (results.any { isTypedResult(it, modelType) }) {
+        // What it has in common with the others is the type of the model, or an Object the model casts implicitly
+        return if (TypeDef.OBJECT in types) TypeDef.OBJECT else modelType
+    }
     return types.singleOrNull() ?: types.firstOrNull { it != modelType } ?: modelType
 }
 

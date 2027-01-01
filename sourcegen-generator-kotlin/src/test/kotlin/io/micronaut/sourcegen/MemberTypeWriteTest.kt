@@ -18,6 +18,7 @@ package io.micronaut.sourcegen
 import io.micronaut.sourcegen.model.ClassDef
 import io.micronaut.sourcegen.model.ExpressionDef
 import io.micronaut.sourcegen.model.MethodDef
+import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -74,6 +75,20 @@ class MemberTypeWriteTest {
             source,
         )
         KotlinCompileAssertions.assertCompiles(source)
+    }
+
+    /** A class literal names the member alone, which Kotlin does not take type arguments in. */
+    @Test
+    fun classLiteralOfAMemberNamesTheClass() {
+        val literalOf = { className: String, method: String ->
+            KotlinCompileAssertions.invokeRun(ClassDef.builder("test.$className").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.of(Class::class.java))
+                    .build { _, _ -> ExpressionDef.constant(TypeHierarchy.typeDefOf(Signatures::class.java.getMethod(method).genericReturnType)).returning() })
+                .build())
+        }
+        assertEquals(Outer.Member::class.java, literalOf("MemberLiteral", "member"))
+        assertEquals(Outer.PlainMember::class.java, literalOf("PlainMemberLiteral", "plainMember"))
+        assertEquals(Outer.Member.Nested::class.java, literalOf("NestedMemberLiteral", "nestedMember"))
     }
 
     private fun returning(name: String): MethodDef =

@@ -32,12 +32,88 @@ private val FLOAT = ClassName("kotlin", "Float")
 
 private val DOUBLE = ClassName("kotlin", "Double")
 
+/**
+ * The type of the literal a constant is written as. The type of the constant tells it for a primitive, a box, a string,
+ * a class, an enum and an array. Any other type is a supertype of the value, and the class of the value tells it, as it
+ * does for the bytecode writers: a `Long` typed as an `Object` is a `Long`, whose literal is no `Int`.
+ *
+ * @param constant The constant
+ * @return The type Kotlin gives the literal
+ */
+internal fun literalTypeOf(constant: Constant): TypeDef {
+    val value = constant.value ?: return constant.type
+    val type = TypeHierarchy.unwrap(constant.type)
+    if (type is TypeDef.Primitive || type is TypeDef.Array || type is ClassTypeDef && (type.isEnum
+            || type.name == TypeDef.STRING.name || type.name == TypeDef.CLASS.name || KotlinConversions.unboxed(type) != null)) {
+        return constant.type
+    }
+    return when (value) {
+        is TypeDef -> TypeDef.CLASS
+        // The enum that declares it: a constant with a body is of an anonymous subclass
+        is Enum<*> -> TypeDef.of(value.declaringJavaClass)
+        else -> TypeDef.of(value.javaClass)
+    }
+}
+
+/**
+ * Whether a value is a constant typed as a supertype of its value, whose literal is not of the type of the model. A cast
+ * to the type it has is not written.
+ */
+internal fun isSupertypeConstant(value: ExpressionDef): Boolean = when (value) {
+    is Constant -> literalTypeOf(value) != value.type
+    is Cast -> value.type == value.expressionDef.type() && isSupertypeConstant(value.expressionDef)
+    else -> false
+}
+
+/** Whether a value is such a constant, or a conditional or a switch one of whose results is, also of a nested one. */
+internal fun resultsInSupertypeConstant(value: ExpressionDef): Boolean = anyResult(value, ::isSupertypeConstant)
+
+/**
+ * Whether such a value is written to a class or an array that does not take it: a conditional of a `5` typed as a
+ * `Number` to an `Integer`. Kotlin types it as the model does, and it is cast to the type written to, as the JVM checks
+ * it. A constant alone is typed by its literal.
+ *
+ * @param target The type written to
+ * @param value  The value
+ * @return Whether the value is cast to the type
+ */
+internal fun narrowsSupertypeConstant(target: TypeDef, value: ExpressionDef): Boolean {
+    val targetType = TypeHierarchy.unwrap(target)
+    if (targetType is TypeDef.Primitive || !resultsInSupertypeConstant(value)) {
+        return false
+    }
+    val constant = unwrapCasts(value) as? Constant
+    val valueType = TypeHierarchy.unwrap(if (constant == null) value.type() else literalTypeOf(constant))
+    if (constant == null && (targetType is TypeDef.TypeVariable || valueType is TypeDef.TypeVariable)) {
+        // A type variable takes no other type, and a value of one can be null in Kotlin, whatever its bound
+        return targetType != valueType
+    }
+    // Kotlin's arrays are invariant, where a `String[][]` is an `Object[]`
+    return targetType is TypeDef.Array && valueType != targetType || requiresImplicitReturnCast(target, valueType)
+}
+
+/** Whether a value is a constant that is not null, or a conditional or a switch all of whose results are, also of a nested one. */
+internal fun resultsInValues(value: ExpressionDef): Boolean =
+    !anyResult(value) { result -> (unwrapCasts(result) as? Constant)?.value == null }
+
+/** Whether a value, or one of the results of a conditional or a switch, also of a nested one, matches. */
+internal fun anyResult(value: ExpressionDef, matches: (ExpressionDef) -> Boolean): Boolean = when (value) {
+    is IfElse -> anyResult(value.ifExpression, matches) || anyResult(value.elseExpression, matches)
+    is Switch -> (value.cases.values + listOfNotNull(value.defaultCase)).any { anyResult(it, matches) }
+    is SwitchYieldCase -> yieldedBy(value).any { anyResult(it, matches) }
+    else -> matches(value)
+}
+
+/** The values the returns of a case of a switch expression yield. */
+internal fun yieldedBy(yieldCase: SwitchYieldCase): List<ExpressionDef> =
+    buildList { ownReturns(yieldCase.statement) { returned -> returned.expression?.let { add(it) } } }
+
 internal fun KotlinWriteContext.renderConstantExpression(
     constant: Constant,
     methodDef: MethodDef,
     scope: KotlinRenderScope
 ): CodeBlock {
-    val type = TypeHierarchy.unwrap(constant.type)
+    val type = TypeHierarchy.unwrap(literalTypeOf(constant))
     val value = constant.value ?: return CodeBlock.of("null")
     if (type is ClassTypeDef && type.isEnum) {
         return renderExpressionCode(
@@ -62,12 +138,9 @@ internal fun KotlinWriteContext.renderConstantExpression(
 
 /** A constant of a class type: a class literal, a box or a string. */
 private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: Any, scope: KotlinRenderScope): CodeBlock {
-    if (value is TypeDef) {
-        // A class literal names the class, without type arguments
-        val literalType = TypeHierarchy.unwrap(value).let { (it as? ClassTypeDef.Parameterized)?.rawType ?: it }
-        return CodeBlock.of("%T::class.java",
-            if (literalType is ClassTypeDef && literalType !is ClassTypeDef.Parameterized && TypeHierarchy.enclosingOf(literalType) == null) asClassName(literalType)
-            else asType(value, null))
+    val literal = if (value is Class<*>) TypeDef.of(value) else value as? TypeDef
+    if (literal != null) {
+        return renderClassLiteral(literal)
     }
     val name = type.name
     return if (ClassUtils.isJavaLangType(name)) {
@@ -88,6 +161,23 @@ private fun KotlinWriteContext.renderClassConstant(type: ClassTypeDef, value: An
     }
 }
 
+/** A class literal, which names the class without type arguments. */
+private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
+    val literalType = TypeHierarchy.unwrap(literal).let { (it as? ClassTypeDef.Parameterized)?.rawType ?: it }
+    if (literalType == TypeDef.VOID) {
+        // Kotlin has no literal for void: the class of its Unit is another
+        return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
+    }
+    // The class of an Int is the one of the primitive, unless asked for the one of the box
+    return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
+        if (literalType is ClassTypeDef) asClassName(literalType) else asType(literal, null))
+}
+
+/**
+ * An array of constants. It is one of the class of the value, as the bytecode creates it, cast to the type it is declared
+ * as where that is another: arrays are invariant in Kotlin, a `String[]` typed as an `Object[]` is no `Array<Any>`, nor is
+ * the `Array<String?>` of one that holds a `null` an `Array<String>`.
+ */
 private fun KotlinWriteContext.renderArrayConstant(
     type: TypeDef.Array,
     value: Any,
@@ -96,7 +186,8 @@ private fun KotlinWriteContext.renderArrayConstant(
 ): CodeBlock {
     val builder = CodeBlock.builder()
     val length = Array.getLength(value)
-    val componentType = TypeHierarchy.unwrap(type.componentType)
+    val ofSubtype = javaClassOf(type)?.let { it != value.javaClass && it.isInstance(value) } == true
+    val componentType = TypeHierarchy.unwrap(arrayElementType(if (ofSubtype) TypeDef.of(value.javaClass) as TypeDef.Array else type))
     for (i in 0 until length) {
         val element = Array.get(value, i)
         builder.add(
@@ -111,13 +202,13 @@ private fun KotlinWriteContext.renderArrayConstant(
             builder.add(", ")
         }
     }
-    val result = CodeBlock.builder()
     if (componentType is TypeDef.Primitive) {
-        result.add("%L(", arrayOfFunction(componentType))
-    } else {
-        result.add("arrayOf<%T>(", asType(componentType, null))
+        return CodeBlock.of("%L(%L)", arrayOfFunction(componentType), builder.build())
     }
-    return result.add(builder.build()).add(")").build()
+    val holdsNull = (0 until length).any { Array.get(value, it) == null }
+    val elementType = asType(if (holdsNull) componentType.makeNullable() else componentType, null)
+    val array = CodeBlock.of("arrayOf<%T>(%L)", elementType, builder.build())
+    return if (ofSubtype || holdsNull) CodeBlock.of(CAST_FORMAT, array, asType(type, null)) else array
 }
 
 private fun renderPrimitiveConstant(name: String, value: Any): CodeBlock {

@@ -30,6 +30,9 @@ import io.micronaut.sourcegen.model.StatementDef.*
 /** The format of an explicit `as` cast of a rendered operand. */
 internal const val CAST_FORMAT = "(%L as %T)"
 
+/** A cast that needs no parentheses where it is written. */
+internal const val AS_FORMAT = "%L as %T"
+
 /*
  * The arguments of a call, cast where Kotlin would pick another overload or infer another type than the
  * bytecode does.
@@ -197,7 +200,8 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
         && (valueType is TypeDef.TypeVariable || valueType is ClassTypeDef
         || valueType is TypeDef.Array || valueType is TypeDef.Primitive)
         || !vararg && valueType is TypeDef.Array && parameterType is TypeDef.Array
-        && valueType != parameterType)
+        && valueType != parameterType
+        || !vararg && parameterKind !is TypeDef.TypeVariable && narrowsSupertypeConstant(parameterType, value))
 
     /** The value passed: cast to the parameter where it needs to be. */
     val passed: ExpressionDef by lazy {
@@ -206,9 +210,9 @@ private class Argument(val call: Call, val index: Int, val value: ExpressionDef,
             value
         } else {
             // A compiled method takes `null` where the bytecode passes it on: a cast to a type that is not
-            // nullable would throw
+            // nullable would throw, but of constants, which are no null
             val parameterType = parameterType!!
-            value.cast(if (call.generated || parameterType.isPrimitive || KotlinJavaMappings.isKotlinBuiltIn(call.owner)
+            value.cast(if (call.generated || parameterType.isPrimitive || resultsInValues(value) || KotlinJavaMappings.isKotlinBuiltIn(call.owner)
                 || isKotlinClass(call.owner) && !declaresNullableParameter(call.owner, call.methodName, call.values.size, index)) parameterType
                 else parameterType.makeNullable())
         }
@@ -237,7 +241,8 @@ private val ARGUMENT_RULES: List<(KotlinWriteContext, Argument) -> CodeBlock?> =
  * already has, which is dropped.
  */
 private fun KotlinWriteContext.narrowedParameterArgument(argument: Argument): CodeBlock? = with(argument) {
-    if (parameterType == null || vararg || sourceType == value.type() || parameterType == sourceType) {
+    if (parameterType == null || vararg || value is Constant || isSupertypeConstant(value)
+        || sourceType == value.type() || parameterType == sourceType) {
         return null
     }
     CodeBlock.builder()
@@ -294,7 +299,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
     val passedType = if (vararg) (TypeHierarchy.unwrap(castType) as? TypeDef.Array)?.let { array ->
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
     } ?: castType else castType
-    CodeBlock.of("%L as %T", renderExpressionCode(objectDef, methodDef, scope, value), asKotlinComparable(asType(passedType, objectDef, methodDef)))
+    CodeBlock.of(AS_FORMAT, renderExpressionCode(objectDef, methodDef, scope, value), asKotlinComparable(asType(passedType, objectDef, methodDef)))
 }
 
 /**
@@ -355,7 +360,9 @@ private fun KotlinWriteContext.spreadArgument(argument: Argument): CodeBlock? = 
  */
 private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeBlock? = with(argument) {
     if (passed !== value || !call.overloaded || parameterType == null || vararg
-        || !pinsOverload(argument, parameterType)) {
+        || !pinsOverload(argument, parameterType)
+        // Converted to the primitive, which selects the overload
+        || parameterKind is TypeDef.Primitive && resultsInSupertypeConstant(value) && value !is Constant) {
         return null
     }
     val conversion = if (isNullLiteral(value)) null else primitiveConversion(parameterType, sourceType)
@@ -363,7 +370,9 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
         return convertedPrimitiveArgument(argument, conversion)
     }
     CodeBlock.of(CAST_FORMAT, if (isNullLiteral(value)) CodeBlock.of("null") else renderExpressionCode(objectDef, methodDef, scope, value),
-        asType(if (isNullLiteral(value)) parameterType.makeNullable() else parameterType, objectDef))
+        asType(if (isNullLiteral(value)) parameterType.makeNullable() else parameterType, objectDef)
+            // Kotlin declares the parameter of a compiled method as its own Comparable
+            .let { if (call.generated) it else asKotlinComparable(it) })
 }
 
 /** Whether the parameter pins the overload the argument selects. */
@@ -377,23 +386,23 @@ private fun pinsOverload(argument: Argument, parameterType: TypeDef): Boolean = 
 
 /** The argument converted to the primitive of the overload: `value.toLong()`. */
 private fun KotlinWriteContext.convertedPrimitiveArgument(argument: Argument, conversion: String): CodeBlock = with(argument) {
-    var operand = renderExpressionCode(objectDef, methodDef, scope, value)
-    if (requiresConversionTargetParentheses(unwrapCasts(value))) {
-        operand = addParentheses(operand)
-    }
-    operand.toBuilder().add(conversion).build()
+    appendConversion(objectDef, methodDef, renderExpressionCode(objectDef, methodDef, scope, value), value, conversion)
 }
 
 /** A primitive is converted to the parameter, which Kotlin does not widen it to. */
 private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock = with(argument) {
     val converted = if (parameterType != null && !vararg) KotlinConversions.coerce(passed, parameterType) else passed
+    if (fixedVariable && !vararg) {
+        renderVariableConstant(objectDef, methodDef, scope, converted, parameterType!!)?.let { return it }
+    }
     if (converted is Constant && converted.value is Number && isByteOrShort(converted.type) && parameterType != null
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
         renderExpressionCode(objectDef, methodDef, scope, converted,
             acceptsNull = !vararg && call.sameArityTypes != null
-                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index))
+                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index),
+            takesNullable = false)
     }
 }
 
@@ -437,7 +446,7 @@ private fun KotlinWriteContext.renderCalleeCast(
     if (requiresCastOperandParentheses(unwrapCasts(value))) {
         operand = addParentheses(operand)
     }
-    return CodeBlock.of("%L as %T", operand, asStarProjected(bounds.first(), objectDef))
+    return CodeBlock.of(AS_FORMAT, operand, asStarProjected(bounds.first(), objectDef))
 }
 
 /**
