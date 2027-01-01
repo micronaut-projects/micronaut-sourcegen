@@ -152,7 +152,9 @@ internal fun getOpType(opType: ComparisonOperation.OpType): String {
  */
 
 private val TYPE_ARGUMENTS_END = Regex("(?<!-)>(?!=)")
-private val LESS_THAN_NAME = Regex(" < (`[^`]+`|[\\w.])+$")
+
+/** A name is of letters and digits of any script, or in backticks. */
+private val LESS_THAN_NAME = Regex(" < (`[^`]+`|[\\p{L}\\p{Nd}_.])+$")
 
 /**
  * The second operand of a `<`. One that starts with a parenthesis could be a type, and to find out Kotlin reads on after it,

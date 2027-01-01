@@ -36,6 +36,8 @@ import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.VariableDef
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.Serializable
 import javax.lang.model.element.Modifier
 
@@ -49,12 +51,10 @@ class LessThanTest {
     @Test
     fun lessThanIsNotReadAsTypeArguments() {
         val builder = ClassDef.builder("test.Less").addModifiers(Modifier.PUBLIC)
-            .addMethod(MethodDef.builder("second").addModifiers(Modifier.PUBLIC).returns(BOOLEAN).addParameter("first", BOOLEAN).addParameter("second", BOOLEAN)
-                .build { _, (_, second) -> second.returning() })
         for ((i, operand) in OPERANDS.withIndex()) for ((j, place) in PLACES.withIndex()) {
             builder.addMethod(MethodDef.builder("run${i}_$j").addModifiers(Modifier.PUBLIC).returns(BOOLEAN)
                 .addParameter("a", INT).addParameter("b", INT).addParameter("d", TypeDef.Primitive.DOUBLE).addParameter("e", BOOLEAN)
-                .build { self, p -> place.first(self, p, p[0].compare(LESS_THAN, operand.first(p))).returning() })
+                .build { _, p -> place.first(p, p[0].compare(LESS_THAN, operand.first(p))).returning() })
         }
         val definition = builder.build()
         compile(definition).use { loader ->
@@ -91,6 +91,17 @@ class LessThanTest {
                 .build { self, p -> p[0].compare(LESS_THAN, self.field(limit).math(ADDITION, p[1]).math(MULTIPLICATION, constant(2))).returning() })
             .build()
         assertEquals(listOf(true, false), listOf(7, 8).map { invokeRun(definition, it, 1) })
+    }
+
+    /** A name can have any letter, and is written without backticks where Kotlin takes it. */
+    @ParameterizedTest
+    @ValueSource(strings = ["b", "b_1", "\u03b2", "\u540d\u524d", "b\u0663", "two words", "in", "\u00e9t\u00e9"])
+    fun secondOperandIsAName(name: String) {
+        val definition = ClassDef.builder("test.Named").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(BOOLEAN).addParameter("a", INT).addParameter(name, INT)
+                .build { _, p -> differ(p[0].compare(LESS_THAN, p[1]), p[0].compare(GREATER_THAN, constant(3))).returning() })
+            .build()
+        assertEquals(listOf(true, false, true), listOf(1, 3, 5).map { invokeRun(definition, it, 2) })
     }
 
     /** An argument cast to several bounds is a block of several lines, which is indented as a part of the statement. */
@@ -138,6 +149,10 @@ class LessThanTest {
 
         val VALUES = listOf(1, 3, -2).flatMap { a -> listOf(2, -3).flatMap { b -> listOf(1.0, 4.0).flatMap { d -> listOf(Values(a, b, d, true), Values(a, b, d, false)) } } }
 
+        /** A call whose result depends on both arguments. */
+        private fun differ(first: ExpressionDef, second: ExpressionDef) =
+            ClassTypeDef.of(java.lang.Boolean::class.java).invokeStatic("logicalXor", listOf(BOOLEAN, BOOLEAN), BOOLEAN, first, second)
+
         private fun greater(p: List<VariableDef>) = p[2].compare(GREATER_THAN, constant(3.0))
 
         /** The second operands, and what they are for the values. */
@@ -156,16 +171,16 @@ class LessThanTest {
         )
 
         /** What is done with a comparison, and the result. */
-        val PLACES = listOf<Pair<(VariableDef.This, List<VariableDef>, ConditionExpressionDef) -> ExpressionDef, (Values, Boolean) -> Boolean>>(
-            { _: VariableDef.This, _: List<VariableDef>, less: ConditionExpressionDef -> less } to { _, less -> less },
-            { _: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> less.and(greater(p)) } to { v, less -> less && v.d > 3 },
-            { _: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> less.or(greater(p)) } to { v, less -> less || v.d > 3 },
-            { _: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> less.doIfElse(greater(p), p[3]) } to { v, less -> if (less) v.d > 3 else v.e },
-            { self: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> self.invoke("second", BOOLEAN, less, greater(p)) } to { v, _ -> v.d > 3 },
-            { self: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> self.invoke("second", BOOLEAN, p[3].isTrue.and(less), greater(p)) } to { v, _ -> v.d > 3 },
-            { self: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> self.invoke("second", BOOLEAN, p[3].isTrue.doIfElse(p[3], less), greater(p)) } to { v, _ -> v.d > 3 },
-            { _: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> BOOLEAN.array().instantiate(less, greater(p)).arrayElement(0) } to { _, less -> less },
-            { _: VariableDef.This, p: List<VariableDef>, less: ConditionExpressionDef -> TypeDef.OBJECT.array().instantiate(p[3], less, p[1], greater(p)).arrayElement(1).cast(BOOLEAN) } to { _, less -> less }
+        val PLACES = listOf<Pair<(List<VariableDef>, ConditionExpressionDef) -> ExpressionDef, (Values, Boolean) -> Boolean>>(
+            { _: List<VariableDef>, less: ConditionExpressionDef -> less } to { _, less -> less },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> less.and(greater(p)) } to { v, less -> less && v.d > 3 },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> less.or(greater(p)) } to { v, less -> less || v.d > 3 },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> less.doIfElse(greater(p), p[3]) } to { v, less -> if (less) v.d > 3 else v.e },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> differ(less, greater(p)) } to { v, less -> less != v.d > 3 },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> differ(p[3].isTrue.and(less), greater(p)) } to { v, less -> (v.e && less) != v.d > 3 },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> differ(p[3].isTrue.doIfElse(p[3], less), greater(p)) } to { v, less -> (v.e || less) != v.d > 3 },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> BOOLEAN.array().instantiate(less, greater(p)).arrayElement(0) } to { _, less -> less },
+            { p: List<VariableDef>, less: ConditionExpressionDef -> TypeDef.OBJECT.array().instantiate(p[3], less, p[1], greater(p)).arrayElement(1).cast(BOOLEAN) } to { _, less -> less }
         )
     }
 }
