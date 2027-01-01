@@ -22,11 +22,12 @@ import org.jspecify.annotations.NullUnmarked;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 /**
- * The methods the models of {@link DiffArguments} call: each says which overload it is, and what it was given.
+ * The methods the models of {@link DiffArguments} and {@link DiffNulls} call: each says which overload it is, and what it was given.
  * They say nothing about nulls, as most of Java does not.
  */
 @NullUnmarked
@@ -98,6 +99,22 @@ public final class DiffOverloads {
 
     public static <T> String same(T first, T second) {
         return classOf(first) + " " + classOf(second);
+    }
+
+    public static <T> String variable(T value) {
+        return classOf(value);
+    }
+
+    public static <T extends Number> String bounded(T value) {
+        return classOf(value);
+    }
+
+    public static String number(Number value) {
+        return classOf(value);
+    }
+
+    public static List<String> strings() {
+        return new ArrayList<>();
     }
 
     public static String all(Object... values) {

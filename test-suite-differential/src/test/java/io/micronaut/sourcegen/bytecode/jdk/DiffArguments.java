@@ -52,15 +52,21 @@ final class DiffArguments {
     }
 
     /** The parameters of a model, and a final field that holds the value of the second, of a type of its own. */
-    private record Values(ExpressionDef flag, ExpressionDef value, ExpressionDef integer, ExpressionDef aLong, ExpressionDef held) {
+    record Values(ExpressionDef flag, ExpressionDef value, ExpressionDef integer, ExpressionDef aLong, ExpressionDef held) {
+
+        /** A switch that results in the first value where the flag is set: one of a number, as the bytecode writers have none of a boolean. */
+        ExpressionDef switched(ExpressionDef first, ExpressionDef second, TypeDef type) {
+            return new ExpressionDef.IfElse(flag.isTrue(), constant(1), constant(2), TypeDef.Primitive.INT)
+                .asExpressionSwitch(type, Map.of(constant(1), first), second);
+        }
     }
 
     /** An argument, or a call of one. */
-    private interface Expression extends Function<Values, ExpressionDef> {
+    interface Expression extends Function<Values, ExpressionDef> {
     }
 
     /** The statement that returns a call, after it told the type of a value. */
-    private interface Context {
+    interface Context {
         StatementDef of(Values values, Expression call);
     }
 
@@ -83,8 +89,7 @@ final class DiffArguments {
 
     static void generate(DiffModels m) {
         Context alone = (values, call) -> call.apply(values).returning();
-        // The value of a case that yields early is asserted, so it is given no null
-        nullOrOneType().forEach((name, argument) -> overloads(m, name, name.startsWith("case") ? INPUTS : withNulls(INPUTS), alone, argument));
+        nullOrOneType().forEach((name, argument) -> overloads(m, name, withNulls(INPUTS), alone, argument));
         for (Class<?> cls : List.of(Integer.class, Long.class, String.class)) {
             contexts(cls).forEach((context, body) -> checkedValues().forEach((name, argument) ->
                 overloads(m, name + ", " + context + " " + cls.getSimpleName(), INPUTS, body, argument)));
@@ -119,8 +124,7 @@ final class DiffArguments {
             arguments.put(name + " or null", v -> either(v.flag, result.apply(v), nullValue()));
             arguments.put("null or " + name, v -> either(v.flag, nullValue(), result.apply(v)));
             arguments.put(name + " or null, cast", v -> v.flag.isTrue().doIfElse(result.apply(v), nullValue()).cast(TypeDef.OBJECT));
-            arguments.put("switch of " + name + " or null", v -> v.flag.asExpressionSwitch(TypeDef.OBJECT,
-                Map.of(ExpressionDef.trueValue(), result.apply(v)), nullValue()));
+            arguments.put("switch of " + name + " or null", v -> v.switched(result.apply(v), nullValue(), TypeDef.OBJECT));
             arguments.put("case that yields null or " + name, v -> constant(1).asExpressionSwitch(TypeDef.OBJECT,
                 Map.of(constant(1), new ExpressionDef.SwitchYieldCase(TypeDef.OBJECT, StatementDef.multi(
                     v.flag.isTrue().doIf(nullValue().returning()), result.apply(v).returning()))), result.apply(v)));
@@ -236,14 +240,14 @@ final class DiffArguments {
 
     private static void inferred(DiffModels m, String name, Context context, Expression first, Expression second) {
         List<TypeDef> objects = List.of(TypeDef.OBJECT, TypeDef.OBJECT);
-        added(m, name + " to one type variable", TypeDef.OBJECT, INPUTS, context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, first.apply(v), second.apply(v)));
-        added(m, name + " to one type variable, swapped", TypeDef.OBJECT, INPUTS, context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, second.apply(v), first.apply(v)));
-        added(m, name + " in a list", TypeDef.OBJECT, INPUTS, context, v -> OVERLOADS.invokeStatic("elements", List.of(LIST), TypeDef.STRING,
+        added(m, name + " to one type variable", TypeDef.OBJECT, withNulls(INPUTS), context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, first.apply(v), second.apply(v)));
+        added(m, name + " to one type variable, swapped", TypeDef.OBJECT, withNulls(INPUTS), context, v -> OVERLOADS.invokeStatic("same", objects, TypeDef.STRING, second.apply(v), first.apply(v)));
+        added(m, name + " in a list", TypeDef.OBJECT, withNulls(INPUTS), context, v -> OVERLOADS.invokeStatic("elements", List.of(LIST), TypeDef.STRING,
             ClassTypeDef.of(List.class).invokeStatic("of", objects, LIST, first.apply(v), second.apply(v))));
     }
 
     /** A model of a class with a final field, whose method returns the call for an instance that holds the value. */
-    private static void added(DiffModels m, String id, TypeDef heldType, List<Object[]> inputs, Context context, Expression call) {
+    static void added(DiffModels m, String id, TypeDef heldType, List<Object[]> inputs, Context context, Expression call) {
         String name = m.nextName();
         ClassTypeDef type = ClassTypeDef.of(name);
         FieldDef held = FieldDef.builder("held", heldType).addModifiers(Modifier.PUBLIC, Modifier.FINAL).build();

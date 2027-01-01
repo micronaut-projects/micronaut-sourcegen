@@ -65,7 +65,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  *     <li>{@code diff.count}: the number of models sampled from the expression families and the random
  *     programs, {@code 0} for all of them (default {@value DEFAULT_COUNT}); the statement family, the
  *     constants of {@link DiffConstants}, the conditionals of {@link DiffConditionals}, the comparisons of
- *     {@link DiffEqualities} and the arguments of {@link DiffArguments} always run whole</li>
+ *     {@link DiffEqualities}, the arguments of {@link DiffArguments} and the nulls of {@link DiffNulls} always
+ *     run whole</li>
  * </ul>
  * <p>Every run writes the disagreements, with the sources and the outcomes of each backend, to
  * {@code build/differential-report.txt}; its first section lists them in the format of the

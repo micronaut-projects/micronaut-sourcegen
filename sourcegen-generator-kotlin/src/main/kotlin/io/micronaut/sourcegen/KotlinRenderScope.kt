@@ -49,17 +49,20 @@ internal class KotlinRenderScope private constructor(
 
     /**
      * @param name The name of a local
-     * @return True if this scope or an enclosing one declared it nullable
+     * @return Whether this scope or an enclosing one declared it nullable, or null where none declared it: one of a value
+     * that is not rendered yet
      */
-    fun isNullableLocal(name: String): Boolean {
+    fun isNullableLocal(name: String): Boolean? {
+        var declared = false
         var scope: KotlinRenderScope? = this
         while (scope != null) {
             if (scope.nullableLocals.contains(name)) {
                 return true
             }
+            declared = declared || scope.taken.contains(name)
             scope = scope.parent
         }
-        return false
+        return if (declared) false else null
     }
 
     /**
@@ -99,6 +102,16 @@ internal class KotlinRenderScope private constructor(
         get() = ownReturnType ?: parent?.returnType
         set(value) {
             ownReturnType = value
+            ownYieldsNullable = false
+        }
+
+    private var ownYieldsNullable: Boolean? = null
+
+    /** Whether a `return` of the case of a switch expression, which is its value, can be `null` where Kotlin takes it. */
+    var yieldsNullable: Boolean
+        get() = ownYieldsNullable ?: parent?.yieldsNullable ?: false
+        set(value) {
+            ownYieldsNullable = value
         }
 
     /**
@@ -121,6 +134,50 @@ internal class KotlinRenderScope private constructor(
                 return true
             }
             scope = scope.parent
+        }
+        return false
+    }
+
+    private var notNull: Set<String> = emptySet()
+
+    /**
+     * Renders what a condition leads to, where it tells that variables are not null. What is recorded in it holds no longer after it.
+     *
+     * @param names  The names of the variables
+     * @param render Renders it
+     * @return What is rendered
+     */
+    fun <T> whereNotNull(names: Set<String>, render: () -> T): T {
+        val outer = notNull
+        notNull = outer + names
+        try {
+            return render()
+        } finally {
+            notNull = outer
+        }
+    }
+
+    /**
+     * Records that parameters and locals are not null in the statements that follow.
+     *
+     * @param names The names
+     */
+    fun markNotNull(names: Set<String>) {
+        notNull = notNull + names
+    }
+
+    /**
+     * @param name The name of a parameter or a local
+     * @return Whether a condition tells that it is not null here
+     */
+    fun isNotNull(name: String): Boolean {
+        var scope: KotlinRenderScope? = this
+        while (scope != null) {
+            if (scope.notNull.contains(name)) {
+                return true
+            }
+            // Another variable of the name hides it
+            scope = if (scope.taken.contains(name)) null else scope.parent
         }
         return false
     }

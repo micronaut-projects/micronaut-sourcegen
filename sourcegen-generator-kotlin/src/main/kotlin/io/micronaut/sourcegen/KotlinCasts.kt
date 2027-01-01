@@ -90,6 +90,9 @@ internal fun promotedType(left: TypeDef.Primitive, right: TypeDef.Primitive): Ty
     return TypeDef.Primitive.INT
 }
 
+/** Whether a type is a primitive beneath its annotations. */
+internal fun isPrimitiveType(type: TypeDef): Boolean = TypeHierarchy.unwrap(type) is TypeDef.Primitive
+
 /** Whether Kotlin types a value of the type as one of its value types, a primitive or the box of one. */
 internal fun isKotlinValueType(type: TypeDef): Boolean {
     val unwrapped = TypeHierarchy.unwrap(type)

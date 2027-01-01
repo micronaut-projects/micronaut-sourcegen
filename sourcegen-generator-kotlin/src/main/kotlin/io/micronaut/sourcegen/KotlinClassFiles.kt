@@ -18,6 +18,7 @@ package io.micronaut.sourcegen
 import java.lang.classfile.Annotation
 import java.lang.classfile.Attribute
 import java.lang.classfile.AttributeMapper
+import java.lang.classfile.AttributedElement
 import java.lang.classfile.Attributes
 import java.lang.classfile.ClassFile
 import java.lang.classfile.ClassModel
@@ -27,18 +28,36 @@ import java.lang.invoke.MethodType
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
+import java.lang.reflect.TypeVariable
 
 /*
- * The annotations of compiled methods as the Kotlin compiler reads them: also those that are not kept at runtime, and those
+ * The annotations of compiled methods and fields as the Kotlin compiler reads them: also those that are not kept at runtime, and those
  * whose class is not there, which reflection does not see.
  */
 
 /** The annotations of the result of a method. */
-internal fun annotationsOfResult(executable: Executable): List<Annotation> = methodOf(executable)?.let { method ->
-    method.annotations(Attributes.runtimeVisibleAnnotations()) { it.annotations() } +
-        method.annotations(Attributes.runtimeInvisibleAnnotations()) { it.annotations() } +
-        method.typeAnnotations { it.targetType() == TypeAnnotation.TargetType.METHOD_RETURN }
-}.orEmpty()
+internal fun annotationsOfResult(executable: Executable): List<Annotation> =
+    methodOf(executable)?.ownAnnotations(TypeAnnotation.TargetType.METHOD_RETURN).orEmpty()
+
+/**
+ * The annotations of a field of a class or of one of its supertypes, or `null` where no file has it, or where the file of a class
+ * that can hide it cannot be read. Reflection finds no field of a class where the type of another one is not there.
+ */
+internal fun annotationsOfField(type: Class<*>, name: String): List<Annotation>? {
+    for (declaring in withSupertypes(type)) {
+        val fields = (fileOf(declaring) ?: return null).fields()
+        fields.firstOrNull { it.fieldName().equalsString(name) }?.let { return it.ownAnnotations(TypeAnnotation.TargetType.FIELD) }
+    }
+    return null
+}
+
+private fun withSupertypes(type: Class<*>): Sequence<Class<*>> =
+    sequenceOf(type) + (listOfNotNull(type.superclass) + type.interfaces).asSequence().flatMap(::withSupertypes)
+
+private fun AttributedElement.ownAnnotations(type: TypeAnnotation.TargetType): List<Annotation> =
+    annotations(Attributes.runtimeVisibleAnnotations()) { it.annotations() } +
+        annotations(Attributes.runtimeInvisibleAnnotations()) { it.annotations() } +
+        typeAnnotations { it.targetType() == type }
 
 /** The annotations of a parameter of a method or a constructor, or `null` where the file of its class cannot be read. */
 internal fun annotationsOfParameter(executable: Executable, index: Int): List<Annotation>? = methodOf(executable)?.let { method ->
@@ -49,11 +68,19 @@ internal fun annotationsOfParameter(executable: Executable, index: Int): List<An
         method.typeAnnotations { it is TypeAnnotation.FormalParameterTarget && it.formalParameterIndex() == index }
 }
 
-private fun <A : Attribute<A>> MethodModel.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
+/** The annotations of the bounds of a type variable a method declares. */
+internal fun annotationsOfBounds(executable: Executable, variable: TypeVariable<*>): List<Annotation> = methodOf(executable)?.let { method ->
+    val index = executable.typeParameters.indexOf(variable)
+    method.typeAnnotations {
+        it is TypeAnnotation.TypeParameterBoundTarget && it.targetType() == TypeAnnotation.TargetType.METHOD_TYPE_PARAMETER_BOUND && it.typeParameterIndex() == index
+    }
+}.orEmpty()
+
+private fun <A : Attribute<A>> AttributedElement.annotations(attribute: AttributeMapper<A>, annotations: (A) -> List<Annotation>): List<Annotation> =
     findAttribute(attribute).map(annotations).orElse(emptyList())
 
 /** The annotations of the type at the target itself, an inner one with its outer types, not those of its elements or its type arguments. */
-private fun MethodModel.typeAnnotations(isTarget: (TypeAnnotation.TargetInfo) -> Boolean): List<Annotation> {
+private fun AttributedElement.typeAnnotations(isTarget: (TypeAnnotation.TargetInfo) -> Boolean): List<Annotation> {
     val ofTarget = { annotations: List<TypeAnnotation> ->
         annotations.filter { isTarget(it.targetInfo()) && it.targetPath().all { path -> path.typePathKind() == TypeAnnotation.TypePathComponent.Kind.INNER_TYPE } }.map { it.annotation() }
     }

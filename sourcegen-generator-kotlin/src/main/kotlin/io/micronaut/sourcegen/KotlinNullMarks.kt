@@ -23,11 +23,15 @@ import io.micronaut.sourcegen.model.TypeHierarchy
 import io.micronaut.sourcegen.model.TypeOperations
 import java.lang.classfile.Annotation
 import java.lang.classfile.AnnotationValue
+import java.lang.ref.Reference
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
+import java.lang.reflect.TypeVariable
+import java.util.Optional
 
 /*
- * Whether the parameters of a method take null, as Kotlin sees them.
+ * Whether the parameters of a method take null, and its result or a field can be null, as Kotlin sees them.
  */
 
 private val NOT_NULL = setOf("NonNull", "NotNull", "Nonnull", "NonNullDecl", "NonNullType", "RecentlyNonNull")
@@ -44,10 +48,10 @@ private const val NULL_MARKED = "org.jspecify.annotations.NullMarked"
 private const val NULL_UNMARKED = "org.jspecify.annotations.NullUnmarked"
 
 /**
- * Whether a parameter takes `null`, or `null` where nothing tells: one of a member of a Kotlin
- * type that stands for a Java one, one of a compiled Kotlin function whose metadata cannot be read, one a compiled method declares as a type variable, which
- * Kotlin infers from the value or the receiver fixes, one of a method a generated definition inherits, and one of a Java
- * class that is not compiled yet or has an annotation that Kotlin reads by its settings.
+ * Whether a parameter takes `null`, or `null` where nothing tells: one of a member of a Kotlin type that stands for a Java
+ * one, one of a compiled Kotlin function whose metadata cannot be read, one declared as a type variable that the receiver
+ * fixes or the result names, one of a method a generated definition inherits, and one of a Java class that is not compiled
+ * yet or has an annotation that Kotlin reads by its settings.
  *
  * @param nullableResult Whether the result of the call can be null, so that a variable that is its type can be too
  */
@@ -69,8 +73,7 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
         KotlinJavaMappings.isKotlinMember(owner, methodName) -> if (methodName == "equals") true else null
         isKotlinClass(owner, generationScope.typeLookup()) ->
             declaresNullableParameter(owner, methodName, parameterTypes, index, generationScope.typeLookup())
-        declaredType != null && TypeHierarchy.unwrap(declaredType) is TypeDef.TypeVariable -> null
-        else -> annotationsAllowNull(owner, methodName, parameterTypes, index)
+        else -> annotationsAllowNull(owner, methodName, parameterTypes, index, nullableResult)
     }
 }
 
@@ -81,9 +84,25 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
  */
 private fun infersNullable(method: MethodDef, index: Int, nullableResult: Boolean): Boolean {
     val name = (TypeHierarchy.unwrap(method.parameters[index].type) as? TypeDef.TypeVariable)?.name
-    return method.typeVariables.any { it.name == name && it.bounds.isEmpty() } && !fixesVariable(method.parameters.map { it.type }, name)
-        && (nullableResult && TypeHierarchy.unwrap(method.returnType) is TypeDef.TypeVariable || !TypeOperations.mentionsVariable(method.returnType) { it == name })
+    return method.typeVariables.any { it.name == name && it.bounds.isEmpty() }
+        && isFreeVariable(name, method.parameters.map { it.type }, method.returnType, nullableResult)
 }
+
+/** Whether a parameter is such a variable of a compiled Java method, whose bounds Kotlin takes null for, but of a generic type. */
+private fun infersNullable(executable: Executable, index: Int, nullableResult: Boolean): Boolean {
+    val variable = executable.genericParameterTypes[index] as? TypeVariable<*>
+    if (executable !is Method || variable?.genericDeclaration != executable || variable.bounds.singleOrNull() !is Class<*>) {
+        return false
+    }
+    // Kotlin knows that the result is an `Optional<T & Any>`
+    return executable.declaringClass == Optional::class.java && executable.name == "ofNullable"
+        || isFreeVariable(variable.name, executable.genericParameterTypes.map { TypeHierarchy.typeDefOf(it) },
+            TypeHierarchy.typeDefOf(executable.genericReturnType), nullableResult)
+}
+
+private fun isFreeVariable(name: String?, parameterTypes: List<TypeDef>, returnType: TypeDef, nullableResult: Boolean): Boolean =
+    !fixesVariable(parameterTypes, name) && (nullableResult && TypeHierarchy.unwrap(returnType) is TypeDef.TypeVariable
+        || !TypeOperations.mentionsVariable(returnType) { it == name })
 
 /** Whether one of the parameters fixes a variable of the method, whose type argument is not the common type of the values. */
 internal fun fixesVariable(parameterTypes: List<TypeDef>, name: String?): Boolean =
@@ -98,13 +117,26 @@ internal fun executablesOf(type: Class<*>, methodName: String?): List<Executable
     else (type.declaredMethods.toList() + type.methods).filter { it.name == methodName }
 
 /** Whether a parameter of a compiled Java method takes `null` by its annotations, and `null` where the settings of the Kotlin compiler say so. */
-private fun KotlinWriteContext.annotationsAllowNull(owner: ClassTypeDef?, methodName: String?, parameterTypes: List<TypeDef>, index: Int): Boolean? {
+private fun KotlinWriteContext.annotationsAllowNull(
+    owner: ClassTypeDef?,
+    methodName: String?,
+    parameterTypes: List<TypeDef>,
+    index: Int,
+    nullableResult: Boolean
+): Boolean? {
     val type = loadedClass(owner ?: return null, generationScope.typeLookup()) ?: return null
     return try {
         val executable = compiledExecutable(type, methodName, parameterTypes)
-        if (executable == null) true else annotationsAllowNull(executable, index)
+        val variable = executable?.genericParameterTypes?.getOrNull(index) as? TypeVariable<*>
+        when {
+            executable == null -> true
+            variable != null && !infersNullable(executable, index, nullableResult) -> null
+            else -> annotationsAllowNull(executable, index, variable)
+        }
     } catch (e: LinkageError) {
         // A type of a signature is not there
+        null
+    } catch (e: TypeNotPresentException) {
         null
     }
 }
@@ -124,10 +156,15 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
             null
         }.orEmpty()
 
-/** Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them. */
-internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? {
-    val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable) }
-    return knownNullness(nullness) ?: when {
+/**
+ * Whether the parameter of a method or a constructor takes `null` by its annotations, as Kotlin sees them.
+ *
+ * @param variable The variable of the method the parameter is of, whose bounds say it where the parameter does not
+ */
+internal fun annotationsAllowNull(executable: Executable, index: Int, variable: TypeVariable<*>? = null): Boolean? {
+    val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable.declaringClass) }
+    val ofBounds = variable?.let { annotationsOfBounds(executable, it) }.orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) }
+    return knownNullness(nullness) ?: knownNullness(ofBounds) ?: when {
         isNullMarked(executable) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
         nullness.any { !it.allowsNull } -> null
@@ -137,19 +174,27 @@ internal fun annotationsAllowNull(executable: Executable, index: Int): Boolean? 
 
 /**
  * Whether Kotlin types the result of a compiled method as nullable, by its annotations. The one of a Java method is of a platform
- * type where nothing says so, and a Kotlin function has the annotation too.
+ * type where nothing says so, and a Kotlin function has the annotation too. Kotlin declares the value of a map and of a reference
+ * nullable itself.
  */
 internal fun KotlinWriteContext.returnsNullable(owner: ClassTypeDef?, method: MethodDef): Boolean {
     val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
     return try {
         compiledExecutable(type, method.name, method.parameters.map { it.type })?.let { executable ->
-            knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable) })
+            (Map::class.java.isAssignableFrom(type) || Reference::class.java.isAssignableFrom(type)) && (executable as? Method)?.genericReturnType is TypeVariable<*>
+                || knownNullness(annotationsOfResult(executable).mapNotNull { nullnessOf(it, executable.declaringClass) }) == true
         } == true
     } catch (e: LinkageError) {
         // A type of a signature is not there
         false
+    } catch (e: TypeNotPresentException) {
+        false
     }
 }
+
+/** Whether an annotation that Kotlin knows says that a field of a compiled class can be null, or the annotations cannot be read. */
+internal fun isDeclaredNullable(type: Class<*>, fieldName: String): Boolean =
+    annotationsOfField(type, fieldName)?.let { annotations -> knownNullness(annotations.mapNotNull { nullnessOf(it, type) }) == true } ?: true
 
 /**
  * What an annotation says of a value.
@@ -163,8 +208,8 @@ private class Nullness(val allowsNull: Boolean, val known: Boolean)
 private fun knownNullness(nullness: List<Nullness>): Boolean? =
     nullness.filter { it.known }.let { known -> if (known.isEmpty()) null else known.all { it.allowsNull } }
 
-/** What an annotation of a method or a parameter says, or `null` where it is another one. */
-private fun nullnessOf(annotation: Annotation, executable: Executable): Nullness? {
+/** What an annotation of a method, a parameter or a field says, or `null` where it is another one. */
+private fun nullnessOf(annotation: Annotation, declaring: Class<*>): Nullness? {
     val name = nameOf(annotation)
     val allowsNull = when (name.substringAfterLast('.').substringAfterLast('$')) {
         in NULLABLE -> true
@@ -172,7 +217,7 @@ private fun nullnessOf(annotation: Annotation, executable: Executable): Nullness
         else -> null
     }
     // The `@NotNull` of a validated value says nothing of its type
-    return allowsNull?.takeUnless { !it && isConstraint(name, executable.declaringClass.classLoader) }
+    return allowsNull?.takeUnless { !it && isConstraint(name, declaring.classLoader) }
         ?.let { Nullness(it, name.substringBeforeLast('.', "") in KOTLIN_NULLNESS_PACKAGES) }
 }
 

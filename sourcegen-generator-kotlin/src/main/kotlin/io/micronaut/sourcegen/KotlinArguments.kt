@@ -462,8 +462,7 @@ private fun castSplits(value: ExpressionDef): Boolean =
     lastResult(value).let { it !is Switch && requiresCastOperandParentheses(unwrapCasts(it)) }
 
 private fun KotlinWriteContext.canBeNull(argument: Argument): Boolean = with(argument) {
-    value.type().isNullable || canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
-        || resultsInPlatformType(argument)
+    value.type().isNullable || canBeNull(value, methodDef, objectDef, scope)
 }
 
 private fun KotlinWriteContext.resultsInPlatformType(argument: Argument): Boolean =
@@ -538,10 +537,12 @@ private fun KotlinWriteContext.inferredVariableArgument(argument: Argument): Cod
     if (castTypes == null || vararg || parameterKind !is TypeDef.TypeVariable || fixedVariable) {
         return null
     }
+    val nullable = canBeNull(argument) && takesNull(argument) == true
     if (satisfiesBounds(argument)) {
-        assertedResult(argument, value, renderExpressionCode(objectDef, methodDef, scope, value))
+        assertedResult(argument, value,
+            renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable, takesNullable = nullable && isComposed(value)))
     } else {
-        renderCalleeCast(objectDef, methodDef, scope, value, castTypes)
+        renderCalleeCast(objectDef, methodDef, scope, value, castTypes, nullable)
     }
 }
 
@@ -617,14 +618,20 @@ private fun KotlinWriteContext.convertedArgument(argument: Argument): CodeBlock 
         && isByteOrShort(parameterType)) {
         CodeBlock.of("%L", converted.value)
     } else {
+        val takesNull = if (vararg) false else if (canBeNull(argument)) takesNull(argument) else null
         val rendered = renderExpressionCode(objectDef, methodDef, scope, converted,
-            acceptsNull = !vararg && call.sameArityTypes != null
-                && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
-                // Asserted, as the results of every other conditional of several types are
-                && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope),
-            takesNullable = false)
+            acceptsNull = takesNull ?: takesNullAsDeclared(argument),
+            takesNullable = takesNull == true && isComposed(value))
         assertedResult(argument, converted, rendered)
     }
+}
+
+/** Whether the parameter the call declares for an argument that is not known to be null takes one. */
+private fun KotlinWriteContext.takesNullAsDeclared(argument: Argument): Boolean = with(argument) {
+    call.sameArityTypes != null
+        && takesNull(call.owner, objectDef, call.methodName, call.sameArityTypes, index)
+        // Asserted where nothing tells whether the parameter takes null, as the results of several types are
+        && !retypesIntegerLiterals(resultsOf(value), valueType, methodDef, objectDef, scope)
 }
 
 /** The result of a call that can be null, asserted where the parameter takes none. */
@@ -656,7 +663,7 @@ private fun KotlinWriteContext.refusesNull(argument: Argument, result: Expressio
 }
 
 /** The class and the method a value is the result of. */
-private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTypeDef?, MethodDef>? = when (value) {
+internal fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTypeDef?, MethodDef>? = when (value) {
     is InvokeInstanceMethod -> ownerOf(objectDef, value.instance.type()) to value.method
     is InvokeStaticMethod -> value.classDef to value.method
     else -> null
@@ -668,7 +675,7 @@ private fun calleeOf(value: ExpressionDef, objectDef: ObjectDef?): Pair<ClassTyp
  *
  * @param nullable Whether the model says that the result can be null
  */
-private fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
+internal fun KotlinWriteContext.isTypedNullable(result: ExpressionDef, nullable: Boolean, objectDef: ObjectDef?): Boolean {
     val (owner, method) = calleeOf(result, objectDef) ?: return false
     return nullable && (returnsVariable(result, objectDef) || isKotlinClass(owner, generationScope.typeLookup()))
         || generationScope.definitionOf(owner, objectDef) == null && returnsNullable(owner, method)
@@ -697,9 +704,10 @@ private fun KotlinWriteContext.renderCalleeCast(
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     value: ExpressionDef,
-    castTypes: List<TypeDef>
+    castTypes: List<TypeDef>,
+    nullable: Boolean = false
 ): CodeBlock {
-    var operand = renderExpressionCode(objectDef, methodDef, scope, value)
+    var operand = renderExpressionCode(objectDef, methodDef, scope, value, acceptsNull = nullable)
     val bounds = castTypes.filter { it != TypeDef.OBJECT }.ifEmpty { castTypes }
     val stable = stableName(value)
     if (bounds.size > 1) {
@@ -729,8 +737,11 @@ private fun KotlinWriteContext.renderCalleeCast(
     if (requiresCastOperandParentheses(unwrapCasts(value))) {
         operand = addParentheses(operand)
     }
-    return CodeBlock.of(AS_FORMAT, operand, asStarProjected(bounds.first(), objectDef))
+    return CodeBlock.of(AS_FORMAT, operand, asStarProjected(bounds.first(), objectDef).let { if (nullable) it.copy(nullable = true) else it })
 }
+
+/** Whether a value is a conditional or a switch, also a cast one. */
+private fun isComposed(value: ExpressionDef): Boolean = resultsOf(unwrapCasts(value)).isNotEmpty()
 
 /**
  * A value converted to an array of a variable of several bounds, by a generic helper of an anonymous object,
@@ -781,7 +792,7 @@ internal fun smartCastKey(value: ExpressionDef): String? = stableName(value) ?: 
 /**
  * The name of a parameter or a local, which Kotlin smart casts, or `null` for another value.
  */
-private fun stableName(value: ExpressionDef): String? = when (val operand = withoutUnwrittenCasts(value)) {
+internal fun stableName(value: ExpressionDef): String? = when (val operand = withoutUnwrittenCasts(value)) {
     is VariableDef.MethodParameter -> operand.name
     is VariableDef.Local -> operand.name
     else -> null

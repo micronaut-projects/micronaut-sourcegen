@@ -642,6 +642,29 @@ class ArgumentOverloadTest {
         }
     }
 
+    /** Nor need the type of another field, and nothing is known of a class whose file is not there. */
+    @Test
+    fun missingTypeOfAFieldIsNotRead() {
+        val sources = mapOf("Missing" to "public class Missing {}",
+            "Owner" to """public class Owner {
+                public Missing missing;
+                @org.jspecify.annotations.Nullable public String nullable;
+                public String text;
+            }""",
+            "Heir" to "public class Heir extends Owner {}")
+        withCompiledJava(sources) { directory, loader ->
+            Files.delete(directory.resolve("Missing.class"))
+            for (name in listOf("Owner", "Heir")) {
+                val type = loader.loadClass(name)
+                assertEquals(listOf(true, false), listOf("nullable", "text").map { isDeclaredNullable(type, it) }, name)
+            }
+            // The class can hide the field of its supertype
+            val heir = loader.loadClass("Heir")
+            Files.delete(directory.resolve("Heir.class"))
+            assertEquals(true, isDeclaredNullable(heir, "text"))
+        }
+    }
+
     private fun withCompiledJava(sources: Map<String, String>, action: (Path, ClassLoader) -> Unit) {
         val directory = Files.createTempDirectory("sourcegen-java")
         try {

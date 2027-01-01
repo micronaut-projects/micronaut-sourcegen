@@ -30,6 +30,7 @@ import org.jspecify.annotations.Nullable
  */
 
 private val NUMBER = ClassName("kotlin", "Number")
+private val OPTIONAL = ClassName("java.util", "Optional")
 
 /**
  * A value written to a parameter, a return, a local or a field of the type, converted to it as the bytecode
@@ -150,8 +151,9 @@ internal fun KotlinWriteContext.renderExpressionCode(
     is Constant -> renderConstantExpression(expressionDef, methodDef, scope)
     is And -> renderAnd(objectDef, methodDef, scope, expressionDef)
     is Or -> renderOr(objectDef, methodDef, scope, expressionDef)
-    is IfElse -> renderIfElse(objectDef, methodDef, scope, expressionDef, acceptsNull, takesNullable)
-    is Switch -> renderSwitchExpression(objectDef, methodDef, scope, expressionDef, takesNullable)
+    // The null of a box is unboxed to a primitive, which throws
+    is IfElse -> renderIfElse(objectDef, methodDef, scope, expressionDef, acceptsNull && !isPrimitiveType(expressionDef.type), takesNullable && !isPrimitiveType(expressionDef.type))
+    is Switch -> renderSwitchExpression(objectDef, methodDef, scope, expressionDef, takesNullable && !isPrimitiveType(expressionDef.type))
     is SwitchYieldCase -> renderSwitchYieldCase(objectDef, methodDef, scope, expressionDef, false)
     is IsNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, true)
     is IsNotNull -> renderNullCheck(objectDef, methodDef, scope, expressionDef.expression, false)
@@ -187,12 +189,16 @@ private fun KotlinWriteContext.renderInvokeInstanceMethod(
     if (expressionDef.method.isConstructor) {
         codeBuilder.add(renderExpressionCode(objectDef, methodDef, scope, expressionDef.instance))
     } else {
-        val target = renderCallTarget(objectDef, methodDef, expressionDef,
-            renderReceiver(objectDef, methodDef, scope, expressionDef.instance), acceptsNull)
+        // An argument that has an effect or can fail is evaluated before the call throws for a receiver that is null
+        val unasserted = !expressionDef.values.indices.all { isInertArgument(expressionDef, it) }
+            && canBeNullReceiver(objectDef, methodDef, scope, expressionDef.instance)
+        val receiver = if (unasserted) renderExpressionCode(objectDef, methodDef, scope, expressionDef.instance, acceptsNull = true)
+            else renderReceiver(objectDef, methodDef, scope, expressionDef.instance)
+        val target = renderCallTarget(objectDef, methodDef, expressionDef, if (unasserted) castOperand(expressionDef.instance, receiver) else receiver, acceptsNull)
         if (target.complete) {
             return target.instance
         }
-        codeBuilder.add(target.instance)
+        codeBuilder.add(if (unasserted) renderUnassertedReceiver(objectDef, methodDef, scope, expressionDef.instance, receiver, target.castType) else target.instance)
         if (expressionDef.instance is InvokeInstanceMethod) {
             codeBuilder.add("\n")
         }
@@ -224,11 +230,59 @@ private fun KotlinWriteContext.renderReceiver(
     return if (resultsInNull(instance)) receiver.toBuilder().add("!!").build() else receiver
 }
 
+/** Whether what a method is called on can be null, or what a cast of it is of: nothing tells for the result of a Java method. */
+private fun KotlinWriteContext.canBeNullReceiver(objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope, instance: ExpressionDef): Boolean {
+    val operand = unwrapCasts(instance)
+    return (isNullableReceiver(instance) || canBeNull(operand, methodDef, objectDef, scope)) && !isPrimitiveType(operand.type()) && !isKnownNotNull(operand, scope)
+}
+
+/**
+ * Whether Kotlin calls a method on a value that can be null as it is: on one of a platform type, which is a result or a field of
+ * a Java class where no annotation says that it can be, and on an element of an array.
+ */
+private fun KotlinWriteContext.isOfUnknownNullness(objectDef: ObjectDef?, methodDef: MethodDef, scope: KotlinRenderScope, value: ExpressionDef): Boolean {
+    val nullable = value.type().isNullable
+    val (owner, fieldName) = when (value) {
+        is ArrayElement -> return !nullable
+        is VariableDef.Field -> value.declaringType to value.name
+        is VariableDef.StaticField -> value.ownerType to value.name
+        else -> calleeOf(value, objectDef)?.first to null
+    }
+    val type = loadedClass(owner ?: return false, generationScope.typeLookup()) ?: return false
+    return isOfPlatformType(value, objectDef) && !isMaybeNull(objectDef, methodDef, value, scope)
+        && !(if (fieldName != null) nullable || isDeclaredNullable(type, fieldName) else isTypedNullable(value, nullable, objectDef))
+}
+
+/**
+ * A receiver that can be null, passed through a Java method whose result Kotlin does not know the nullness of: an assertion
+ * would throw before the arguments are evaluated, the call throws after them. One that no cast asserts is called as it is.
+ */
+private fun KotlinWriteContext.renderUnassertedReceiver(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    instance: ExpressionDef,
+    receiver: CodeBlock,
+    castType: CodeBlock?
+): CodeBlock {
+    // Kotlin compares a box as the primitive, whatever it knows of its nullness. Any other type it infers, with its arguments, but
+    // for the one of a null
+    val type = castType ?: KotlinConversions.unboxed(receiverTypeOf(instance, methodDef, objectDef))?.let { CodeBlock.of("%L", it.wrapperType().name) }
+        ?: if (anyResult(instance) { !isNullLiteral(it) }) null else CodeBlock.of("%T", asType(instance.type(), objectDef, methodDef).copy(nullable = false))
+    if (type == null && isOfUnknownNullness(objectDef, methodDef, scope, withoutUnwrittenCasts(instance))) {
+        return if (requiresMethodCallTargetParentheses(instance)) addParentheses(receiver) else receiver
+    }
+    val nullable = if (type == null) receiver else CodeBlock.of("%L as %L?", castOperand(instance, receiver), type)
+    return CodeBlock.of("%T.ofNullable(%L).orElse(null)", OPTIONAL, nullable)
+}
+
 /**
  * The receiver of an instance call and the name of the method called on it, or, where [complete], the whole call:
  * a Java method Kotlin maps to a property or a conversion.
+ *
+ * @property castType The type the receiver is cast to, which declares the method
  */
-private class CallTarget(val instance: CodeBlock, val methodName: String, val complete: Boolean = false)
+private class CallTarget(val instance: CodeBlock, val methodName: String, val complete: Boolean = false, val castType: CodeBlock? = null)
 
 private fun KotlinWriteContext.renderCallTarget(
     objectDef: ObjectDef?,
@@ -253,7 +307,7 @@ private fun KotlinWriteContext.renderCallTarget(
     if (mapped.complete) {
         return mapped
     }
-    return CallTarget(castToMutableCollection(objectDef, methodDef, expressionDef, receiverType, mapped.instance), mapped.methodName)
+    return castToMutableCollection(objectDef, methodDef, expressionDef, receiverType, mapped)
 }
 
 /**
@@ -303,7 +357,8 @@ private fun mapJavaCall(
             } else {
                 CodeBlock.of("%L.%N", instanceExp, mapped.name)
             }, methodName, true)
-            is KotlinJavaMappings.MappedCall.ThroughJavaType -> CallTarget(CodeBlock.of("(%L as %L)", instanceExp, mapped.type), methodName)
+            is KotlinJavaMappings.MappedCall.ThroughJavaType -> CallTarget(CodeBlock.of("(%L as %L)", instanceExp, mapped.type), methodName,
+                castType = CodeBlock.of("%L", mapped.type))
             else -> CallTarget(instanceExp, methodName)
         }
     }
@@ -315,16 +370,16 @@ private fun KotlinWriteContext.castToMutableCollection(
     methodDef: MethodDef,
     expressionDef: InvokeInstanceMethod,
     receiverType: TypeDef,
-    instanceExp: CodeBlock
-): CodeBlock {
+    target: CallTarget
+): CallTarget {
     val mutable = ((receiverType as? ClassTypeDef.Parameterized)?.rawType ?: receiverType as? ClassTypeDef)
         ?.let { KotlinJavaMappings.mutableCollectionFor(it.name, expressionDef.method.name) }
-        ?: return instanceExp
+        ?: return target
     val arguments = (receiverType as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty()
     val mutableType = ClassName("kotlin.collections", mutable).let { raw ->
         if (arguments.isEmpty()) raw else raw.parameterizedBy(arguments.map { asType(it, objectDef, methodDef) })
     }
-    return CodeBlock.of(CAST_FORMAT, instanceExp, mutableType)
+    return CallTarget(CodeBlock.of(CAST_FORMAT, target.instance, mutableType), target.methodName, castType = CodeBlock.of("%T", mutableType))
 }
 
 private fun KotlinWriteContext.renderGetPropertyValue(
@@ -463,7 +518,7 @@ internal fun KotlinWriteContext.appendConversion(
 /**
  * A value cast where null is taken: the null passes the cast, as it does in Java. It is a variable Kotlin holds null in,
  * where the model types it not null. Where a nullable type is taken, it is also one that can be null whatever its type:
- * a variable of a type parameter, an element of an array, the result of a method or a conditional.
+ * a variable of a type parameter, a field of a compiled class, an element of an array, the result of a method or a conditional.
  */
 private fun KotlinWriteContext.renderNullPassingCast(
     objectDef: ObjectDef?,
@@ -477,7 +532,7 @@ private fun KotlinWriteContext.renderNullPassingCast(
         return null
     }
     val raw = renderExpressionCode(objectDef, methodDef, scope, exp, acceptsNull = true)
-    val maybeNull = takesNullable && (exp !is VariableDef || TypeHierarchy.unwrap(exp.type()) is TypeDef.TypeVariable)
+    val maybeNull = takesNullable && (exp !is VariableDef || TypeHierarchy.unwrap(exp.type()) is TypeDef.TypeVariable || isOfPlatformType(exp, objectDef))
     if (!maybeNull && raw.toString() == renderExpressionCode(objectDef, methodDef, scope, exp, castType).toString()) {
         return null
     }
@@ -495,7 +550,7 @@ private fun KotlinWriteContext.renderAnd(
     return CodeBlock.builder()
         .add(renderAndConditionOperand(objectDef, methodDef, scope, expressionDef.left))
         .add(" && ")
-        .add(renderAndConditionOperand(objectDef, methodDef, scope, expressionDef.right))
+        .add(scope.whereNotNull(notNullWhen(expressionDef.left, true)) { renderAndConditionOperand(objectDef, methodDef, scope, expressionDef.right) })
         .build()
 }
 
@@ -508,7 +563,7 @@ private fun KotlinWriteContext.renderOr(
     return CodeBlock.builder()
         .add(renderCondition(objectDef, methodDef, scope, expressionDef.left))
         .add(" || ")
-        .add(renderCondition(objectDef, methodDef, scope, expressionDef.right))
+        .add(scope.whereNotNull(notNullWhen(expressionDef.left, false)) { renderCondition(objectDef, methodDef, scope, expressionDef.right) })
         .build()
 }
 
@@ -532,11 +587,15 @@ private fun KotlinWriteContext.renderIfElse(
             )
         )
         .add(") ")
-        .add(renderConditionalBranch(objectDef, methodDef, scope, expressionDef.ifExpression, expressionDef.elseExpression,
-            expressionDef.type(), acceptsNull, takesNullable))
+        .add(scope.whereNotNull(notNullWhen(expressionDef.condition, true)) {
+            renderConditionalBranch(objectDef, methodDef, scope, expressionDef.ifExpression, expressionDef.elseExpression,
+                expressionDef.type(), acceptsNull, takesNullable)
+        })
         .add(" else ")
-        .add(renderConditionalBranch(objectDef, methodDef, scope, expressionDef.elseExpression, expressionDef.ifExpression,
-            expressionDef.type(), acceptsNull, takesNullable))
+        .add(scope.whereNotNull(notNullWhen(expressionDef.condition, false)) {
+            renderConditionalBranch(objectDef, methodDef, scope, expressionDef.elseExpression, expressionDef.ifExpression,
+                expressionDef.type(), acceptsNull, takesNullable)
+        })
         .build()
 }
 
@@ -558,9 +617,6 @@ private fun KotlinWriteContext.renderConditionalBranch(
 ): CodeBlock {
     val targetType = TypeHierarchy.unwrap(type)
     val branchType = TypeHierarchy.unwrap(branch.type())
-    if (isNullLiteral(branch) && targetType is TypeDef.Primitive) {
-        return CodeBlock.of("null!!")
-    }
     if (targetType !is TypeDef.Primitive && boxedNumericConversion(targetType, branch) != null) {
         // A number or a char of another type is converted to the box of the conditional's
         return renderExpressionCode(objectDef, methodDef, scope, branch.cast(type))
@@ -575,11 +631,12 @@ private fun KotlinWriteContext.renderConditionalBranch(
         return renderExpressionCode(objectDef, methodDef, scope, KotlinConversions.coerce(branch, TypeDef.Primitive.INT))
     }
     if (castsBranch(branch, targetType)) {
-        return renderBranchCast(objectDef, methodDef, scope, branch, branchType, type)
+        return renderBranchCast(objectDef, methodDef, scope, branch, type, takesNullable)
     }
     val converted = KotlinConversions.coerce(branch, type)
-    return typedResult(objectDef, methodDef, scope, converted,
-        renderExpressionCode(objectDef, methodDef, scope, converted, type, acceptsNull, takesNullable), type, acceptsNull,
+    val rendered = if (targetType is TypeDef.Primitive) renderResult(objectDef, methodDef, scope, converted, type, false)
+        else renderExpressionCode(objectDef, methodDef, scope, converted, type, acceptsNull, takesNullable)
+    return typedResult(objectDef, methodDef, scope, converted, rendered, type, acceptsNull,
         retypesIntegerLiterals(listOf(branch, otherBranch), type, methodDef, objectDef, scope))
 }
 
@@ -628,19 +685,41 @@ private fun promotedToInt(branchType: TypeDef, targetType: TypeDef, otherBranch:
         && (branchType == TypeDef.Primitive.BYTE || branchType == TypeDef.Primitive.SHORT || branchType == TypeDef.Primitive.CHAR)
         && TypeHierarchy.unwrap(otherBranch.type()) != branchType
 
-/** A branch cast to the conditional's type: a value Kotlin types as nullable stays nullable, the null passes the cast, as it does in Java. */
+/**
+ * A branch cast to the conditional's type: a value Kotlin types as nullable stays nullable, the null passes the cast, as it
+ * does in Java. So does one that can be null whatever its type, where a nullable type is taken.
+ */
 private fun KotlinWriteContext.renderBranchCast(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     branch: ExpressionDef,
-    branchType: TypeDef,
-    type: TypeDef
+    type: TypeDef,
+    takesNullable: Boolean
 ): CodeBlock {
-    val nullable = branchType !is TypeDef.Primitive && (branchType.isNullable || KotlinConversions.unboxed(branchType) != null)
+    val branchType = TypeHierarchy.unwrap(branch.type())
+    val nullable = branchType !is TypeDef.Primitive && (branchType.isNullable || KotlinConversions.unboxed(branchType) != null
+        || takesNullable && canBeNull(branch, methodDef, objectDef, scope))
     val rendered = renderExpressionCode(objectDef, methodDef, scope, branch, acceptsNull = nullable)
     val operand = castOperand(branch, rendered)
     return CodeBlock.of(AS_FORMAT, operand, asType(type, objectDef, methodDef).let { if (nullable) it.copy(nullable = true) else it })
+}
+
+/** A result of a conditional, a switch or a case that yields. The null of a box is unboxed to a primitive, which throws. */
+internal fun KotlinWriteContext.renderResult(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    result: ExpressionDef?,
+    type: TypeDef,
+    takesNullable: Boolean
+): CodeBlock = when {
+    !isPrimitiveType(type) -> renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = takesNullable)
+    result != null && canBeNull(result, methodDef, objectDef, scope) -> {
+        val rendered = renderExpressionCode(objectDef, methodDef, scope, result, acceptsNull = true)
+        CodeBlock.of("%L!!", if (requiresMethodCallTargetParentheses(result)) addParentheses(rendered) else rendered)
+    }
+    else -> renderExpressionCode(objectDef, methodDef, scope, result, type)
 }
 
 private fun KotlinWriteContext.renderSwitchExpression(
@@ -653,8 +732,8 @@ private fun KotlinWriteContext.renderSwitchExpression(
     val typesLiterals = retypesIntegerLiterals(resultsOf(expressionDef), expressionDef.type, methodDef, objectDef, scope)
     val renderResult = { result: ExpressionDef ->
         val converted = KotlinConversions.coerce(result, expressionDef.type)
-        val rendered = if (converted is SwitchYieldCase) renderSwitchYieldCase(objectDef, methodDef, scope, converted, true, typesLiterals)
-            else renderExpressionCode(objectDef, methodDef, scope, converted, acceptsNull = takesNullable)
+        val rendered = if (converted is SwitchYieldCase) renderSwitchYieldCase(objectDef, methodDef, scope, converted, true, typesLiterals, takesNullable)
+            else renderResult(objectDef, methodDef, scope, converted, expressionDef.type, takesNullable)
         typedResult(objectDef, methodDef, scope, converted, rendered, expressionDef.type, takesNullable, typesLiterals)
     }
     val builder: CodeBlock.Builder = CodeBlock.builder()
@@ -693,6 +772,7 @@ internal fun yieldsFromLambda(yieldCase: SwitchYieldCase): Boolean {
  *
  * @param asCase        Whether it is written as the case itself. A block is no value elsewhere, as where the case is converted
  * @param typesLiterals Whether another result of the switch gives an integer literal the case yields its type
+ * @param takesNullable Whether the switch is written where Kotlin takes `null`
  */
 private fun KotlinWriteContext.renderSwitchYieldCase(
     objectDef: ObjectDef?,
@@ -700,7 +780,8 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     scope: KotlinRenderScope,
     expressionDef: SwitchYieldCase,
     asCase: Boolean,
-    typesLiterals: Boolean = false
+    typesLiterals: Boolean = false,
+    takesNullable: Boolean = false
 ): CodeBlock {
     val builder: CodeBlock.Builder = CodeBlock.builder()
     val statement = expressionDef.statement
@@ -710,6 +791,7 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     val rest: List<StatementDef> = flatten.subList(0, flatten.size - 1)
     val caseScope = scope.nested(null)
     caseScope.returnType = expressionDef.type
+    caseScope.yieldsNullable = takesNullable && !isPrimitiveType(expressionDef.type) && yieldedBy(expressionDef).any { canBeNull(it, methodDef, objectDef, caseScope) }
     if (!yieldsFromLambda(expressionDef)) {
         // Qualified: a member function named run would be resolved first
         builder.add(if (asCase) "{\n" else "kotlin.run {\n")
@@ -748,7 +830,7 @@ private fun KotlinWriteContext.renderYieldingLambda(
         || retypesIntegerLiterals(literals, expressionDef.type, methodDef, objectDef, caseScope)) {
         // Typed as the model has it, and not by the literals it returns
         val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
-        val nullable = returned.any { isNullLiteral(it) } || literals.any { canBeNullLiteral(it) }
+        val nullable = caseScope.yieldsNullable || returned.any { isNullLiteral(it) } || literals.any { canBeNullLiteral(it) }
         builder.add("kotlin.run<%T> %L@{\n", if (nullable) type.copy(nullable = true) else type, label)
     } else {
         builder.add("kotlin.run %L@{\n", label)
@@ -1079,15 +1161,7 @@ private fun KotlinWriteContext.captureCopies(
     if (captured.isEmpty()) {
         return emptyMap()
     }
-    val assigned = HashSet<String>()
-    val bodies = enclosingFunctions.flatMap { it.statements } + methodDef.statements + lambda.implementation.statements
-    bodies.forEach { body ->
-        forEachStatement(body) { statement ->
-            if (statement is Assign) {
-                assigned.add(statement.variable.name)
-            }
-        }
-    }
+    val assigned = (enclosingFunctions + methodDef + lambda.implementation).flatMap { assignedLocals(it) }.toSet()
     val copies = LinkedHashMap<String, String>()
     captured.filter { it in assigned }.forEach { name ->
         val copy = scope.allocate(name)
@@ -1599,7 +1673,7 @@ internal fun KotlinWriteContext.renderVariable(
     }
     if (variableDef is VariableDef.Local) {
         // A local declared nullable where the model's type is not: asserted where Kotlin needs a value
-        return CodeBlock.of(if (!raw && scope.isNullableLocal(variableDef.name)) "%N!!" else "%N", scope.resolveLocal(variableDef.name))
+        return CodeBlock.of(if (!raw && scope.isNullableLocal(variableDef.name) == true) "%N!!" else "%N", scope.resolveLocal(variableDef.name))
     }
     if (variableDef is VariableDef.Super) {
         return renderSuper(objectDef, variableDef)

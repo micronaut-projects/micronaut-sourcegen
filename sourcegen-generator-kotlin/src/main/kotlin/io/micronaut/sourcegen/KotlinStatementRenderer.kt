@@ -120,9 +120,10 @@ internal fun KotlinWriteContext.renderStatementCodeBlock(
         builder.add(renderExpressionCode(objectDef, methodDef, scope, statementDef.condition))
         builder.add(") {\n")
         builder.indent()
-        builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.statement, tailPosition))
+        builder.add(renderBranch(objectDef, methodDef, scope, statementDef.statement, tailPosition, notNullWhen(statementDef.condition, true)))
         builder.unindent()
         builder.add("}\n")
+        scope.markNotNull(notNullAfter(statementDef))
         return builder.build()
     }
     if (statementDef is StatementDef.IfElse) {
@@ -131,13 +132,14 @@ internal fun KotlinWriteContext.renderStatementCodeBlock(
         builder.add(renderExpressionCode(objectDef, methodDef, scope, statementDef.condition))
         builder.add(") {\n")
         builder.indent()
-        builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.statement, tailPosition))
+        builder.add(renderBranch(objectDef, methodDef, scope, statementDef.statement, tailPosition, notNullWhen(statementDef.condition, true)))
         builder.unindent()
         builder.add("} else {\n")
         builder.indent()
-        builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.elseStatement, tailPosition))
+        builder.add(renderBranch(objectDef, methodDef, scope, statementDef.elseStatement, tailPosition, notNullWhen(statementDef.condition, false)))
         builder.unindent()
         builder.add("}\n")
+        scope.markNotNull(notNullAfter(statementDef))
         return builder.build()
     }
     if (statementDef is StatementDef.Switch) {
@@ -150,7 +152,7 @@ internal fun KotlinWriteContext.renderStatementCodeBlock(
         builder.add(renderExpressionCode(objectDef, methodDef, scope, statementDef.expression))
         builder.add(") {\n")
         builder.indent()
-        builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.statement))
+        builder.add(renderBranch(objectDef, methodDef, scope, statementDef.statement, false, notNullWhen(statementDef.expression, true)))
         builder.unindent()
         builder.add("}\n")
         return builder.build()
@@ -162,6 +164,20 @@ internal fun KotlinWriteContext.renderStatementCodeBlock(
         .addStatement("%L", renderStatement(objectDef, methodDef, scope, statementDef))
         .build()
 }
+
+/**
+ * The statement of a branch, a loop or a case, which need not be reached.
+ *
+ * @param notNull The variables that are not null in it, by its condition
+ */
+private fun KotlinWriteContext.renderBranch(
+    objectDef: @Nullable ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    statementDef: StatementDef?,
+    tailPosition: Boolean,
+    notNull: Set<String> = emptySet()
+): CodeBlock = scope.whereNotNull(notNull) { renderStatementCodeBlock(objectDef, methodDef, scope, statementDef, tailPosition) }
 
 private fun KotlinWriteContext.renderMultiStatement(
     objectDef: @Nullable ObjectDef?,
@@ -226,7 +242,7 @@ private fun KotlinWriteContext.renderTry(
     val builder: CodeBlock.Builder = CodeBlock.builder()
     builder.add("try {\n")
     builder.indent()
-    builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.statement(), tailPosition))
+    builder.add(renderBranch(objectDef, methodDef, scope, statementDef.statement(), tailPosition))
     builder.unindent()
     for (aCatch in statementDef.catches()) {
         // Kotlin warns about shadowing, so a nested catch gets a name of its own
@@ -269,14 +285,14 @@ private fun KotlinWriteContext.renderSwitchStatement(
             KotlinConversions.coerceSwitchKey(key, statementDef.expression.type()) as? Constant ?: key, methodDef, scope))
         builder.add("-> {\n")
         builder.indent()
-        builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statement, tailPosition))
+        builder.add(renderBranch(objectDef, methodDef, scope, statement, tailPosition))
         builder.unindent()
         builder.add("}\n")
     }
     if (statementDef.defaultCase != null) {
         builder.add("else -> {\n")
         builder.indent()
-        builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.defaultCase, tailPosition))
+        builder.add(renderBranch(objectDef, methodDef, scope, statementDef.defaultCase, tailPosition))
         builder.unindent()
         builder.add("}\n")
     } else if (isEnumOrBoolean(statementDef.expression.type(), statementDef.cases.keys)) {
@@ -357,11 +373,13 @@ private fun KotlinWriteContext.renderReturn(
     if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) {
         returned = returned.cast(returnType)
     }
-    return CodeBlock.builder()
-        .add(if (scope.returnLabel == null) "return " else "return@${scope.returnLabel} ")
-        .add(renderAssigned(objectDef, methodDef, scope, returned, returnType, scope.returnType == null
-            && enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)))
-        .build()
+    val rendered = when {
+        scope.returnType == null -> renderAssigned(objectDef, methodDef, scope, returned, returnType,
+            enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef))
+        isPrimitiveType(returnType) -> renderResult(objectDef, methodDef, scope, KotlinConversions.coerce(returned, returnType), returnType, false)
+        else -> renderAssigned(objectDef, methodDef, scope, returned, returnType, scope.yieldsNullable)
+    }
+    return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", rendered)
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(
@@ -398,8 +416,8 @@ internal fun KotlinWriteContext.renderYield(
     if (statementDef is StatementDef.Return) {
         // The value of the branch is its last expression: a `return` would leave the function
         val result = statementDef.expression?.let { KotlinConversions.coerce(it, type) }
-        val rendered = renderExpressionCode(objectDef, methodDef, scope, result)
-        builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, typesLiterals = typesLiterals))
+        val rendered = renderResult(objectDef, methodDef, scope, result, type, scope.yieldsNullable)
+        builder.addStatement("%L", if (result == null) rendered else typedResult(objectDef, methodDef, scope, result, rendered, type, scope.yieldsNullable, typesLiterals))
     } else {
         throw java.lang.IllegalStateException("The last statement of SwitchYieldCase should be a return. Found: $statementDef")
     }

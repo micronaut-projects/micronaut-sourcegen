@@ -169,6 +169,19 @@ internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: M
 internal fun KotlinWriteContext.nullableLocals(method: MethodDef): Set<String> =
     nullableLocalsCache.getOrPut(method) { computeNullableLocals(method) }
 
+/** The locals the statements of a function assign after they are declared, those of its lambdas and cases among them. */
+internal fun KotlinWriteContext.assignedLocals(method: MethodDef): Set<String> = assignedLocalsCache.getOrPut(method) {
+    val assigned = HashSet<String>()
+    method.statements.forEach { body ->
+        forEachStatement(body) { statement ->
+            if (statement is Assign) {
+                assigned.add(statement.variable.name)
+            }
+        }
+    }
+    assigned
+}
+
 private fun KotlinWriteContext.computeNullableLocals(method: MethodDef): Set<String> {
     val result = LinkedHashSet<String>()
     method.statements.forEach { body ->
@@ -204,6 +217,9 @@ private fun holdsNullLiteral(expression: ExpressionDef): Boolean = when (val val
  * where Kotlin needs a value, as it is where it takes `null`.
  */
 internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: MethodDef?, expression: ExpressionDef, scope: KotlinRenderScope? = null): Boolean {
+    if (isPrimitiveType(expression.type())) {
+        return false
+    }
     var value = expression
     // A cast the source does not write keeps the value as it is
     while (value is Cast && (value.type == value.expressionDef.type() || value.type == TypeDef.OBJECT)) {
@@ -226,15 +242,22 @@ internal fun KotlinWriteContext.isMaybeNull(objectDef: ObjectDef?, method: Metho
         is IfElse -> isMaybeNull(objectDef, method, value.ifExpression, scope) || isMaybeNull(objectDef, method, value.elseExpression, scope)
         is Switch -> value.cases.values.any { isMaybeNull(objectDef, method, it, scope) }
             || value.defaultCase?.let { isMaybeNull(objectDef, method, it, scope) } == true
+        is SwitchYieldCase -> yieldedBy(value).any { isMaybeNull(objectDef, method, it, scope) }
         else -> false
     }
 }
+
+/** Whether a value can be null, by its type or the one of a result, or though Kotlin does not know of it. */
+internal fun KotlinWriteContext.canBeNull(value: ExpressionDef, methodDef: MethodDef, objectDef: ObjectDef?, scope: KotlinRenderScope): Boolean =
+    !isPrimitiveType(value.type()) && (canBeNullLiteral(value) || isMaybeNull(objectDef, methodDef, value, scope)
+        || anyResult(value) { it.type().isNullable || isOfPlatformType(withoutUnwrittenCasts(it), objectDef)
+            || it is Cast && !isPrimitiveType(it.type) && canBeNull(it.expressionDef, methodDef, objectDef, scope) })
 
 /**
  * Whether a value can be null though Kotlin does not type it as nullable: a result or a field of a compiled class, and an
  * element of an array.
  */
-internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !value.type().isPrimitive && when (value) {
+internal fun KotlinWriteContext.isOfPlatformType(value: ExpressionDef, objectDef: ObjectDef?): Boolean = !isPrimitiveType(value.type()) && when (value) {
     is InvokeInstanceMethod -> !value.method.isConstructor && generationScope.definitionOf(ownerOf(objectDef, value.instance.type()), objectDef) == null
     is InvokeStaticMethod -> generationScope.definitionOf(value.classDef, objectDef) == null
     is VariableDef.Field -> value.declaringType != TypeDef.THIS
@@ -499,11 +522,62 @@ internal fun resultsOf(value: ExpressionDef): List<ExpressionDef> = when (value)
 
 /** Whether a value is a conditional or a switch that results in `null`, also in a nested one. */
 internal fun resultsInNull(value: ExpressionDef): Boolean = withoutUnwrittenCasts(value).let { conditional ->
-    !conditional.type().isPrimitive && resultsOf(conditional).any(::canBeNullLiteral)
+    !isPrimitiveType(conditional.type()) && resultsOf(conditional).any(::canBeNullLiteral)
 }
 
 /** Whether the receiver of a method reference can be null, by its type or by one of its results. */
 internal fun isNullableReceiver(instance: ExpressionDef): Boolean = instance.type().isNullable || resultsInNull(instance)
+
+/** Whether Kotlin knows that a value is not null where it is written: a parameter or a local that is assigned once, by a condition. */
+internal fun KotlinWriteContext.isKnownNotNull(value: ExpressionDef, scope: KotlinRenderScope): Boolean {
+    val name = stableName(value) ?: return false
+    return scope.isNotNull(name) && enclosingFunctions.none { name in assignedLocals(it) }
+}
+
+/** The parameters and locals that are not null where a condition has the outcome. The casts of one, and of what it checks, are not written. */
+internal fun notNullWhen(condition: ExpressionDef, outcome: Boolean): Set<String> = when (condition) {
+    is Cast -> notNullWhen(condition.expressionDef, outcome)
+    is IsNull -> if (outcome) emptySet() else setOfNotNull(stableName(unwrapCasts(condition.expression)))
+    is IsNotNull -> if (outcome) setOfNotNull(stableName(unwrapCasts(condition.expression))) else emptySet()
+    is And -> if (outcome) notNullWhen(condition.left, true) + notNullWhen(condition.right, true) else emptySet()
+    is Or -> if (outcome) emptySet() else notNullWhen(condition.left, false) + notNullWhen(condition.right, false)
+    is IsTrue -> notNullWhen(condition.expression, outcome)
+    is IsFalse -> notNullWhen(condition.expression, !outcome)
+    else -> emptySet()
+}
+
+/** The parameters and locals that are not null after a statement, as it does not complete where they are. */
+internal fun notNullAfter(statement: StatementDef): Set<String> = when (statement) {
+    is StatementDef.If -> if (Completion.KOTLIN.cannotCompleteNormally(statement.statement)) notNullWhen(statement.condition, false) else emptySet()
+    is StatementDef.IfElse -> when {
+        Completion.KOTLIN.cannotCompleteNormally(statement.statement) -> notNullWhen(statement.condition, false)
+        Completion.KOTLIN.cannotCompleteNormally(statement.elseStatement) -> notNullWhen(statement.condition, true)
+        else -> emptySet()
+    }
+    else -> emptySet()
+}
+
+/** Whether evaluating an argument has no effect and does not fail, nor may a cast to the type of the parameter. */
+internal fun isInertArgument(call: InvokeInstanceMethod, index: Int): Boolean {
+    val value = call.values[index]
+    val type = value.type()
+    val parameter = call.method.parameters.getOrNull(index)?.type
+    val isCast = parameter != null && parameter != TypeDef.OBJECT
+        && (type == TypeDef.OBJECT || type is TypeDef.TypeVariable || type is TypeDef.Array && type != parameter || narrowsSupertypeConstant(parameter, value)
+        // The method of a Number, which a class of its own overrides
+        || parameter.isPrimitive && primitiveOf(type) == null)
+    return isInert(value) && (!isCast || isNullLiteral(value))
+}
+
+/** Whether evaluating a value has no effect and does not fail, but for a `null`: nothing tells when it is evaluated. */
+internal fun isInert(value: ExpressionDef): Boolean = when (value) {
+    is Constant, is VariableDef.This, is VariableDef.Super, is VariableDef.Local, is VariableDef.MethodParameter, is Lambda -> true
+    // An instance of another type is cast to the one that declares the field
+    is VariableDef.Field -> isInert(value.instance) && (value.instance is VariableDef.This || value.instance.type() == value.declaringType)
+    // A cast of a primitive converts it, or boxes it where the type is one of its box
+    is Cast -> isInert(value.expressionDef) && (value.type == TypeDef.OBJECT || isPrimitiveType(value.expressionDef.type()) && !castCanFail(value))
+    else -> false
+}
 
 /** Whether a value is `null`, or a conditional or a switch one of whose results is, also of a nested one. */
 internal fun canBeNullLiteral(value: ExpressionDef): Boolean =
