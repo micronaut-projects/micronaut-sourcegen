@@ -763,7 +763,9 @@ class StrictTypeTest {
     /** Kotlin infers no nullable type for the variable of a raw interface whose bound is not nullable. */
     @Test
     fun lambdaGivesNoNullToARawInterfaceOfABoundedVariable() {
-        val givers = mapOf(BoundedGiver::class.java to FAILED, JavaResults.Marked.BoundedGiver::class.java to FAILED, JavaResults.BoundedGiver::class.java to FAILED, JavaResults.Marked.NestedGiver::class.java to null)
+        val givers = mapOf(BoundedGiver::class.java to FAILED, NestedGiver::class.java to null, JavaResults.BoundedGiver::class.java to FAILED, JavaResults.Marked.BoundedGiver::class.java to FAILED,
+            JavaResults.Marked.NestedGiver::class.java to null, JavaResults.Marked.QualifiedGiver::class.java to FAILED, JavaResults.Marked.IntersectionGiver::class.java to FAILED,
+            JavaResults.Marked.NullableIntersectionGiver::class.java to null)
         for ((giver, expected) in givers) {
             val definition = givenBy(ClassTypeDef.of(giver), NULLABLE_STRING) { it }
             assertEquals(listOf("ab", expected), givenOfEach(definition), render(definition))
@@ -801,14 +803,22 @@ class StrictTypeTest {
         }
     }
 
-    /** An interface says so too where its class loader does not give its file. */
+    /** An interface says so too where its class loader does not give its file, also where another annotation has a constant that is not there any more. */
     @Test
     fun lambdaGivesNullToAnInterfaceWithoutAFile() {
         for ((type, expected) in mapOf(JavaResults.Marked.NullableGiver::class.java to null, JavaResults.Marked.AnnotatedNullableGiver::class.java to null, JavaResults.MaybeGiver::class.java to null,
-            JavaResults.NonnullGiver::class.java to FAILED)) {
+            JavaResults.NonnullGiver::class.java to FAILED, JavaResults.Marked.LabelledGiver::class.java to null)) {
             val classpath = System.getProperty("java.class.path").split(File.pathSeparator).map { File(it).toURI().toURL() }
             val source = object : URLClassLoader(classpath.toTypedArray(), ClassLoader.getPlatformClassLoader()) {
-                override fun getResource(name: String): URL? = if (name == "${type.name.replace('.', '/')}.class") null else super.getResource(name)
+                val file = "${type.name.replace('.', '/')}.class"
+
+                override fun getResource(name: String): URL? = if (name == file) null else super.getResource(name)
+
+                override fun findClass(name: String): Class<*> {
+                    if (name != type.name) return super.findClass(name)
+                    val content = type.classLoader.getResourceAsStream(file)!!.use { it.readBytes() }.toString(Charsets.ISO_8859_1)
+                    return content.replace("CURRENT", "REMOVED").toByteArray(Charsets.ISO_8859_1).let { defineClass(name, it, 0, it.size) }
+                }
             }.use { it.loadClass(GivenSource::class.java.name).getMethod("of", String::class.java).invoke(null, type.name) as String }
             compileAndLoad(source).use { loader ->
                 val cls = loader.loadClass("test.Given")
@@ -1129,6 +1139,9 @@ fun interface RenamedGiver<R> : VariableGiver<R>
 
 /** Gives what its own variable says, which is not null. */
 fun interface BoundedGiver<R : Any> : VariableGiver<R>
+
+/** Gives what a variable says that the one of another bounds. */
+fun interface NestedGiver<R, Q : R> : VariableGiver<Q>
 
 /** Gives no null, whatever its variable says. */
 fun interface NonNullGiver<T> : VariableGiver<T & Any>

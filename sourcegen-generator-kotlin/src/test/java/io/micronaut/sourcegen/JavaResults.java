@@ -108,6 +108,17 @@ public final class JavaResults {
     public interface RenamedGiver<R> extends Marked.VariableGiver<R> {
     }
 
+    /** Says something of a method that has nothing to do with null. */
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Label {
+        Kind value();
+
+        /** A test removes the constant where the annotation is read. */
+        enum Kind {
+            CURRENT
+        }
+    }
+
     /** Gives no null, as an annotation says whose value is the default one. */
     public interface NonnullGiver {
         @javax.annotation.Nonnull
@@ -200,6 +211,25 @@ public final class JavaResults {
 
         /** Gives what a variable says that the one of another bounds. */
         public interface NestedGiver<R extends @org.jspecify.annotations.Nullable Object, Q extends R> extends VariableGiver<Q> {
+        }
+
+        /** Gives what a variable says that is not null, whatever the one that bounds it is. */
+        public interface QualifiedGiver<R extends @org.jspecify.annotations.Nullable Object, Q extends @org.jspecify.annotations.NonNull R> extends VariableGiver<Q> {
+        }
+
+        /** Gives what a variable says that is not null, as one of its bounds is not. */
+        public interface IntersectionGiver<R extends @org.jspecify.annotations.Nullable CharSequence & java.io.Serializable> extends VariableGiver<R> {
+        }
+
+        /** Gives what a variable says whose bounds are all nullable. */
+        public interface NullableIntersectionGiver<R extends @org.jspecify.annotations.Nullable CharSequence & java.io.@org.jspecify.annotations.Nullable Serializable> extends VariableGiver<R> {
+        }
+
+        /** Gives an object or null, and has another annotation. */
+        public interface LabelledGiver {
+            @Label(Label.Kind.CURRENT)
+            @org.jspecify.annotations.Nullable
+            Object give();
         }
 
         /** Gives a text, or null as the one between is not null-marked. */

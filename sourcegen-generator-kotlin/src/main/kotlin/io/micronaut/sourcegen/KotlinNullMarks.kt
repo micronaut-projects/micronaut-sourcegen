@@ -32,6 +32,7 @@ import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.TypeVariable
 import java.util.Optional
+import kotlin.reflect.KType
 import kotlin.reflect.KTypeParameter
 
 /*
@@ -209,7 +210,7 @@ internal fun KotlinWriteContext.declaredVariables(owner: ClassTypeDef?, objectDe
  */
 internal fun annotationsAllowNull(executable: Executable, index: Int, variable: TypeVariable<*>? = null): Boolean? {
     val nullness = (annotationsOfParameter(executable, index) ?: return null).mapNotNull { nullnessOf(it, executable.declaringClass) }
-    val ofBounds = variable?.let { annotationsOfBounds(it) }.orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) }
+    val ofBounds = variable?.let { annotationsOfBound(it, 0) }.orEmpty().mapNotNull { nullnessOf(it, executable.declaringClass) }
     return knownNullness(nullness) ?: knownNullness(ofBounds) ?: when {
         isNullMarked(executable, executable.declaringClass) -> false
         // The settings of the Kotlin compiler say whether it reads one of another library
@@ -284,21 +285,23 @@ private fun takesNullResult(type: Class<*>, method: Method, givesNullable: (List
     }
 }
 
-/** Whether a variable of an interface can stand for a nullable type, by its bounds. */
-@Suppress("NO_REFLECTION_IN_CLASS_PATH")
+/** Whether a variable of an interface can stand for a nullable type: each of its bounds has to be one. */
 private fun isBoundNullable(variable: TypeVariable<*>): Boolean {
     val type = variable.genericDeclaration as Class<*>
-    val bound = variable.bounds.singleOrNull() as? TypeVariable<*>
-    return when {
-        bound != null -> isBoundNullable(bound)
-        isKotlin(type) -> try {
-            type.kotlin.typeParameters.first { it.name == variable.name }.upperBounds.all { it.isMarkedNullable }
-        } catch (e: Throwable) {
-            // kotlin-reflect is not there to read it
-            true
-        }
-        else -> knownNullness(annotationsOfBounds(variable).mapNotNull { nullnessOf(it, type) }) ?: !isNullMarked(type, type)
+    return if (isKotlin(type)) isKotlinBoundNullable(type, variable.name) else variable.bounds.withIndex().all { (index, bound) ->
+        knownNullness(annotationsOfBound(variable, index).mapNotNull { nullnessOf(it, type) })
+            ?: if (bound is TypeVariable<*>) isBoundNullable(bound) else !isNullMarked(type, type)
     }
+}
+
+@Suppress("NO_REFLECTION_IN_CLASS_PATH")
+private fun isKotlinBoundNullable(type: Class<*>, variable: String): Boolean = try {
+    fun isNullable(parameter: KTypeParameter): Boolean =
+        parameter.upperBounds.all { saysNullable(it) ?: isNullable(it.classifier as KTypeParameter) }
+    isNullable(type.kotlin.typeParameters.first { it.name == variable })
+} catch (e: Throwable) {
+    // kotlin-reflect is not there to read it
+    true
 }
 
 /**
@@ -341,12 +344,14 @@ private fun argumentOf(type: Class<*>, extended: Int, index: Int): TypeArgument 
  */
 @Suppress("NO_REFLECTION_IN_CLASS_PATH")
 private fun givesNullable(type: Class<*>, extended: Class<*>, index: Int): Boolean? = try {
-    type.kotlin.supertypes.firstOrNull { it.classifier == extended.kotlin }?.arguments?.get(index)?.type?.let { argument ->
-        if (argument.isMarkedNullable) true else if (argument.classifier is KTypeParameter && !argument.toString().endsWith("& Any")) null else false
-    }
+    type.kotlin.supertypes.firstOrNull { it.classifier == extended.kotlin }?.arguments?.get(index)?.type?.let(::saysNullable)
 } catch (e: Throwable) {
     null
 }
+
+/** Whether a type of Kotlin is nullable, or `null` where it is a variable, neither `T?` nor `T & Any`. */
+private fun saysNullable(type: KType): Boolean? =
+    if (type.isMarkedNullable) true else if (type.classifier is KTypeParameter && !type.toString().endsWith("& Any")) null else false
 
 private fun isKotlin(type: Class<*>): Boolean = type.isAnnotationPresent(Metadata::class.java)
 
