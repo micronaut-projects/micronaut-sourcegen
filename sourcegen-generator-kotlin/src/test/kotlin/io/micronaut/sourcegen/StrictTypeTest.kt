@@ -103,7 +103,12 @@ class StrictTypeTest {
                 .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(constants).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(array).returning() }).build()))
         }
         val lists = TypeDef.parameterized(List::class.java, String::class.java)
-        assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.parameterized(ClassTypeDef.of(Class::class.java), lists.array()), listOf()) { _, _ -> constant(lists.array()).returning() })
+        for (list in listOf(lists, TypeDef.parameterized(ClassTypeDef.of(List::class.java), TypeDef.TypeVariable("T", listOf(TypeDef.STRING))))) {
+            assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.parameterized(ClassTypeDef.of(Class::class.java), lists.array()), listOf()) { _, _ -> constant(list.array()).returning() })
+        }
+        // A variable that is named alone has no bound
+        val named = TypeDef.parameterized(ClassTypeDef.of(java.util.EnumSet::class.java), TypeDef.TypeVariable("T"))
+        assertEquals(java.util.EnumSet::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(named.array()).returning() })
         val own = MethodDef.builder("arrayOf").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.TypeVariable("T")).returns(TypeDef.STRING).build { _, _ -> constant("own").returning() }
         assertEquals(List::class.java.arrayType(), invokeRun(ClassDef.builder("test.Classes").addModifiers(Modifier.PUBLIC).addMethod(own)
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(TypeDef.of(List::class.java).array()).returning() }).build()))

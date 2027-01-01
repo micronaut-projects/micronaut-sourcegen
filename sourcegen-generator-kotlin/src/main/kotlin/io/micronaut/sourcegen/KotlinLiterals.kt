@@ -171,11 +171,10 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
     }
     val componentType = (literalType as? TypeDef.Array)?.let { asType(it.componentType, null) }
     if (componentType is ParameterizedTypeName) {
-        // Kotlin has no literal for an array of a generic class. A type argument need not be within the bound where it names a variable, whose own
-        // one is written for it here: the class is the one of any argument
+        // Kotlin has no literal for an array of a generic class, whose class is the one of any type argument
         val arguments = (TypeHierarchy.unwrap(literalType.componentType) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty()
         val component: TypeName = componentType.copy(typeArguments = componentType.typeArguments.mapIndexed { index, name ->
-            if (arguments.getOrNull(index)?.let { TypeHierarchy.mentionsVariable(it) { true } } == true) STAR else name
+            if (arguments.getOrNull(index)?.let { namesUnknownVariable(it) } == true) STAR else name
         })
         val element = (1 until literalType.dimensions).fold(component) { type, _ -> ARRAY.parameterizedBy(type) }
         // Qualified: a member function named arrayOf would be resolved first
@@ -184,6 +183,15 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
     // The class of an Int is the one of the primitive, unless asked for the one of the box
     return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
         if (literalType is ClassTypeDef) asClassName(literalType) else asType(literal, null))
+}
+
+/**
+ * Whether a type argument names a variable that no type can be written for here, which could be out of the bound of the class. A variable with a
+ * bound that names none is written as the bound.
+ */
+private fun namesUnknownVariable(argument: TypeDef): Boolean {
+    val bound = (TypeHierarchy.unwrap(argument) as? TypeDef.TypeVariable)?.bounds?.firstOrNull()
+    return TypeHierarchy.mentionsVariable(bound ?: argument) { true }
 }
 
 /**
