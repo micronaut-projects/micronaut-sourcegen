@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import com.squareup.kotlinpoet.*
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import io.micronaut.sourcegen.model.*
 import io.micronaut.sourcegen.model.ExpressionDef.*
 import io.micronaut.sourcegen.model.ExpressionDef.IfElse
@@ -321,18 +322,10 @@ private fun KotlinWriteContext.renderStatement(
     if (statementDef is PutField || statementDef is PutStaticField) {
         val field = if (statementDef is PutField) statementDef.field else (statementDef as PutStaticField).field
         val value = if (statementDef is PutField) statementDef.expression else (statementDef as PutStaticField).expression
-        return renderVariable(objectDef, methodDef, scope, field, true).toBuilder()
-            .add(" = ")
-            // A field holding the JVM default is a nullable property
-            .add(renderAssigned(objectDef, methodDef, scope, value, field.type(), isMaybeNull(objectDef, methodDef, field, scope)))
-            .build()
+        return renderAssignment(objectDef, methodDef, scope, field, value)
     }
     if (statementDef is Assign) {
-        return renderVariable(objectDef, methodDef, scope, statementDef.variable, true).toBuilder()
-            .add(" = ")
-            .add(renderAssigned(objectDef, methodDef, scope, statementDef.expression, statementDef.variable.type(),
-                isMaybeNull(objectDef, methodDef, statementDef.variable, scope)))
-            .build()
+        return renderAssignment(objectDef, methodDef, scope, statementDef.variable, statementDef.expression)
     }
     if (statementDef is DefineAndAssign) {
         return renderDefineAndAssign(objectDef, methodDef, scope, statementDef)
@@ -342,6 +335,20 @@ private fun KotlinWriteContext.renderStatement(
     }
 
     throw IllegalStateException("Unrecognized statement: $statementDef")
+}
+
+private fun KotlinWriteContext.renderAssignment(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    variable: VariableDef,
+    value: ExpressionDef
+): CodeBlock {
+    // A field holding the JVM default is a nullable property
+    val nullable = isMaybeNull(objectDef, methodDef, variable, scope)
+    val rendered = renderAssigned(objectDef, methodDef, scope, value, variable.type(), nullable)
+    val type = if (isNullLiteral(value)) null else fieldTypeOfJava(objectDef, methodDef, variable)
+    return CodeBlock.of("%L = %L", renderVariableName(objectDef, methodDef, scope, variable, true), castToTypeOfJava(rendered, type, nullable || variable.type().isNullable))
 }
 
 private fun KotlinWriteContext.renderReturn(
@@ -362,28 +369,54 @@ private fun KotlinWriteContext.renderReturn(
     return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", renderReturned(objectDef, methodDef, scope, returned))
 }
 
-/** The value of a return: the one of a case of a switch expression is of the type it yields. */
+/** The value of a return, as what the function declares. */
 private fun KotlinWriteContext.renderReturned(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     returned: ExpressionDef
 ): CodeBlock {
-    val yieldedType = scope.returnType
-    if (yieldedType != null && !scope.yieldsNullable) {
-        renderVariableNull(objectDef, methodDef, scope, returned, yieldedType)?.let { return it }
+    scope.returnType?.let { return renderYielded(objectDef, methodDef, scope, returned, it) }
+    val returnType = methodDef.returnType
+    val value = asReturned(returned, returnType)
+    val acceptsNull = enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
+    val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
+    val comparable = if (declaresComparableOfJava(objectDef, methodDef, SignaturePart.resultOf(methodDef))) asTypeOfJava(returnType, objectDef, methodDef) else null
+    val cloned = (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef)
+    val result = castToTypeOfJava(rendered, comparable, cloned || acceptsNull || returnType.isNullable)
+    if (!cloned) {
+        return result
     }
-    val yielded = yieldedType?.let { KotlinConversions.coerce(returned, it) }
-    if (yielded != null && (isPrimitiveType(yieldedType) || isWrittenAsItsType(yielded, yieldedType))) {
-        val written = renderResult(objectDef, methodDef, scope, yielded, yieldedType, scope.yieldsNullable)
-        return renderRefusedNull(objectDef, methodDef, scope, yielded.cast(yieldedType), yieldedType, written)
-    }
-    val returnType = yieldedType ?: methodDef.returnType
-    val value = if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) returned.cast(returnType) else returned
-    val acceptsNull = if (yieldedType != null) scope.yieldsNullable
-        else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
-    return renderRefusedNull(objectDef, methodDef, scope, value, returnType, renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull))
+    // The result of Kotlin's is not null, which is not checked of an element of a list
+    val type = (comparable ?: asType(returnType, objectDef, methodDef)).copy(nullable = false)
+    return CodeBlock.of("(kotlin.collections.listOf<%T>(%L) as %T)[0]", type.copy(nullable = true), result, LIST.parameterizedBy(type))
 }
+
+/** The value of a return of a lambda, or of a case of a switch expression. */
+private fun KotlinWriteContext.renderYielded(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    returned: ExpressionDef,
+    type: TypeDef
+): CodeBlock {
+    if (!scope.yieldsNullable) {
+        renderVariableNull(objectDef, methodDef, scope, returned, type)?.let { return it }
+    }
+    val yielded = KotlinConversions.coerce(returned, type)
+    val rendered = if (isPrimitiveType(type) || isWrittenAsItsType(yielded, type)) {
+        val written = renderResult(objectDef, methodDef, scope, yielded, type, scope.yieldsNullable)
+        renderRefusedNull(objectDef, methodDef, scope, yielded.cast(type), type, written)
+    } else {
+        val value = asReturned(returned, type)
+        renderRefusedNull(objectDef, methodDef, scope, value, type, renderAssigned(objectDef, methodDef, scope, value, type, scope.yieldsNullable))
+    }
+    return castToTypeOfJava(rendered, scope.comparableOfJava, !scope.refusesNull && (scope.yieldsNullable || type.isNullable))
+}
+
+/** A returned value, cast to the type of the function where it may not have it. */
+private fun asReturned(returned: ExpressionDef, type: TypeDef): ExpressionDef =
+    if (type != TypeDef.VOID && requiresImplicitReturnCast(type, returned.type())) returned.cast(type) else returned
 
 private fun KotlinWriteContext.renderDefineAndAssign(
     objectDef: ObjectDef?,

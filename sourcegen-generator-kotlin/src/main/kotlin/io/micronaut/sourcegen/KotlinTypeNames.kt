@@ -156,7 +156,7 @@ internal fun KotlinWriteContext.asType(
                 val rawType = typeDef.rawType
                 val enclosing = TypeHierarchy.enclosingOf(rawType)
                 if (enclosing != null) asMemberType(enclosing, rawType, arguments, objectDef, methodDef, staticContext)
-                else asClassName(rawType).parameterizedBy(arguments)
+                else parameterizedType(asClassName(rawType), arguments)
             }
         typeDef is ClassTypeDef && TypeHierarchy.enclosingOf(typeDef) != null ->
             asMemberType(TypeHierarchy.enclosingOf(typeDef)!!, typeDef, emptyList(), objectDef, methodDef, staticContext)
@@ -311,7 +311,7 @@ internal fun isVariablePartOfTheDefinition(
 internal fun KotlinWriteContext.asTypeVariable(tv: TypeDef.TypeVariable, objectDef: ObjectDef?, methodDef: MethodDef? = null): TypeVariableName {
     return TypeVariableName(
         tv.name,
-        tv.bounds.stream().map { v: TypeDef -> asType(v, objectDef, methodDef) }.toList()
+        tv.bounds.stream().map { v: TypeDef -> withJavaWildcards(asType(v, objectDef, methodDef), true) }.toList()
     )
 }
 
@@ -397,25 +397,11 @@ internal fun arrayOfFunction(componentType: TypeDef): String {
 internal fun unrecognizedPrimitive(name: String): Nothing =
     error("Unrecognized primitive name: $name")
 
-internal fun KotlinWriteContext.asStarProjected(type: TypeDef, objectDef: ObjectDef?): TypeName =
-    asKotlinComparable(asStarProjectedType(type, objectDef))
-
-/**
- * A cast to a bound names `kotlin.Comparable`, which inference matches with a Kotlin type's supertypes.
- */
-internal fun asKotlinComparable(type: TypeName): TypeName {
-    if (type !is ParameterizedTypeName) {
-        return type
-    }
-    val raw = if (type.rawType.canonicalName == "java.lang.Comparable") ClassName("kotlin", "Comparable") else type.rawType
-    return raw.parameterizedBy(type.typeArguments.map { asKotlinComparable(it) }).copy(nullable = type.isNullable)
-}
-
-private fun KotlinWriteContext.asStarProjectedType(type: TypeDef, objectDef: ObjectDef?): TypeName {
+/** A type with a star for each argument that says nothing. */
+internal fun KotlinWriteContext.asStarProjected(type: TypeDef, objectDef: ObjectDef?): TypeName {
     if (type !is ClassTypeDef.Parameterized) {
         return asType(type, objectDef)
     }
-    // Rendered as a whole, so that a Java type is named as Kotlin's - `kotlin.Comparable`
     val rendered = asType(type, objectDef) as? ParameterizedTypeName ?: return asType(type, objectDef)
     return rendered.rawType.parameterizedBy(type.typeArguments.mapIndexed { index, argument ->
         if (argument is TypeDef.Wildcard && argument.lowerBounds.isEmpty()
@@ -464,15 +450,17 @@ private fun KotlinWriteContext.rawTypeArity(type: ClassTypeDef): Int {
 
 /**
  * The name of a functional interface a lambda or a reference implements, and of a supertype `super` names: a
- * raw one without arguments, which Kotlin infers, where a star projection is no type to implement.
+ * raw one without arguments, which Kotlin infers, where a star projection is no type to implement. A lambda implements Java's
+ * `Comparable`, which has a constructor for one where Kotlin's has none.
  */
 internal fun KotlinWriteContext.asSamType(type: TypeDef, objectDef: ObjectDef?, methodDef: MethodDef?): TypeName {
     val unwrapped = TypeHierarchy.unwrap(type)
     if (unwrapped is ClassTypeDef && unwrapped !is ClassTypeDef.Parameterized && TypeHierarchy.enclosingOf(unwrapped) == null
         && rawTypeArity(unwrapped) > 0) {
-        return asClassName(unwrapped)
+        return asClassName(unwrapped).let { if (it == COMPARABLE) COMPARABLE_OF_JAVA else it }
     }
-    return asType(type, objectDef, methodDef)
+    val name = asType(type, objectDef, methodDef)
+    return if (name is ParameterizedTypeName && name.rawType == COMPARABLE) COMPARABLE_OF_JAVA.parameterizedBy(name.typeArguments) else name
 }
 
 /**

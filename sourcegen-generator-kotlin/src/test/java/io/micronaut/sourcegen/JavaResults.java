@@ -161,6 +161,48 @@ public final class JavaResults {
         }
     }
 
+    /** A method that takes any number of comparables of some number. */
+    public interface NumberTaker {
+
+        Object first(Comparable<? extends Number>... values);
+    }
+
+    /** Has a type that Kotlin maps to its own, which has no such argument. */
+    public interface NumberChanger {
+        Comparable<? extends Number> number(Comparable<? extends Number> value);
+    }
+
+    /** Has another field, of a type that a test hides. */
+    public static class IncompleteHolder {
+        public Comparable<? extends Number> number = 5;
+        public Hidden hidden;
+    }
+
+    /** Has other methods, which name a type that a test hides. */
+    public interface IncompleteChanger {
+        Comparable<? extends Number> number(Comparable<? extends Number> value);
+
+        default void all(java.util.List<Hidden> values) {
+        }
+
+        default void number(java.util.List<Hidden> values, int count) {
+        }
+    }
+
+    /** Is not there where a test generates a class. */
+    public interface Hidden {
+    }
+
+    /** Takes arrays with it. */
+    public interface NumberChooser<T> {
+        Comparable<? extends Number> choose(String[] names, int[][] numbers, T[] values, Comparable<? extends Number> value);
+    }
+
+    /** Takes values of types that Kotlin maps to its own. */
+    public interface Selector {
+        Comparable<String> select(Comparable<String> text, Comparable<? extends Number> number, Comparable<?> any, Cloneable array);
+    }
+
     /** Takes an array. */
     public interface Taker {
         boolean take(String[] values);

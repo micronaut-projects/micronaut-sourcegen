@@ -75,6 +75,8 @@ internal fun KotlinWriteContext.takesNullOrUnknown(
         parameterTypes[index].isNullable || declaredType?.isNullable == true -> true
         definition != null -> declaredCallee(definition, methodName.orEmpty(), parameterTypes)
             ?.let { takesNull(owner, objectDef, methodName, parameterTypes, index) || infersNullable(it, index, nullableResult) }
+            ?: if (isComparison(owner, objectDef, methodName, parameterTypes)) false else null
+        isComparison(owner, objectDef, methodName, parameterTypes) -> false
         KotlinJavaMappings.isKotlinMember(owner, methodName) -> if (methodName == "equals") true else null
         isDeclaredNotNull(owner, methodName, parameterTypes, index) -> false
         isKotlinClass(owner, generationScope.typeLookup()) ->

@@ -56,7 +56,7 @@ internal fun KotlinWriteContext.renderArguments(
 
 /**
  * Renders the arguments of a call of a method in parentheses, after the type argument of the method where that alone
- * tells it from an overload.
+ * tells it from an overload, or after those that only the type of the result tells.
  */
 internal fun KotlinWriteContext.renderMethodArguments(
     objectDef: ObjectDef?,
@@ -66,22 +66,76 @@ internal fun KotlinWriteContext.renderMethodArguments(
     callMethod: MethodDef,
     values: List<ExpressionDef>
 ): CodeBlock {
-    val arguments = argumentsOf(callOf(objectDef, methodDef, scope, owner, callMethod.name, callMethod, callMethod.parameters.map { it.type }, values))
+    val call = callOf(objectDef, methodDef, scope, owner, callMethod.name, callMethod, callMethod.parameters.map { it.type }, values)
+    val arguments = argumentsOf(call)
     val builder = CodeBlock.builder()
-    arguments.firstNotNullOfOrNull { argument -> explicitTypeArgument(argument)?.let { argument to it } }?.let { (argument, type) ->
+    val types = arguments.firstNotNullOfOrNull { argument ->
+        explicitTypeArgument(argument)?.let { type -> call.declaredVariables(this).map { name -> type.takeIf { name == call.inferredVariable(argument.index) } } }
+    } ?: typeArgumentsOfResult(call, callMethod)
+    if (types.any { it != null }) {
         // The others are inferred
-        builder.add("<%L>", argument.call.declaredVariables(this).map { name ->
-            if (name == argument.call.inferredVariable(argument.index)) CodeBlock.of("%T", asType(type, objectDef, methodDef)) else CodeBlock.of("_")
-        }.joinToCode(", "))
+        builder.add("<%L>", types.map { type -> if (type == null) CodeBlock.of("_") else CodeBlock.of("%T", asType(type, objectDef, methodDef)) }.joinToCode(", "))
     }
     return builder.add("(").add(renderArguments(arguments)).add(")").build()
+}
+
+/**
+ * The type arguments that no parameter of a method names, as the one of an `emptyList()`, where its result has a `Comparable<? extends Number>`: that is cast
+ * to the type of the model, and Kotlin infers nothing from a cast.
+ *
+ * @return One for each variable of the method, `null` for one that is inferred
+ */
+private fun KotlinWriteContext.typeArgumentsOfResult(call: Call, method: MethodDef): List<TypeDef?> {
+    val (declared, variables) = (if (namesComparableOfJava(method.returnType)) declaredResult(call.owner, call.objectDef, method) else null) ?: return emptyList()
+    val inferred = call.declaredTypes.orEmpty().flatMap { TypeOperations.variablesOf(it) }
+    return variables.map { name -> if (name in inferred) null else typeOfVariable(name, declared, method.returnType) }
+}
+
+/** What a variable of a declared type is in the type of the model, which for a wildcard is its bound. */
+private fun typeOfVariable(name: String, declared: TypeDef, type: TypeDef): TypeDef? {
+    val named = TypeHierarchy.unwrap(declared)
+    val given = (TypeHierarchy.unwrap(type) as? TypeDef.Wildcard)?.let { it.lowerBounds + it.upperBounds }?.first() ?: type
+    return when (named) {
+        is TypeDef.TypeVariable -> given.takeIf { named.name == name }
+        is TypeDef.Wildcard -> (named.lowerBounds + named.upperBounds).firstNotNullOfOrNull { typeOfVariable(name, it, given) }
+        is TypeDef.Array -> (TypeHierarchy.unwrap(given) as? TypeDef.Array)?.let { array ->
+            // The variable can be of an array itself
+            val dimensions = array.dimensions - named.dimensions
+            typeOfVariable(name, named.componentType, if (dimensions > 0) TypeDef.array(array.componentType, dimensions) else array.componentType)
+        }
+        is ClassTypeDef.Parameterized -> named.typeArguments.zip((TypeHierarchy.unwrap(given) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty())
+            .firstNotNullOfOrNull { (argument, other) -> typeOfVariable(name, argument, other) }
+        else -> null
+    }
 }
 
 private fun KotlinWriteContext.argumentsOf(call: Call): List<Argument> =
     call.values.mapIndexed { index, value -> Argument(call, index, value, sourceTypeOf(value, call.methodDef, call.objectDef)) }
 
 private fun KotlinWriteContext.renderArguments(arguments: List<Argument>): CodeBlock =
-    arguments.map { argument -> ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) } }.joinToCode(", ")
+    arguments.map { argument -> comparableArgument(argument, ARGUMENT_RULES.firstNotNullOf { rule -> rule(this, argument) }) }.joinToCode(", ")
+
+/** An argument cast to the type of the parameter of a method that takes Java's `Comparable`. */
+private fun KotlinWriteContext.comparableArgument(argument: Argument, rendered: CodeBlock): CodeBlock = with(argument) {
+    // A null is only cast where that selects the overload
+    val none = isNullLiteral(value)
+    val type = if (none && rendered.toString() == "null") null else parameterOfJava(argument)
+    when {
+        // The array is spread, and any other value is an element of it
+        type is ParameterizedTypeName && vararg -> if (valueType is TypeDef.Array) CodeBlock.of("*(%L as %T)", renderExpressionCode(objectDef, methodDef, scope, value), type)
+            else castToTypeOfJava(rendered, type.typeArguments.single())
+        type != null && value is NewInstance -> castToTypeOfJava(renderExpressionCode(objectDef, methodDef, scope, value, call.modelTypes!![index]), type)
+        else -> castToTypeOfJava(rendered, type, none || type?.isNullable == true)
+    }
+}
+
+/** The type of the parameter of a method that takes Java's `Comparable`, or `null` for any other. */
+private fun KotlinWriteContext.parameterOfJava(argument: Argument): TypeName? = with(argument) {
+    val types = call.modelTypes
+    val name = if (call.callMethod?.isConstructor == true) MethodDef.CONSTRUCTOR else call.methodName
+    val passed = if (vararg && valueType !is TypeDef.Array) valueType.array() else valueType
+    if (types == null || name == null) null else typeOfJava(call.owner, objectDef, methodDef, SignaturePart(name, types, index, types[index]), passed)
+}
 
 /**
  * The type argument of the invoked method that another argument fixes, where the method and an overload both take a
@@ -167,6 +221,9 @@ private class Call(
     val selectingTypes: List<TypeDef?>,
     val overloaded: Boolean
 ) {
+    /** The parameters as the model names them, where there is one for each value. */
+    val modelTypes: List<TypeDef>? = callMethod?.parameters?.map { it.type }?.takeIf { it.size == values.size } ?: sameArityTypes
+
     /** The name of the variable a parameter is declared as where the call infers it: none that the receiver fixes. */
     fun inferredVariable(index: Int): String? = declaredVariable(index)?.takeIf { it !in receiverArguments }
 
@@ -175,6 +232,8 @@ private class Call(
 
     private fun declaredVariable(index: Int): String? = (declaredTypes?.get(index)?.let { TypeHierarchy.unwrap(it) } as? TypeDef.TypeVariable)?.name
 }
+
+private fun KotlinWriteContext.isComparison(call: Call): Boolean = isComparison(call.owner, call.objectDef, call.methodName, call.sameArityTypes)
 
 private fun KotlinWriteContext.callOf(
     objectDef: ObjectDef?,
@@ -418,7 +477,7 @@ private fun KotlinWriteContext.smartCastArgument(argument: Argument): CodeBlock?
         if (array.dimensions == 1) array.componentType else TypeDef.array(array.componentType, array.dimensions - 1)
     } ?: castType else if (smartCast == null || explicitTypeArgument(argument) != null) modeledType(argument) else castType
     val (operand, type) = selectedAs(argument, passedType)
-    CodeBlock.of(AS_FORMAT, operand, asKotlinComparable(type))
+    CodeBlock.of(AS_FORMAT, operand, type)
 }
 
 /**
@@ -492,11 +551,17 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
     }
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
     if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))
-        || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))) {
+        || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))
+        || isComparedObject(argument)) {
         return null
     }
     val (operand, type) = selectedAs(argument, if (smartCast && explicitTypeArgument(argument) == null) castType!! else modeledType(argument))
     CodeBlock.of(CAST_FORMAT, operand, type)
+}
+
+/** Whether the argument is the `Object` of a comparison: Kotlin's `Comparable<in String>` takes no `Any`, and has no other overload to keep. */
+private fun KotlinWriteContext.isComparedObject(argument: Argument): Boolean = with(argument) {
+    castType == TypeDef.OBJECT && !call.overloaded && isComparison(call)
 }
 
 /** Whether a conditional or a switch results in a variable that was smart cast, or that it checks or casts itself. */
@@ -599,8 +664,7 @@ private fun KotlinWriteContext.pinnedOverloadArgument(argument: Argument): CodeB
     }
     val (operand, type) = if (isNullLiteral(value)) CodeBlock.of("null") to asType(parameterType.makeNullable(), objectDef)
         else selectedAs(argument, parameterType, asType(parameterType, objectDef))
-    // Kotlin declares the parameter of a compiled method as its own Comparable
-    CodeBlock.of(CAST_FORMAT, operand, if (call.generated) type else asKotlinComparable(type))
+    CodeBlock.of(CAST_FORMAT, operand, type)
 }
 
 /** Whether the parameter pins the overload the argument selects. */
@@ -664,7 +728,7 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
         return rendered
     }
     if (calleeOf(result, objectDef) == null) {
-        return if (refusesNullable(argument, result)) asserted(result, rendered) else rendered
+        return if (refusesNullable(argument, result) || refusesComparedNull(argument, result)) asserted(result, rendered) else rendered
     }
     if (refusesNullableResult(argument, result)) CodeBlock.of("%L!!", rendered) else rendered
 }
@@ -681,6 +745,11 @@ private fun KotlinWriteContext.refusesNullableResult(argument: Argument, result:
 private fun KotlinWriteContext.refusesNullable(argument: Argument, value: ExpressionDef): Boolean = with(argument) {
     (valueType.isNullable || !takesVariable(argument))
         && isKotlinNullable(value, objectDef, methodDef, scope) && refusesNull(argument, value, true)
+}
+
+/** Whether the parameter is the one of a comparison that takes no null literal: the comparison of Java takes it, and throws. */
+private fun KotlinWriteContext.refusesComparedNull(argument: Argument, value: ExpressionDef): Boolean = with(argument) {
+    canBeNullLiteral(value) && isComparison(call) && !isReceiverArgumentNullable(argument) && takesNull(argument) == false
 }
 
 /** Whether the parameter is a variable of a class, which a value of the variable is passed as, and not one the call infers. */

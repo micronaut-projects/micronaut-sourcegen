@@ -145,7 +145,7 @@ internal fun declaresOwnSignature(method: MethodDef): Boolean = !method.isOverri
  */
 internal fun KotlinWriteContext.returnsNullable(objectDef: ObjectDef?, method: MethodDef): Boolean {
     if (method.isConstructor || method.isOverride || method.returnType.isPrimitive || method.returnType.isNullable
-        || method.returnType == TypeDef.VOID) {
+        || method.returnType == TypeDef.VOID || overridesClone(objectDef, method)) {
         return false
     }
     nullableReturnsCache[method]?.let { return it }

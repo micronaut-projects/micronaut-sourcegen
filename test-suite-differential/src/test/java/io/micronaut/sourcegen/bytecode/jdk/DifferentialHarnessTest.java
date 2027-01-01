@@ -66,7 +66,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *     programs, {@code 0} for all of them (default {@value DEFAULT_COUNT}); the statement family, the
  *     constants of {@link DiffConstants}, the conditionals of {@link DiffConditionals}, the comparisons of
  *     {@link DiffEqualities}, the arguments of {@link DiffArguments}, the nulls of {@link DiffNulls}, the casts
- *     of {@link DiffCheckedCasts} and the types of {@link DiffKnownTypes} and {@link DiffStrictTypes} always run whole</li>
+ *     of {@link DiffCheckedCasts} and the types of {@link DiffKnownTypes}, {@link DiffStrictTypes} and {@link DiffComparables} always run whole</li>
  * </ul>
  * <p>Every run writes the disagreements, with the sources and the outcomes of each backend, to
  * {@code build/differential-report.txt}; its first section lists them in the format of the
