@@ -147,11 +147,16 @@ internal fun KotlinWriteContext.typeOfJava(
     part: SignaturePart,
     passed: TypeDef? = null
 ): TypeName? {
-    val declaration = receiver?.let { declarationOf(part) { exact -> find(it, objectDef, part, exact) } }
+    // Only a generated type can have it where the model names another type
+    if (receiver == null || !namesComparableOfJava(part.type) && generationScope.definitionOf(receiver, objectDef) == null) {
+        return null
+    }
+    val declaration = declarationOf(part) { exact -> find(receiver, objectDef, part, exact) }
     return when {
-        receiver == null || declaration?.ofJava == false || declaration == null && !namesComparableOfJava(part.type) -> null
+        declaration?.ofJava == false || declaration == null && !namesComparableOfJava(part.type) -> null
         declaration == null -> asTypeOfJava(part.type, objectDef, methodDef)
-        passed != null && namesComparableOfJava(passed) && declaration.method?.typeVariables.orEmpty().isNotEmpty() -> asTypeOfJava(passed, objectDef, methodDef)
+        passed != null && namesComparableOfJava(passed) && declaration.method?.typeVariables.orEmpty().isNotEmpty() ->
+            asTypeOfJava(passed, objectDef, methodDef).copy(nullable = declaration.type.isNullable)
         else -> {
             val definition = declaration.definition
             val arguments = definition?.let { TypeHierarchy.asSupertype(receiver, it.asTypeDef().name, generationScope.hierarchyLookup()) }

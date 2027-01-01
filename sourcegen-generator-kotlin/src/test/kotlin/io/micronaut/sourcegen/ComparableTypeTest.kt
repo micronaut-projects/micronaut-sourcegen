@@ -509,9 +509,9 @@ class ComparableTypeTest {
             "erased" to { _, value -> onSink { it.invoke("same", listOf<TypeDef>(COMPARABLE), COMPARABLE, listOf(value)).returning() } },
             "field" to { _, value -> onSink { StatementDef.multi(it.field("value", integers.makeNullable()).put(value), it.field("value", integers.makeNullable()).returning()) } }
         )
-        for ((name, use) in statements) {
+        for ((name, use) in statements + ("inferred of a nullable value" to statements.getValue("inferred"))) {
             val definition = ClassDef.builder("test.Use").addModifiers(Modifier.PUBLIC).addMethod(inferring).addMethod(recursive).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
-                .addParameter("value", integers).build { self, (value) -> use(self, value) }).build()
+                .addParameter("value", if ("nullable" in name) integers.makeNullable() else integers).build { self, (value) -> use(self, value) }).build()
             compile(definition, sink, changer).use { loader ->
                 assertEquals(5, loader.loadClass(definition.name).getMethod("run", Comparable::class.java).invoke(newInstance(loader, definition), 5), name)
             }
