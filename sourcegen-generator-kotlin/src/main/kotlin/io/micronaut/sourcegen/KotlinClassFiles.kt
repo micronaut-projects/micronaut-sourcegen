@@ -76,6 +76,10 @@ internal fun annotationsOfParameter(executable: Executable, index: Int): List<An
         method.typeAnnotations { it is TypeAnnotation.FormalParameterTarget && it.formalParameterIndex() == index }
 }
 
+/** The ones of them that are there at runtime. */
+internal fun annotationsOfParameterAtRuntime(executable: Executable, index: Int): List<Annotation> =
+    annotationsAtRuntime(executable.parameters[index], executable.annotatedParameterTypes.getOrNull(index))
+
 /** The annotations of a type argument a class gives to one of the interfaces it extends, by their indices. */
 internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: Int): List<Annotation> =
     fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }

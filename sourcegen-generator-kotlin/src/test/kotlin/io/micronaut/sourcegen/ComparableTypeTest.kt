@@ -586,8 +586,13 @@ class ComparableTypeTest {
             { type, self -> type.methodReference(self, method("same").build()) },
             { type, _ -> type.staticMethodReference(ClassTypeDef.of("test.Lambda"), method("shared").addModifiers(Modifier.STATIC).build()) }
         )
-        for (use in uses) {
-            for ((type, name) in listOf(changer.asTypeDef() to "change", operator to "apply", compiled as ClassTypeDef to "number")) {
+        // Of another type, which is cast to the one of the result
+        val casts = listOf<(ClassTypeDef, ExpressionDef) -> ExpressionDef>(
+            { type, _ -> type.getLambda().implement { _, (value) -> value.cast(TypeDef.OBJECT).returning() } },
+            { type, _ -> type.getLambda().implement { _, (value) -> VariableDef.Local("local", TypeDef.OBJECT).let { local -> StatementDef.multi(local.defineAndAssign(value), local.returning()) } } }
+        )
+        for (use in uses + casts) {
+            for ((type, name) in listOf(changer.asTypeDef() to "change", operator to "apply", compiled as ClassTypeDef to "number").take(if (use in casts) 1 else 3)) {
                 val definition = ClassDef.builder("test.Lambda").addModifiers(Modifier.PUBLIC)
                     .addMethod(method("same").build { _, (value) -> value.returning() }).addMethod(method("shared").addModifiers(Modifier.STATIC).build { _, (value) -> value.returning() })
                     .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).addParameter("value", TypeDef.Primitive.INT)

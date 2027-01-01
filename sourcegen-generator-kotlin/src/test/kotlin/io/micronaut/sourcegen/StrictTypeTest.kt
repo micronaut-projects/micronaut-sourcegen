@@ -96,6 +96,14 @@ class StrictTypeTest {
                 assertEquals(expected.arrayType(), runMethod("test.Classes", returns, listOf()) { _, _ -> constant(type.array(2)).returning() })
             }
         }
+        val constants = TypeDef.TypeVariable("T", listOf(TypeDef.parameterized(ClassTypeDef.of(Enum::class.java), TypeDef.TypeVariable("T"))))
+        val sets = TypeDef.parameterized(ClassTypeDef.of(java.util.EnumSet::class.java), constants)
+        for ((array, expected) in listOf(sets.array() to java.util.EnumSet::class.java.arrayType(), sets.array(2) to java.util.EnumSet::class.java.arrayType().arrayType())) {
+            assertEquals(expected, invokeRun(ClassDef.builder("test.Classes").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(constants).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(array).returning() }).build()))
+        }
+        val lists = TypeDef.parameterized(List::class.java, String::class.java)
+        assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.parameterized(ClassTypeDef.of(Class::class.java), lists.array()), listOf()) { _, _ -> constant(lists.array()).returning() })
         val own = MethodDef.builder("arrayOf").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.TypeVariable("T")).returns(TypeDef.STRING).build { _, _ -> constant("own").returning() }
         assertEquals(List::class.java.arrayType(), invokeRun(ClassDef.builder("test.Classes").addModifiers(Modifier.PUBLIC).addMethod(own)
             .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.of(Class::class.java)).build { _, _ -> constant(TypeDef.of(List::class.java).array()).returning() }).build()))
@@ -784,6 +792,19 @@ class StrictTypeTest {
             }
             val constant = givenBy(TypeDef.parameterized(ClassTypeDef.of(giver), variable), variable) { Constant(variable, "constant") }
             assertEquals(listOf("constant", "constant"), givenOfEach(constant), render(constant))
+            // Nor does it take one of the nullable type that the variable stands for
+            val type = TypeDef.parameterized(ClassTypeDef.of(giver), NULLABLE_STRING)
+            val bodies = listOf<(ExpressionDef) -> StatementDef>({ it.returning() }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, NULLABLE_STRING).returning() },
+                { it.cast(TypeDef.OBJECT).cast(NULLABLE_STRING).returning() }, { StatementDef.multi(it.isNull.doIf(nullValue().returning()), it.returning()) },
+                { value -> value.newLocal("local") { local -> StatementDef.multi(local.isNull.doIf(local.returning()), local.returning()) } })
+            // Of its type, and of one that is cast to it
+            for (given in listOf(NULLABLE_STRING, TypeDef.OBJECT.makeNullable())) {
+                for (body in bodies) {
+                    val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type).addParameter("value", given)
+                        .build { _, (value) -> type.lambda.implement { _, _ -> body(value) }.returning() }).build()
+                    assertEquals(listOf("ab", FAILED), givenOfEach(definition), render(definition))
+                }
+            }
         }
     }
 
@@ -803,23 +824,32 @@ class StrictTypeTest {
         }
     }
 
+    /** A raw generated interface takes null for a variable that can be null, whatever an overload with no statements says. */
+    @Test
+    fun lambdaGivesNullToARawGeneratedInterface() {
+        for ((bound, expected) in listOf(null to null, NULLABLE_STRING to null, TypeDef.STRING to FAILED)) {
+            val variable = TypeDef.TypeVariable("V", listOfNotNull(bound))
+            val giver = InterfaceDef.builder("test.Giver").addModifiers(Modifier.PUBLIC).addTypeVariable(variable)
+                .addMethod(MethodDef.builder("give").addModifiers(Modifier.PUBLIC, Modifier.DEFAULT).addParameter("number", TypeDef.Primitive.INT).returns(TypeDef.VOID).build())
+                .addMethod(MethodDef.builder("give").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT).addParameter("text", TypeDef.STRING).returns(variable).build()).build()
+            val type = ClassTypeDef.of(giver)
+            for (result in listOf(nullValue(), Constant(variable, null))) {
+                val definition = ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC)
+                    .addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(type).build { _, _ -> type.lambda.implement { _, _ -> result.returning() }.returning() }).build()
+                compile(definition, giver).use { loader ->
+                    val given = loader.loadClass(definition.name).let { it.getMethod("run").invoke(it.getConstructor().newInstance()) }
+                    assertEquals(expected, outcomeOf { loader.loadClass(giver.name).getMethod("give", String::class.java).invoke(given, "text") }, render(definition))
+                }
+            }
+        }
+    }
+
     /** An interface says so too where its class loader does not give its file, also where another annotation has a constant that is not there any more. */
     @Test
     fun lambdaGivesNullToAnInterfaceWithoutAFile() {
         for ((type, expected) in mapOf(JavaResults.Marked.NullableGiver::class.java to null, JavaResults.Marked.AnnotatedNullableGiver::class.java to null, JavaResults.MaybeGiver::class.java to null,
             JavaResults.NonnullGiver::class.java to FAILED, JavaResults.Marked.LabelledGiver::class.java to null)) {
-            val classpath = System.getProperty("java.class.path").split(File.pathSeparator).map { File(it).toURI().toURL() }
-            val source = object : URLClassLoader(classpath.toTypedArray(), ClassLoader.getPlatformClassLoader()) {
-                val file = "${type.name.replace('.', '/')}.class"
-
-                override fun getResource(name: String): URL? = if (name == file) null else super.getResource(name)
-
-                override fun findClass(name: String): Class<*> {
-                    if (name != type.name) return super.findClass(name)
-                    val content = type.classLoader.getResourceAsStream(file)!!.use { it.readBytes() }.toString(Charsets.ISO_8859_1)
-                    return content.replace("CURRENT", "REMOVED").toByteArray(Charsets.ISO_8859_1).let { defineClass(name, it, 0, it.size) }
-                }
-            }.use { it.loadClass(GivenSource::class.java.name).getMethod("of", String::class.java).invoke(null, type.name) as String }
+            val source = sourceWithoutFile(type, "of")
             compileAndLoad(source).use { loader ->
                 val cls = loader.loadClass("test.Given")
                 val given = cls.getMethod("run", String::class.java).invoke(cls.getConstructor().newInstance(), null)
@@ -940,6 +970,18 @@ class StrictTypeTest {
         }
     }
 
+    /** So does a parameter of a class without a file. */
+    @Test
+    fun parameterOfAClassWithoutAFileIsDeclaredNotNull() {
+        for ((method, expected) in listOf("taken" to true, "takenValue" to FAILED)) {
+            val source = sourceWithoutFile(JavaResults.Marked.Taking::class.java, method)
+            compileAndLoad(source).use { loader ->
+                val cls = loader.loadClass("test.Given")
+                assertEquals(expected, outcomeOf { cls.methods.first { it.name == "run" }.invoke(cls.getConstructor().newInstance(), JavaResults.Marked.Taking<String>(), null) }, source)
+            }
+        }
+    }
+
     /** The method a lambda implements says whether it takes null, and not another one of the name. */
     @Test
     fun lambdaOfAnOverloadedInterfaceGivesNoNull() {
@@ -1054,6 +1096,22 @@ class StrictTypeTest {
             ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).addTypeVariable(TypeDef.TypeVariable("X")).returns(type)
                 .addParameter("value", parameter).build { _, (given) -> type.lambda.implement { _, _ -> value(given).returning() }.returning() }).build()
 
+        /** What a method of [GivenSource] renders for a type whose class loader does not give its file. */
+        private fun sourceWithoutFile(type: Class<*>, method: String): String {
+            val classpath = System.getProperty("java.class.path").split(File.pathSeparator).map { File(it).toURI().toURL() }
+            return object : URLClassLoader(classpath.toTypedArray(), ClassLoader.getPlatformClassLoader()) {
+                val file = "${type.name.replace('.', '/')}.class"
+
+                override fun getResource(name: String): URL? = if (name == file) null else super.getResource(name)
+
+                override fun findClass(name: String): Class<*> {
+                    if (name != type.name) return super.findClass(name)
+                    val content = type.classLoader.getResourceAsStream(file)!!.use { it.readBytes() }.toString(Charsets.ISO_8859_1)
+                    return content.replace("CURRENT", "REMOVED").toByteArray(Charsets.ISO_8859_1).let { defineClass(name, it, 0, it.size) }
+                }
+            }.use { it.loadClass(GivenSource::class.java.name).getMethod(method, String::class.java).invoke(null, type.name) as String }
+        }
+
         /** What the lambda that the method `run` of a definition returns gives for a text and for null. */
         private fun givenOfEach(definition: ClassDef): List<Any?> = compile(definition).use { loader ->
             val cls = loader.loadClass(definition.name)
@@ -1162,8 +1220,22 @@ class Taking<T> {
     fun takeValue(value: T & Any): Boolean = value == "null"
 }
 
-/** Renders a class whose lambda gives its parameter, in the class loader of the test. */
+/** Renders a class that gives its parameter to a lambda or passes it on, in the class loader of the test. */
 object GivenSource {
+    @JvmStatic
+    fun taken(name: String): String = passed(name, "take")
+
+    @JvmStatic
+    fun takenValue(name: String): String = passed(name, "takeValue")
+
+    private fun passed(name: String, method: String): String {
+        val nullable = TypeDef.STRING.makeNullable()
+        val type = TypeDef.parameterized(ClassTypeDef.of(Class.forName(name)), nullable)
+        return render(ClassDef.builder("test.Given").addModifiers(Modifier.PUBLIC).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.Primitive.BOOLEAN)
+            .addParameter("receiver", type).addParameter("value", nullable)
+            .build { _, (receiver, value) -> receiver.invoke(method, listOf<TypeDef>(TypeDef.OBJECT), TypeDef.Primitive.BOOLEAN, listOf(value)).returning() }).build())
+    }
+
     @JvmStatic
     fun of(name: String): String {
         val type = ClassTypeDef.of(Class.forName(name))

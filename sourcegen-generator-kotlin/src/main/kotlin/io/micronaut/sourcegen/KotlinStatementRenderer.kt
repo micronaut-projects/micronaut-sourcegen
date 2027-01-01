@@ -369,29 +369,20 @@ private fun KotlinWriteContext.renderReturn(
     return CodeBlock.of(if (scope.returnLabel == null) "return %L" else "return@${scope.returnLabel} %L", renderReturned(objectDef, methodDef, scope, returned))
 }
 
-/** The value of a return: the one of a case of a switch expression is of the type it yields. */
+/** The value of a return, as what the function declares. */
 private fun KotlinWriteContext.renderReturned(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
     scope: KotlinRenderScope,
     returned: ExpressionDef
 ): CodeBlock {
-    val yieldedType = scope.returnType
-    if (yieldedType != null && !scope.yieldsNullable) {
-        renderVariableNull(objectDef, methodDef, scope, returned, yieldedType)?.let { return it }
-    }
-    val yielded = yieldedType?.let { KotlinConversions.coerce(returned, it) }
-    if (yielded != null && (isPrimitiveType(yieldedType) || isWrittenAsItsType(yielded, yieldedType))) {
-        return renderResult(objectDef, methodDef, scope, yielded, yieldedType, scope.yieldsNullable)
-    }
-    val returnType = yieldedType ?: methodDef.returnType
-    val value = if (returnType != TypeDef.VOID && requiresImplicitReturnCast(returnType, returned.type())) returned.cast(returnType) else returned
-    val acceptsNull = if (yieldedType != null) scope.yieldsNullable
-        else enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
+    scope.returnType?.let { return renderYielded(objectDef, methodDef, scope, returned, it) }
+    val returnType = methodDef.returnType
+    val value = asReturned(returned, returnType)
+    val acceptsNull = enclosingFunctions.any { it === methodDef } && returnsNullable(objectDef, methodDef)
     val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
-    val comparable = if (yieldedType != null) scope.comparableOfJava
-        else if (declaresComparableOfJava(objectDef, methodDef, SignaturePart.resultOf(methodDef))) asTypeOfJava(returnType, objectDef, methodDef) else null
-    val cloned = yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef)
+    val comparable = if (declaresComparableOfJava(objectDef, methodDef, SignaturePart.resultOf(methodDef))) asTypeOfJava(returnType, objectDef, methodDef) else null
+    val cloned = (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef)
     val result = castToTypeOfJava(rendered, comparable, cloned || acceptsNull || returnType.isNullable)
     if (!cloned) {
         return result
@@ -400,6 +391,32 @@ private fun KotlinWriteContext.renderReturned(
     val type = (comparable ?: asType(returnType, objectDef, methodDef)).copy(nullable = false)
     return CodeBlock.of("(kotlin.collections.listOf<%T>(%L) as %T)[0]", type.copy(nullable = true), result, LIST.parameterizedBy(type))
 }
+
+/** The value of a return of a lambda, or of a case of a switch expression. */
+private fun KotlinWriteContext.renderYielded(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    returned: ExpressionDef,
+    type: TypeDef
+): CodeBlock {
+    if (!scope.yieldsNullable) {
+        renderVariableNull(objectDef, methodDef, scope, returned, type)?.let { return it }
+    }
+    val yielded = KotlinConversions.coerce(returned, type)
+    val rendered = if (isPrimitiveType(type) || isWrittenAsItsType(yielded, type)) {
+        val written = renderResult(objectDef, methodDef, scope, yielded, type, scope.yieldsNullable)
+        renderRefusedNull(objectDef, methodDef, scope, yielded.cast(type), type, written)
+    } else {
+        val value = asReturned(returned, type)
+        renderRefusedNull(objectDef, methodDef, scope, value, type, renderAssigned(objectDef, methodDef, scope, value, type, scope.yieldsNullable))
+    }
+    return castToTypeOfJava(rendered, scope.comparableOfJava, !scope.refusesNull && (scope.yieldsNullable || type.isNullable))
+}
+
+/** A returned value, cast to the type of the function where it may not have it. */
+private fun asReturned(returned: ExpressionDef, type: TypeDef): ExpressionDef =
+    if (type != TypeDef.VOID && requiresImplicitReturnCast(type, returned.type())) returned.cast(type) else returned
 
 private fun KotlinWriteContext.renderDefineAndAssign(
     objectDef: ObjectDef?,

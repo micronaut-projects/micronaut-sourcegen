@@ -16,6 +16,7 @@
 package io.micronaut.sourcegen
 
 import com.squareup.kotlinpoet.*
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import io.micronaut.core.reflect.ClassUtils
 import io.micronaut.sourcegen.model.*
 import io.micronaut.sourcegen.model.ExpressionDef.*
@@ -168,9 +169,17 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
         // Kotlin has no literal for void: the class of its Unit is another
         return CodeBlock.of("%T.TYPE", ClassName("java.lang", "Void"))
     }
-    if (literalType is TypeDef.Array && asType(literalType.componentType, null) is ParameterizedTypeName) {
-        // Kotlin has no literal for an array of a generic class. Qualified: a member function named arrayOf would be resolved first
-        return CodeBlock.of("kotlin.arrayOf<%T>().javaClass", asType(arrayElementType(literalType), null))
+    val componentType = (literalType as? TypeDef.Array)?.let { asType(it.componentType, null) }
+    if (componentType is ParameterizedTypeName) {
+        // Kotlin has no literal for an array of a generic class. A type argument need not be within the bound where it names a variable, whose own
+        // one is written for it here: the class is the one of any argument
+        val arguments = (TypeHierarchy.unwrap(literalType.componentType) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty()
+        val component: TypeName = componentType.copy(typeArguments = componentType.typeArguments.mapIndexed { index, name ->
+            if (arguments.getOrNull(index)?.let { TypeHierarchy.mentionsVariable(it) { true } } == true) STAR else name
+        })
+        val element = (1 until literalType.dimensions).fold(component) { type, _ -> ARRAY.parameterizedBy(type) }
+        // Qualified: a member function named arrayOf would be resolved first
+        return CodeBlock.of("kotlin.arrayOf<%T>().javaClass", element)
     }
     // The class of an Int is the one of the primitive, unless asked for the one of the box
     return CodeBlock.of(if (KotlinConversions.unboxed(literalType) != null) "%T::class.javaObjectType" else "%T::class.java",
