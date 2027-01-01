@@ -439,12 +439,43 @@ private fun KotlinWriteContext.renderArrayElement(
     scope: KotlinRenderScope,
     expressionDef: ArrayElement
 ): CodeBlock {
-    return renderReceiver(objectDef, methodDef, scope, expressionDef.expression).toBuilder()
-        .add("[")
-        // A byte, short or char index is widened, as the JVM widens it
-        .add(renderExpressionCode(objectDef, methodDef, scope, KotlinConversions.coerce(expressionDef.indexExpression, TypeDef.Primitive.INT)))
-        .add("]")
-        .build()
+    // A byte, short or char index is widened, as the JVM widens it
+    val index = KotlinConversions.coerce(expressionDef.indexExpression, TypeDef.Primitive.INT)
+    val array = renderReadArray(objectDef, methodDef, scope, expressionDef.expression, isInert(index))
+    return CodeBlock.of("%L[%L]", array, renderExpressionCode(objectDef, methodDef, scope, index))
+}
+
+/**
+ * The array an element is read of. One that can be null is asserted.
+ *
+ * @param inert Whether the index has no effect and cannot fail. Another is evaluated before the null of the array throws
+ */
+private fun KotlinWriteContext.renderReadArray(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    scope: KotlinRenderScope,
+    array: ExpressionDef,
+    inert: Boolean
+): CodeBlock {
+    if (!inert && canBeNullReceiver(objectDef, methodDef, scope, array)) {
+        val rendered = renderExpressionCode(objectDef, methodDef, scope, array, acceptsNull = true)
+        return renderUnassertedReceiver(objectDef, methodDef, scope, array, rendered, null)
+    }
+    if (!anyResult(array) { !isNullLiteral(it) }) {
+        // Kotlin reads no element of a null it knows no type of
+        val none = unwrapCasts(array)
+        return CodeBlock.of("(%L as %T)!!", castOperand(none, renderExpressionCode(objectDef, methodDef, scope, none, acceptsNull = true)),
+            asType(array.type(), objectDef, methodDef).copy(nullable = true))
+    }
+    val rendered = renderReceiver(objectDef, methodDef, scope, array)
+    val asserted = resultsInNull(array) || isKnownNotNull(array, scope)
+    return if (!asserted && (array.type().isNullable || castsNullableResult(unwrapCasts(array)) || switchesToNullable(array))) CodeBlock.of("%L!!", rendered) else rendered
+}
+
+/** Whether a switch, below casts or not, has a result of a nullable type, which is written as it is. The one of a conditional is asserted. */
+private fun switchesToNullable(value: ExpressionDef): Boolean {
+    val composed = unwrapCasts(value)
+    return resultsOf(composed).any { composed !is IfElse && it.type().isNullable || switchesToNullable(it) }
 }
 
 /** A cast: a numeric conversion where Kotlin has no primitive cast, and none where the value already has the type. */
@@ -854,6 +885,41 @@ private fun KotlinWriteContext.renderSwitchYieldCase(
     return CodeBlock.of("%L", builder.build().toString())
 }
 
+/**
+ * The type the lambda of a case is given.
+ *
+ * @property cast The type its result is cast to, or `null` where it has it
+ */
+private class LambdaType(val name: TypeName, val cast: TypeName? = null)
+
+/** The type of the lambda of a case where Kotlin would type it by the literals it returns, and not as the model has it. */
+private fun KotlinWriteContext.typeOfLambda(
+    objectDef: ObjectDef?,
+    methodDef: MethodDef,
+    caseScope: KotlinRenderScope,
+    expressionDef: SwitchYieldCase,
+    typesLiterals: Boolean
+): LambdaType? {
+    val returned = yieldedBy(expressionDef)
+    // The others are cast where they are returned
+    val literals = returned.filterNot { requiresImplicitReturnCast(expressionDef.type, it.type()) || castsBranch(it, expressionDef.type) }
+    if (returned.none { isSupertypeConstant(it) } && !(typesLiterals && literals.any { isIntegerLiteral(it) })
+        && !retypesIntegerLiterals(literals, expressionDef.type, methodDef, objectDef, caseScope)) {
+        return null
+    }
+    val written = asType(expressionDef.type, objectDef, methodDef)
+    val nullable = written.isNullable || caseScope.yieldsNullable || literals.any { canBeNullLiteral(it) }
+        || returned.any { isNullLiteral(it) || castsBranch(it, expressionDef.type) && hasNullableKotlinType(it) }
+    val type = written.copy(nullable = nullable)
+    val casts = returned.filterNot(::isNullLiteral).map { castsBranch(it, expressionDef.type) }
+    return when {
+        type == asKotlinComparable(type) || casts.none { it } -> LambdaType(asKotlinComparable(type))
+        casts.all { it } -> LambdaType(type)
+        // A value that is cast is of Java's Comparable and a literal is of Kotlin's, which have no type in common
+        else -> LambdaType(ANY.copy(nullable = nullable), type)
+    }
+}
+
 /** A case yielding from a branch, or before its end, is a lambda whose returns are the case's value. */
 private fun KotlinWriteContext.renderYieldingLambda(
     objectDef: ObjectDef?,
@@ -867,16 +933,9 @@ private fun KotlinWriteContext.renderYieldingLambda(
     caseScope.declare(label)
     caseScope.returnLabel = label
     val builder = CodeBlock.builder()
-    val returned = yieldedBy(expressionDef)
-    // The others are cast where they are returned
-    val literals = returned.filterNot { requiresImplicitReturnCast(expressionDef.type, it.type()) || castsBranch(it, expressionDef.type) }
-    if (returned.any { isSupertypeConstant(it) } || typesLiterals && literals.any { isIntegerLiteral(it) }
-        || retypesIntegerLiterals(literals, expressionDef.type, methodDef, objectDef, caseScope)) {
-        // Typed as the model has it, and not by the literals it returns
-        val type = asKotlinComparable(asType(expressionDef.type, objectDef, methodDef))
-        val nullable = caseScope.yieldsNullable || literals.any { canBeNullLiteral(it) }
-            || returned.any { isNullLiteral(it) || castsBranch(it, expressionDef.type) && hasNullableKotlinType(it) }
-        builder.add("kotlin.run<%T> %L@{\n", if (nullable) type.copy(nullable = true) else type, label)
+    val type = typeOfLambda(objectDef, methodDef, caseScope, expressionDef, typesLiterals)
+    if (type != null) {
+        builder.add("kotlin.run<%T> %L@{\n", type.name, label)
     } else {
         builder.add("kotlin.run %L@{\n", label)
     }
@@ -887,7 +946,9 @@ private fun KotlinWriteContext.renderYieldingLambda(
             break
         }
     }
-    return builder.unindent().add("}").build()
+    builder.unindent().add("}")
+    type?.cast?.let { builder.add(" as %T", it) }
+    return builder.build()
 }
 
 private fun KotlinWriteContext.renderIsTrue(
@@ -945,6 +1006,30 @@ internal fun hasTopLevelCast(rendered: String): Boolean {
     return false
 }
 
+/**
+ * Whether Kotlin knows a value by types that no value of another has in common: a conditional or a switch by its results, whatever
+ * type the model gives it, but for one that is a primitive or a box, which the results are converted to. Nothing is known here of a
+ * type that is not compiled yet, which Kotlin does know.
+ *
+ * @param ofComposed Whether the value is a result
+ */
+private fun resultsInUnrelatedTypes(operand: ExpressionDef, checked: TypeDef, ofComposed: Boolean = false): Boolean {
+    val value = if (operand is Cast && !isPrimitiveType(operand.type) && !changesValue(operand)) collapseNestedCasts(operand, TypeDef.OBJECT) else operand
+    val results = resultsOf(value)
+    val type = if (value is Constant) literalTypeOf(value) else value.type()
+    val number = isPrimitiveType(type) || KotlinConversions.unboxed(type) != null
+    val unrelated = { known: Boolean -> unrelatedTypes(type, checked) || known && (javaClassOf(type) == null || javaClassOf(checked) == null) }
+    return when {
+        isNullLiteral(value) -> true
+        number || results.isEmpty() -> unrelated(number || ofComposed)
+        // A result that is cast is known by the type of the whole
+        else -> results.all { if (castsBranch(it, type)) unrelated(true) else resultsInUnrelatedTypes(it, checked, true) }
+    }
+}
+
+/** Whether a cast that is read as it is throws, or makes another type of the value. */
+private fun changesValue(cast: Cast): Boolean = isCheckedCast(writtenCast(cast)) || isBoxedNumericCast(cast)
+
 private fun KotlinWriteContext.renderInstanceOf(
     objectDef: ObjectDef?,
     methodDef: MethodDef,
@@ -954,7 +1039,7 @@ private fun KotlinWriteContext.renderInstanceOf(
     val expression = expressionDef.expression
     smartCastKey(expression)?.let { scope.markSmartCast(it) }
     // A cast that can fail throws before the check, and one that converts makes another type of the value
-    val checked = expression is Cast && (isCheckedCast(writtenCast(expression)) || isBoxedNumericCast(expression))
+    val checked = expression is Cast && changesValue(expression)
     var operand = renderExpressionCode(objectDef, methodDef, scope, expression, !checked, acceptsNull = true)
     val isCast = hasTopLevelCast(operand.toString())
     if (requiresCastOperandParentheses(unwrapCasts(expression)) || isCast) {
@@ -962,7 +1047,9 @@ private fun KotlinWriteContext.renderInstanceOf(
         operand = addParentheses(operand)
     }
     val type = if (checked) expression.type() else referencedType(expression)
-    if (unrelatedTypes(type, expressionDef.instanceType) || isCast && (javaClassOf(type) == null || javaClassOf(expressionDef.instanceType) == null)) {
+    if (unrelatedTypes(type, expressionDef.instanceType)
+        || !checked && !isNullLiteral(expression) && resultsInUnrelatedTypes(expression, expressionDef.instanceType)
+        || isCast && (javaClassOf(type) == null || javaClassOf(expressionDef.instanceType) == null)) {
         // Kotlin rejects a check that is always false, which Java makes of the value as an Object
         operand = CodeBlock.of(CAST_FORMAT, operand, ANY.copy(nullable = true))
     }
