@@ -1502,9 +1502,7 @@ private fun KotlinWriteContext.renderMethodReference(
     expressionDef: MethodReferenceExpression
 ): CodeBlock {
     val instance = expressionDef.instance()
-    if (!expressionDef.isConstructor) {
-        renderAdaptedReference(objectDef, methodDef, scope, expressionDef, instance)?.let { return it }
-    }
+    renderAdaptedReference(objectDef, methodDef, scope, expressionDef, instance)?.let { return it }
     // A callable reference is not a functional interface on its own, so it is wrapped
     // in the SAM constructor of the interface being implemented
     val builder = CodeBlock.builder().add("%T(", asSamType(expressionDef.type(), objectDef, null))
@@ -2102,13 +2100,13 @@ private fun KotlinWriteContext.renderAdaptedReference(
         val cast = comparables.getOrNull(index) ?: type?.let { asType(if (nullable) it.makeNullable() else it, objectDef, methodDef) }
         if (cast == null) CodeBlock.of("%N", names[index]) else CodeBlock.of("%N as %T", names[index], cast)
     }
-    var call = CodeBlock.of(
-        "%L.%N(%L)",
-        if (receiver != null) CodeBlock.of("%N", receiver) else if (instance != null) renderExpressionCode(objectDef, methodDef, scope, instance)
-            else CodeBlock.of("%T", asStaticOwnerName(owner!!)),
-        reference.method().name,
-        arguments.joinToCode(", ")
-    )
+    val called = when {
+        reference.isConstructor -> CodeBlock.of("%T", asClassName(reference.owner()))
+        receiver != null -> CodeBlock.of("%N.%N", receiver, reference.method().name)
+        instance != null -> CodeBlock.of("%L.%N", renderExpressionCode(objectDef, methodDef, scope, instance), reference.method().name)
+        else -> CodeBlock.of("%T.%N", asStaticOwnerName(reference.owner()), reference.method().name)
+    }
+    var call = CodeBlock.of("%L(%L)", called, arguments.joinToCode(", "))
     (comparableResult ?: adaptation?.resultType()?.let { asType(it, objectDef, methodDef) })?.let { call = CodeBlock.of(CAST_FORMAT, call, it) }
     val lambda = CodeBlock.of(
         "%T { %L -> %L }", asSamType(reference.type(), objectDef, null), names.joinToString(", "), call

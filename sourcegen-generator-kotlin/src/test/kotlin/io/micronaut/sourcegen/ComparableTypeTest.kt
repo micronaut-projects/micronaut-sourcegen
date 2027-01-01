@@ -446,6 +446,14 @@ class ComparableTypeTest {
                 assertEquals(expected, cls.getMethod("run").invoke(created.newInstance(*values.toTypedArray())), definition.name)
             }
         }
+        val function = TypeDef.parameterized(ClassTypeDef.of(java.util.function.Function::class.java), BOUNDED, parent.asTypeDef())
+        val factory = InterfaceDef.builder("test.Factory").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("create").addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT).returns(parent.asTypeDef()).addParameter("value", BOUNDED).build()).build()
+        for ((type, name) in listOf(function to "apply", factory.asTypeDef() to "create")) {
+            val creating = ClassDef.builder("test.Creating").addModifiers(Modifier.PUBLIC).addMethod(run { _, _ -> type.constructorReference(parent.asTypeDef(), constructor().addParameter("value", BOUNDED).build())
+                .invoke(name, listOf<TypeDef>(BOUNDED), parent.asTypeDef(), listOf(constant(5))).field("value", BOUNDED).returning() }).build()
+            compile(creating, parent, factory).use { loader -> assertEquals(5, loader.loadClass(creating.name).getMethod("run").invoke(newInstance(loader, creating)), name) }
+        }
         val constants = EnumDef.builder("test.Constants").addModifiers(Modifier.PUBLIC).addEnumConstant("FIVE", constant(5)).addField(FieldDef.builder("value", BOUNDED).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build())
             .addMethod(MethodDef.constructor().addModifiers(Modifier.PRIVATE).addParameter("value", BOUNDED).build { self, (value) -> self.field("value", BOUNDED).put(value) })
             .addMethod(run { self, _ -> self.field("value", BOUNDED).returning() }).build()
@@ -479,6 +487,9 @@ class ComparableTypeTest {
             .addMethod(MethodDef.builder("again").addModifiers(Modifier.PUBLIC).returns(bounded).addParameter("value", bounded).build { self, (value) -> self.invoke(same().build(), value).returning() }).build()
         val changer = InterfaceDef.builder("test.Changer").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).addMethod(same().addModifiers(Modifier.ABSTRACT).build()).build()
         val inferring = MethodDef.builder("inferring").addModifiers(Modifier.PUBLIC).addTypeVariable(variable).returns(bounded).addParameter("value", bounded).build { _, (value) -> value.returning() }
+        val self = TypeDef.variable("T", comparableOf(TypeDef.variable("T")))
+        val recursive = MethodDef.builder("recursive").addModifiers(Modifier.PUBLIC).addTypeVariable(self).returns(comparableOf(TypeDef.wildcardSubtypeOf(self)))
+            .addParameter("value", comparableOf(TypeDef.wildcardSubtypeOf(self))).build { _, (value) -> value.returning() }
         val integer = TypeDef.of(Int::class.javaObjectType)
         val integers = comparableOf(TypeDef.wildcardSubtypeOf(integer))
         val typed = listOf(integers)
@@ -486,6 +497,8 @@ class ComparableTypeTest {
         val onSink = { use: (VariableDef) -> StatementDef -> sinkOf.instantiate().newLocal("sink", use) }
         val uses = mapOf<String, (ExpressionDef, ExpressionDef) -> ExpressionDef>(
             "inferred" to { self, value -> self.invoke(inferring, value) },
+            "inferred of a constant" to { self, _ -> self.invoke(inferring, constant(5)) },
+            "inferred of itself" to { self, _ -> self.invoke(recursive, constant(5)) },
             "lambda" to { _, value -> changerOf.getLambda().implement { _, (given) -> given.returning() }.invoke("same", typed, integers, listOf(value)) },
             "reference" to { self, value -> changerOf.methodReference(self, inferring).invoke("same", typed, integers, listOf(value)) }
         )
@@ -497,11 +510,25 @@ class ComparableTypeTest {
             "field" to { _, value -> onSink { StatementDef.multi(it.field("value", integers.makeNullable()).put(value), it.field("value", integers.makeNullable()).returning()) } }
         )
         for ((name, use) in statements) {
-            val definition = ClassDef.builder("test.Use").addModifiers(Modifier.PUBLIC).addMethod(inferring).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
+            val definition = ClassDef.builder("test.Use").addModifiers(Modifier.PUBLIC).addMethod(inferring).addMethod(recursive).addMethod(MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT)
                 .addParameter("value", integers).build { self, (value) -> use(self, value) }).build()
             compile(definition, sink, changer).use { loader ->
                 assertEquals(5, loader.loadClass(definition.name).getMethod("run", Comparable::class.java).invoke(newInstance(loader, definition), 5), name)
             }
+        }
+    }
+
+    /** The method of a compiled type is found where it takes arrays too. */
+    @Test
+    fun methodThatTakesArraysIsOverridden() {
+        val integers = TypeDef.array(TypeDef.of(Int::class.javaObjectType))
+        val definition = ClassDef.builder("test.Chooser").addModifiers(Modifier.PUBLIC)
+            .addSuperinterface(TypeDef.parameterized(ClassTypeDef.of(JavaResults.NumberChooser::class.java), TypeDef.of(Int::class.javaObjectType)))
+            .addMethod(MethodDef.builder("choose").addModifiers(Modifier.PUBLIC).overrides().returns(BOUNDED).addParameter("names", TypeDef.array(TypeDef.STRING))
+                .addParameter("numbers", TypeDef.array(TypeDef.Primitive.INT, 2)).addParameter("values", integers).addParameter("value", BOUNDED).build { _, parameters -> parameters[3].returning() }).build()
+        compile(definition).use { loader ->
+            val chooser = newInstance(loader, definition) as JavaResults.NumberChooser<*>
+            assertEquals(5, JavaResults.NumberChooser::class.java.methods.single().invoke(chooser, arrayOf<String>(), arrayOf<IntArray>(), arrayOf<Int>(), 5))
         }
     }
 

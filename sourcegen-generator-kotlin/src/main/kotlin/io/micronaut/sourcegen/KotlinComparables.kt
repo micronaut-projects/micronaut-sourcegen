@@ -34,7 +34,7 @@ import io.micronaut.sourcegen.model.MethodReferenceExpression
 import io.micronaut.sourcegen.model.ObjectDef
 import io.micronaut.sourcegen.model.TypeDef
 import io.micronaut.sourcegen.model.TypeHierarchy
-import java.lang.reflect.TypeVariable
+import java.lang.reflect.Type
 import javax.lang.model.element.Modifier
 
 /*
@@ -153,7 +153,10 @@ internal fun KotlinWriteContext.typeOfJava(
             val arguments = definition?.let { TypeHierarchy.asSupertype(receiver, it.asTypeDef().name, generationScope.hierarchyLookup()) }
                 ?.let { TypeHierarchy.typeArguments(it, generationScope.hierarchyLookup()) }.orEmpty()
                 .mapValues { (_, argument) -> asType((argument as? TypeDef.Wildcard)?.upperBounds?.firstOrNull() ?: argument, objectDef, methodDef) }
-            withArguments(asTypeOfJava(declaration.type, definition, declaration.method)) { arguments[it.name] ?: if (definition === objectDef) it else it.bounds.first() }
+            val inferred = declaration.method?.typeVariables.orEmpty().map { it.name }
+            withArguments(asTypeOfJava(declaration.type, definition, declaration.method)) { variable ->
+                if (variable.name in inferred) null else arguments[variable.name] ?: variable.takeIf { definition === objectDef }
+            }
         }
     }
 }
@@ -211,10 +214,7 @@ private fun KotlinWriteContext.declared(definition: ObjectDef, part: SignaturePa
         return type?.let { Declaration(it, namesComparableOfJava(it), definition) }
     }
     val method = if (exact) declaredCallee(definition, part.name, types) else definition.methods.firstOrNull { method ->
-        method.name == part.name && method.parameters.size == types.size && method.parameters.indices.all { index ->
-            val type = TypeHierarchy.unwrap(method.parameters[index].type)
-            type is TypeDef.TypeVariable || TypeHierarchy.erasedName(type) == TypeHierarchy.erasedName(types[index])
-        }
+        method.name == part.name && method.parameters.size == types.size && types.indices.all { takes(method.parameters[it].type, types[it]) }
     }
     if (method != null) {
         val own = if (part.index == null) SignaturePart.resultOf(method) else SignaturePart.parameterOf(method, part.index)
@@ -234,18 +234,30 @@ private fun declares(loaded: Class<*>, part: SignaturePart, exact: Boolean): Boo
         return types != null || classes.any { type -> type.declaredFields.any { it.name == part.name } }
     }
     return (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).any { method ->
-        method.name == part.name && method.parameterCount == types.size && types.indices.all { index ->
-            method.parameterTypes[index].name == TypeHierarchy.erasedName(types[index]) || !exact && method.genericParameterTypes[index] is TypeVariable<*>
-        }
+        val declared: Array<out Type> = if (exact) method.parameterTypes else method.genericParameterTypes
+        method.name == part.name && declared.size == types.size && types.indices.all { takes(TypeHierarchy.typeDefOf(declared[it]), types[it]) }
     }
 }
 
-/** A type with other types for its variables. */
-private fun withArguments(type: TypeName, argumentOf: (TypeVariableName) -> TypeName): TypeName = when (type) {
-    is TypeVariableName -> argumentOf(type)
-    is ParameterizedTypeName -> type.copy(type.isNullable, type.annotations, type.tags, type.typeArguments.map { withArguments(it, argumentOf) })
-    is WildcardTypeName -> if (type == STAR) type else if (type.inTypes.isNotEmpty()) WildcardTypeName.consumerOf(withArguments(type.inTypes.single(), argumentOf))
-        else WildcardTypeName.producerOf(withArguments(type.outTypes.single(), argumentOf))
+/** Whether a parameter is of a type, or of a variable that can stand for it. */
+private fun takes(parameter: TypeDef, type: TypeDef): Boolean {
+    val declared = TypeHierarchy.unwrap(parameter)
+    return ((declared as? TypeDef.Array)?.componentType ?: declared) is TypeDef.TypeVariable || TypeHierarchy.erasedName(declared) == TypeHierarchy.erasedName(type)
+}
+
+/**
+ * A type with other types for its variables.
+ *
+ * @param bounded    The variables whose bounds are being written, which a bound that names one of them does not write again
+ * @param argumentOf Gives the type for a variable, or `null` for its bound
+ */
+private fun withArguments(type: TypeName, bounded: Set<String> = emptySet(), argumentOf: (TypeVariableName) -> TypeName?): TypeName = when (type) {
+    is TypeVariableName -> argumentOf(type) ?: if (type.name in bounded) STAR else withArguments(type.bounds.first(), bounded + type.name, argumentOf)
+    is ParameterizedTypeName -> type.copy(type.isNullable, type.annotations, type.tags, type.typeArguments.map { withArguments(it, bounded, argumentOf) })
+    is WildcardTypeName -> {
+        val bound = type.inTypes.ifEmpty { type.outTypes }.single().let { if (type == STAR) type else withArguments(it, bounded, argumentOf) }
+        if (bound == STAR) STAR else if (type.inTypes.isNotEmpty()) WildcardTypeName.consumerOf(bound) else WildcardTypeName.producerOf(bound)
+    }
     else -> type
 }
 

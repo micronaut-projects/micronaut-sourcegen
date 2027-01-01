@@ -166,6 +166,11 @@ public final class JavaResults {
         Comparable<? extends Number> number(Comparable<? extends Number> value);
     }
 
+    /** Takes arrays with it. */
+    public interface NumberChooser<T> {
+        Comparable<? extends Number> choose(String[] names, int[][] numbers, T[] values, Comparable<? extends Number> value);
+    }
+
     /** Takes values of types that Kotlin maps to its own. */
     public interface Selector {
         Comparable<String> select(Comparable<String> text, Comparable<? extends Number> number, Comparable<?> any, Cloneable array);
