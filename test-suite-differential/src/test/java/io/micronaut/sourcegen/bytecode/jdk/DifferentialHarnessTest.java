@@ -18,6 +18,7 @@ package io.micronaut.sourcegen.bytecode.jdk;
 import io.micronaut.sourcegen.bytecode.jdk.DiffBackends.Backend;
 import io.micronaut.sourcegen.bytecode.jdk.DiffBackends.Model;
 import io.micronaut.sourcegen.bytecode.jdk.DiffBackends.Result;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
@@ -47,9 +48,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  *
  * <p>The Java source compiled with javac is the reference. When javac accepts a model, every other
  * backend that does not decline it must behave the same: the same result or exception for every
- * input. When javac rejects it the model is not valid Java, and a backend may reject it or write
- * what it makes of it, but when both bytecode writers write a class for it the two classes must
- * behave the same.</p>
+ * input. When javac rejects it the model is not valid Java, and a bytecode writer may reject it or
+ * write what it makes of it. What it writes is the reference then: the other writer must behave the
+ * same where it writes a class as well, and so must Kotlin, which has to compile.</p>
  *
  * <p>Known disagreements are listed in {@code differential-allowlist.txt}, each with the verdicts
  * of the backends. A disagreement that is not listed fails, and so does a listed case that now
@@ -161,24 +162,18 @@ class DifferentialHarnessTest {
     private static String verdicts(Map<Backend, Result> byBackend) {
         Result java = byBackend.get(Backend.JAVA);
         boolean validJava = java.failure == null;
-        String reference = validJava ? outcomes(java) : null;
+        List<String> reference = reference(byBackend);
         Map<Backend, String> labels = new LinkedHashMap<>();
         boolean disagree = false;
         for (var entry : byBackend.entrySet()) {
             Result result = entry.getValue();
-            boolean compared = validJava || entry.getKey() == Backend.ASM || entry.getKey() == Backend.JDK;
             String label;
             if (result.declined()) {
                 label = "declined";
             } else if (result.failure != null) {
                 label = result.failure.substring(0, Math.max(0, result.failure.indexOf(':')));
-                disagree |= validJava;
-            } else if (!compared) {
-                label = "ok";
-            } else if (reference == null) {
-                reference = outcomes(result);
-                label = "ok";
-            } else if (reference.equals(outcomes(result))) {
+                disagree |= validJava || reference != null && entry.getKey() == Backend.KOTLIN;
+            } else if (reference == null || reference.equals(result.outcomes)) {
                 label = "ok";
             } else {
                 label = "differs";
@@ -192,8 +187,15 @@ class DifferentialHarnessTest {
         return labels.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).collect(Collectors.joining(" "));
     }
 
-    private static String outcomes(Result result) {
-        return String.join("|", result.outcomes);
+    /**
+     * The outcomes the backends are compared with: those of javac, or, when it rejects the model, of the bytecode.
+     *
+     * @param byBackend The result of every backend
+     * @return The outcomes, or null when neither javac nor a bytecode writer wrote a class
+     */
+    private static @Nullable List<String> reference(Map<Backend, Result> byBackend) {
+        return Stream.of(Backend.JAVA, Backend.ASM, Backend.JDK).map(byBackend::get)
+            .filter(result -> result.failure == null).findFirst().map(result -> result.outcomes).orElse(null);
     }
 
     /**
