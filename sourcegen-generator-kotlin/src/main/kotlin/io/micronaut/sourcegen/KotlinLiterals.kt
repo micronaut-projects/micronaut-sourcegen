@@ -174,7 +174,7 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
         // Kotlin has no literal for an array of a generic class, whose class is the one of any type argument
         val arguments = (TypeHierarchy.unwrap(literalType.componentType) as? ClassTypeDef.Parameterized)?.typeArguments.orEmpty()
         val component: TypeName = componentType.copy(typeArguments = componentType.typeArguments.mapIndexed { index, name ->
-            if (arguments.getOrNull(index)?.let { namesUnknownVariable(it) } == true) STAR else name
+            if (arguments.getOrNull(index)?.let { namesUnknownVariable(it) } == true || namesSupertypeInCollection(componentType.rawType, name)) STAR else name
         })
         val element = (1 until literalType.dimensions).fold(component) { type, _ -> ARRAY.parameterizedBy(type) }
         // Qualified: a member function named arrayOf would be resolved first
@@ -192,9 +192,17 @@ private fun KotlinWriteContext.renderClassLiteral(literal: TypeDef): CodeBlock {
 private fun namesUnknownVariable(argument: TypeDef): Boolean = when (val type = TypeHierarchy.unwrap(argument)) {
     is TypeDef.TypeVariable -> TypeHierarchy.mentionsVariable(type.bounds.singleOrNull() ?: type) { true }
     is TypeDef.Array -> namesUnknownVariable(type.componentType)
-    is TypeDef.Wildcard -> type.upperBounds.any(::namesUnknownVariable) || type.lowerBounds.any { bound -> TypeHierarchy.mentionsVariable(bound) { true } }
+    is TypeDef.Wildcard -> (type.upperBounds + type.lowerBounds).any(::namesUnknownVariable)
     is ClassTypeDef.Parameterized -> TypeHierarchy.mentionsVariable(type.rawType) { true } || type.typeArguments.any(::namesUnknownVariable)
     else -> TypeHierarchy.mentionsVariable(type) { true }
+}
+
+/** Whether a type argument is or names a `List<? super String>`, which Kotlin does not have: its collections are of `out E`. */
+private fun namesSupertypeInCollection(type: ClassName, argument: TypeName): Boolean = when (argument) {
+    is WildcardTypeName -> argument.inTypes.isNotEmpty() && type.packageName == "kotlin.collections"
+        || (argument.inTypes + argument.outTypes).any { it is ParameterizedTypeName && namesSupertypeInCollection(type, it) }
+    is ParameterizedTypeName -> argument.typeArguments.any { namesSupertypeInCollection(argument.rawType, it) }
+    else -> false
 }
 
 /**

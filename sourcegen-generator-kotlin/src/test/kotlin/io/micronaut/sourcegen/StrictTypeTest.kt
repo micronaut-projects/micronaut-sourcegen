@@ -113,9 +113,15 @@ class StrictTypeTest {
             val returned = TypeDef.parameterized(ClassTypeDef.of(Class::class.java), of(nested(TypeDef.STRING)).array())
             assertEquals(List::class.java.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(of(nested(text)).array()).returning() })
         }
-        // Kotlin has no list of a supertype
-        val supertypes = of(of(TypeDef.wildcardSupertypeOf(text))).array()
-        assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(supertypes).returning() })
+        // Kotlin has no list of a supertype, but a class of one
+        for (type in listOf(TypeDef.STRING, text)) {
+            val supertypes = TypeDef.wildcardSupertypeOf(type)
+            for (list in listOf(of(supertypes), of(of(supertypes)), of(TypeDef.wildcardSubtypeOf(of(supertypes))))) {
+                assertEquals(List::class.java.arrayType(), runMethod("test.Classes", TypeDef.of(Class::class.java), listOf()) { _, _ -> constant(list.array()).returning() })
+            }
+            val returned = TypeDef.parameterized(Class::class.java, TypeDef.parameterized(Class::class.java, TypeDef.wildcardSupertypeOf(TypeDef.STRING)).array())
+            assertEquals(Class::class.java.arrayType(), runMethod("test.Classes", returned, listOf()) { _, _ -> constant(TypeDef.parameterized(Class::class.java, supertypes).array()).returning() })
+        }
         // The first of two bounds is out of the bounds of the class
         val task = TypeDef.TypeVariable("T", listOf(TypeDef.of(Number::class.java), TypeDef.of(Runnable::class.java)))
         val tasks = TypeDef.parameterized(ClassTypeDef.of(Tasks::class.java), task).array()
