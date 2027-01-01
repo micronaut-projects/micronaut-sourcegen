@@ -233,9 +233,16 @@ private fun declares(loaded: Class<*>, part: SignaturePart, exact: Boolean): Boo
     if (types == null || part.name == MethodDef.CONSTRUCTOR) {
         return types != null || classes.any { type -> type.declaredFields.any { it.name == part.name } }
     }
-    return (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).any { method ->
-        val declared: Array<out Type> = if (exact) method.parameterTypes else method.genericParameterTypes
-        method.name == part.name && declared.size == types.size && types.indices.all { takes(TypeHierarchy.typeDefOf(declared[it]), types[it]) }
+    return try {
+        (classes.flatMap { it.declaredMethods.asSequence() } + loaded.methods).filter { it.name == part.name && it.parameterCount == types.size }.any { method ->
+            val declared: Array<out Type> = if (exact) method.parameterTypes else method.genericParameterTypes
+            types.indices.all { takes(TypeHierarchy.typeDefOf(declared[it]), types[it]) }
+        }
+    } catch (e: LinkageError) {
+        // One that names a type which is not there
+        !exact
+    } catch (e: TypeNotPresentException) {
+        !exact
     }
 }
 

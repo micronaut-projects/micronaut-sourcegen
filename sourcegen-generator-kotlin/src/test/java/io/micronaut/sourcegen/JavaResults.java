@@ -166,6 +166,21 @@ public final class JavaResults {
         Comparable<? extends Number> number(Comparable<? extends Number> value);
     }
 
+    /** Has other methods, which name a type that a test hides. */
+    public interface IncompleteChanger {
+        Comparable<? extends Number> number(Comparable<? extends Number> value);
+
+        default void all(java.util.List<Hidden> values) {
+        }
+
+        default void number(java.util.List<Hidden> values, int count) {
+        }
+    }
+
+    /** Is not there where a test generates a class. */
+    public interface Hidden {
+    }
+
     /** Takes arrays with it. */
     public interface NumberChooser<T> {
         Comparable<? extends Number> choose(String[] names, int[][] numbers, T[] values, Comparable<? extends Number> value);

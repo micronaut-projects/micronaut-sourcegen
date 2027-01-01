@@ -298,7 +298,7 @@ class ComparableTypeTest {
     /** A `clone` gives null where the model does, which the one of Kotlin is not declared to. */
     @Test
     fun cloneGivesNull() {
-        for (returned in listOf(TypeDef.OBJECT, TypeDef.OBJECT.makeNullable(), TypeDef.STRING.makeNullable(), ClassTypeDef.of("test.Copy"))) {
+        for (returned in listOf(TypeDef.OBJECT, TypeDef.OBJECT.makeNullable(), TypeDef.STRING.makeNullable(), ClassTypeDef.of("test.Copy"), BOUNDED.makeNullable())) {
             val held = FieldDef.builder("held", returned.makeNullable()).addModifiers(Modifier.PUBLIC).build()
             // A value typed nullable is asserted where the model gives a type that is not, as in any method
             val values = listOf<(ExpressionDef) -> ExpressionDef>({ nullValue() }, { ExpressionDef.IfElse(it.isNull, nullValue(), it, returned) }, { it }).take(if (returned.isNullable) 3 else 2)
@@ -532,6 +532,19 @@ class ComparableTypeTest {
         }
     }
 
+    /** The method of a compiled type is found where another one names a type that is not there. */
+    @Test
+    fun methodOfAnIncompleteTypeIsOverridden() {
+        val classpath = System.getProperty("java.class.path").split(File.pathSeparator).map { File(it).toURI().toURL() }
+        val source = object : URLClassLoader(classpath.toTypedArray(), ClassLoader.getPlatformClassLoader()) {
+            override fun findClass(name: String): Class<*> = if (name == JavaResults.Hidden::class.java.name) throw ClassNotFoundException(name) else super.findClass(name)
+        }.use { it.loadClass(IncompleteSource::class.java.name).getMethod("get").invoke(null) as String }
+        compileAndLoad(source).use { loader ->
+            val changer = loader.loadClass("test.Incomplete").getConstructor().newInstance() as JavaResults.IncompleteChanger
+            assertEquals(5, JavaResults.IncompleteChanger::class.java.getMethod("number", Comparable::class.java).invoke(changer, 5))
+        }
+    }
+
     /** An interface of the sources has the types Kotlin gives it, as a compiled one has. */
     @Test
     fun interfaceOfTheSourcesIsImplemented() {
@@ -722,5 +735,17 @@ class ComparableTypeTest {
             arrayOf(comparableOf(TypeDef.wildcardSubtypeOf(TypeDef.of(Number::class.java))), 5), arrayOf(comparableOf(TypeDef.wildcardSupertypeOf(TypeDef.STRING)), "ab"),
             arrayOf(COMPARABLE.array(), arrayOf("ab")), arrayOf(CLONEABLE, intArrayOf(5))
         )
+    }
+}
+
+/** A class that implements an interface, generated where a type it names is not there. */
+object IncompleteSource {
+    @JvmStatic
+    fun get(): String {
+        val bounded = TypeDef.parameterized(ClassTypeDef.of(Comparable::class.java), TypeDef.wildcardSubtypeOf(TypeDef.of(Number::class.java)))
+        val number = MethodDef.builder("number").addModifiers(Modifier.PUBLIC).overrides().returns(bounded).addParameter("value", bounded).build { self, (value) ->
+            StatementDef.multi(self.invoke("toString", listOf(), TypeDef.STRING, listOf()) as StatementDef, value.returning())
+        }
+        return render(ClassDef.builder("test.Incomplete").addModifiers(Modifier.PUBLIC).addSuperinterface(ClassTypeDef.of(JavaResults.IncompleteChanger::class.java)).addMethod(number).build())
     }
 }

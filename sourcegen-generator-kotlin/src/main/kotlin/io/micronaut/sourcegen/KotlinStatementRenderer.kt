@@ -391,15 +391,14 @@ private fun KotlinWriteContext.renderReturned(
     val rendered = renderAssigned(objectDef, methodDef, scope, value, returnType, acceptsNull)
     val comparable = if (yieldedType != null) scope.comparableOfJava
         else if (declaresComparableOfJava(objectDef, methodDef, SignaturePart.resultOf(methodDef))) asTypeOfJava(returnType, objectDef, methodDef) else null
-    return when {
-        comparable != null -> castToTypeOfJava(rendered, comparable, acceptsNull || returnType.isNullable)
-        yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef) ->
-            // The result of Kotlin's is not null, which is not checked of an element of a list
-            asType(returnType, objectDef, methodDef).copy(nullable = false).let { type ->
-                CodeBlock.of("(kotlin.collections.listOf<%T>(%L) as %T)[0]", type.copy(nullable = true), rendered, LIST.parameterizedBy(type))
-            }
-        else -> rendered
+    val cloned = yieldedType == null && (returnType.isNullable || canBeNullLiteral(value)) && overridesClone(objectDef, methodDef)
+    val result = castToTypeOfJava(rendered, comparable, cloned || acceptsNull || returnType.isNullable)
+    if (!cloned) {
+        return result
     }
+    // The result of Kotlin's is not null, which is not checked of an element of a list
+    val type = (comparable ?: asType(returnType, objectDef, methodDef)).copy(nullable = false)
+    return CodeBlock.of("(kotlin.collections.listOf<%T>(%L) as %T)[0]", type.copy(nullable = true), result, LIST.parameterizedBy(type))
 }
 
 private fun KotlinWriteContext.renderDefineAndAssign(
