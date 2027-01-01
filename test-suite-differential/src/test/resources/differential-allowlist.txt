@@ -44,3 +44,11 @@ JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: param array element String[]
 # The model names the test class DiffWriterParity, which is package-private: a public class cannot expose it in Kotlin,
 # nor can one of another package name it in Java.
 JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: varargs reference bound to a field reads it where it is created
+
+# The result of a chain of generic calls in a local of another type argument: neither source generator names the type
+# argument of Stream.of, so both compilers infer an Optional<Integer> for the Optional<Comparable<? extends Number>>.
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: comparable, first of a stream of a Comparable of some number local
+
+# A compareTo of an Object called on a class that declares it for itself: the bytecode calls the bridge method, which the
+# sources cannot name.
+JAVA=COMPILE KOTLIN=COMPILE ASM=ok JDK=ok :: comparable, class compared by itself

@@ -59,9 +59,6 @@ final class DiffKnownTypes {
                     continue;
                 }
                 for (Class<?> checked : List.of(Integer.class, Long.class, Double.class, String.class)) {
-                    if (isRejectedByJavac(name, composition, checked)) {
-                        continue;
-                    }
                     added(m, name + " in a " + composition + (type == NUMBER ? " of numbers" : "") + ", checked for " + checked.getSimpleName(), values(5), ALONE,
                         v -> asString(TypeDef.Primitive.BOOLEAN, composed.of(v, results.get(0).apply(v), results.get(1).apply(v), type).instanceOf(ClassTypeDef.of(checked))));
                 }
@@ -74,16 +71,6 @@ final class DiffKnownTypes {
             compositions().forEach((composition, composed) -> added(m, constant + " typed Object in a " + composition + " of Comparable", values(5), ALONE,
                 v -> OVERLOADS.invokeStatic("result", List.of(TypeDef.OBJECT), TypeDef.STRING, composed.of(v, typed.apply(v), typed.apply(v), COMPARABLE))));
         }
-    }
-
-    /** Whether the Java generator writes a check javac rejects: of a primitive, or of a box a case yields. Kotlin would not be compared. */
-    private static boolean isRejectedByJavac(String results, String composition, Class<?> checked) {
-        return switch (results) {
-            case "two ints" -> checked == Integer.class;
-            case "two longs" -> checked == Long.class;
-            case "a Long and null" -> composition.startsWith("case") && checked != Long.class;
-            default -> false;
-        };
     }
 
     /** Reads an element of an array that is null where the flag is set, by an index: one that fails does so before the read does. */
