@@ -552,12 +552,16 @@ private fun KotlinWriteContext.smartCastComposedArgument(argument: Argument): Co
     val smartCast = composedOf(value).any { result -> stableName(result)?.let { scope.isSmartCast(it) } == true }
     if (!smartCast && (passed !== value || !resultsInSmartCast(value, scope))
         || mayRefuseNull(argument) && (!smartCast || canBeNullLiteral(lastResult(value)))
-        // Kotlin's Comparable<in String> takes no Any, and has no other overload to keep
-        || castType == TypeDef.OBJECT && !call.overloaded && isComparison(call)) {
+        || isComparedObject(argument)) {
         return null
     }
     val (operand, type) = selectedAs(argument, if (smartCast && explicitTypeArgument(argument) == null) castType!! else modeledType(argument))
     CodeBlock.of(CAST_FORMAT, operand, type)
+}
+
+/** Whether the argument is the `Object` of a comparison: Kotlin's `Comparable<in String>` takes no `Any`, and has no other overload to keep. */
+private fun KotlinWriteContext.isComparedObject(argument: Argument): Boolean = with(argument) {
+    castType == TypeDef.OBJECT && !call.overloaded && isComparison(call)
 }
 
 /** Whether a conditional or a switch results in a variable that was smart cast, or that it checks or casts itself. */
@@ -724,10 +728,7 @@ private fun KotlinWriteContext.assertedResult(argument: Argument, result: Expres
         return rendered
     }
     if (calleeOf(result, objectDef) == null) {
-        // The comparison of Java takes the literal too, and throws
-        val refused = refusesNullable(argument, result)
-            || canBeNullLiteral(result) && isComparison(call) && !isReceiverArgumentNullable(argument) && takesNull(argument) == false
-        return if (refused) asserted(result, rendered) else rendered
+        return if (refusesNullable(argument, result) || refusesComparedNull(argument, result)) asserted(result, rendered) else rendered
     }
     if (refusesNullableResult(argument, result)) CodeBlock.of("%L!!", rendered) else rendered
 }
@@ -744,6 +745,11 @@ private fun KotlinWriteContext.refusesNullableResult(argument: Argument, result:
 private fun KotlinWriteContext.refusesNullable(argument: Argument, value: ExpressionDef): Boolean = with(argument) {
     (valueType.isNullable || !takesVariable(argument))
         && isKotlinNullable(value, objectDef, methodDef, scope) && refusesNull(argument, value, true)
+}
+
+/** Whether the parameter is the one of a comparison that takes no null literal: the comparison of Java takes it, and throws. */
+private fun KotlinWriteContext.refusesComparedNull(argument: Argument, value: ExpressionDef): Boolean = with(argument) {
+    canBeNullLiteral(value) && isComparison(call) && !isReceiverArgumentNullable(argument) && takesNull(argument) == false
 }
 
 /** Whether the parameter is a variable of a class, which a value of the variable is passed as, and not one the call infers. */
