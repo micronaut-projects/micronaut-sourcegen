@@ -28,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import javax.lang.model.element.Modifier;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -562,7 +563,7 @@ public abstract class LambdaAndReferenceTck extends AbstractByteCodeWriterTck {
      */
     @Test
     public void localWithTheNameOfACaughtExceptionIsNotTheException() throws Exception {
-        for (String name : List.of("$exception", "exception", "e")) {
+        for (String name : List.of("$exception", "exception", "e", "exception-java-lang-IllegalStateException")) {
             Function<VariableDef, StatementDef> body = caught -> ClassTypeDef.of(IllegalStateException.class).instantiate(ExpressionDef.constant("local"))
                 .newLocal(name, local -> messages(local, caught));
             var run = run("test.lambda.LocalNamedAsAnException", TypeDef.OBJECT, List.of(TypeDef.STRING), (self, p) ->
@@ -572,6 +573,33 @@ public abstract class LambdaAndReferenceTck extends AbstractByteCodeWriterTck {
                 StatementDef.doTry(failure(p.getFirst())).doCatch(IllegalStateException.class, caught ->
                     supplying(() -> body.apply(caught)).returning()));
             assertEquals("localcaught", invoke(inLambda, "caught"), name + " in a lambda");
+        }
+    }
+
+    /**
+     * A local named `this` or `super`, which a class file allows, does not take the place of the receiver a lambda captures.
+     *
+     * @throws Exception If the generated class cannot be used
+     * @since 2.3
+     */
+    @Test
+    public void localWithTheNameOfTheReceiverIsNotTheReceiver() throws Exception {
+        for (String name : List.of("this", "super")) {
+            var def = ClassDef.builder("test.lambda.LocalNamedAsTheReceiver").addModifiers(Modifier.PUBLIC)
+                .addMethod(MethodDef.builder("toString").addModifiers(Modifier.PUBLIC).overrides().returns(TypeDef.STRING)
+                    .build((self, p) -> ExpressionDef.constant("receiver").returning()))
+                .addMethod(MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(TypeDef.OBJECT).build((self, p) -> supplying(() ->
+                    ExpressionDef.constant("local-").newLocal(name, local -> local.stringConcat(self.invoke("toString", TypeDef.STRING))
+                        .stringConcat(ExpressionDef.constant("-"))
+                        .stringConcat(self.superRef().invoke("hashCode", TypeDef.Primitive.INT).compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO,
+                            self.invoke("hashCode", TypeDef.Primitive.INT)))
+                        .returning())).returning())).build();
+            var cls = define(def);
+            assertEquals("local-receiver-true", cls.getMethod("call").invoke(cls.getConstructor().newInstance()), name);
+            for (Method method : cls.getDeclaredMethods()) {
+                // Reflection refuses a parameter name that a class file does not allow
+                assertEquals(method.getParameterCount(), method.getParameters().length, method.getName());
+            }
         }
     }
 

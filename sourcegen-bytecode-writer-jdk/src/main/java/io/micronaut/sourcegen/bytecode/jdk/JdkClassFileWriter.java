@@ -22,6 +22,7 @@ import io.micronaut.sourcegen.bytecode.core.EnclosingScope;
 import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
 import io.micronaut.sourcegen.bytecode.core.EnumGenUtils;
+import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
 import io.micronaut.sourcegen.bytecode.core.ModifierUtils;
 import io.micronaut.sourcegen.bytecode.core.SignatureUtils;
 import io.micronaut.sourcegen.bytecode.core.TypeUtils;
@@ -693,7 +694,7 @@ final class JdkClassFileWriter {
             method.isConstructor() ? ElementType.CONSTRUCTOR : ElementType.METHOD));
         if (!method.getParameters().isEmpty()) {
             builder.with(MethodParametersAttribute.of(method.getParameters().stream()
-                .map(parameter -> MethodParameterInfo.of(Optional.of(parameter.getName())))
+                .map(parameter -> MethodParameterInfo.of(Optional.of(LambdaCaptures.writtenName(parameter.getName()))))
                 .toList()));
         }
         addParameterAnnotations(builder, method, RetentionPolicy.RUNTIME);

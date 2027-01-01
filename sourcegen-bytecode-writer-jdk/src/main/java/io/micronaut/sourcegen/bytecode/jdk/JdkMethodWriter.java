@@ -145,7 +145,7 @@ final class JdkMethodWriter {
         Label end = code.endLabel();
         for (Map.Entry<String, Local> entry : locals.entrySet()) {
             Local local = entry.getValue();
-            code.localVariable(local.slot(), entry.getKey(), classDesc(local.type()), start, end);
+            code.localVariable(local.slot(), LambdaCaptures.writtenName(entry.getKey()), classDesc(local.type()), start, end);
         }
     }
 

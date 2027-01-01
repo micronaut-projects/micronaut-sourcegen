@@ -113,9 +113,17 @@ class LambdaCapturesTest {
         assertEquals("parameter", LambdaCaptures.nameOf(new VariableDef.MethodParameter("parameter", TypeDef.STRING)));
         assertEquals(LambdaCaptures.THIS, LambdaCaptures.nameOf(new VariableDef.This()));
         assertEquals(LambdaCaptures.SUPER, LambdaCaptures.nameOf(new VariableDef.This().superRef()));
-        assertEquals("exception-java-lang-Exception", LambdaCaptures.nameOf(new VariableDef.ExceptionVar(ClassTypeDef.of(Exception.class))));
+        assertEquals("/exception-java-lang-Exception", LambdaCaptures.nameOf(new VariableDef.ExceptionVar(ClassTypeDef.of(Exception.class))));
         assertNull(LambdaCaptures.nameOf(OWN.field("name", TypeDef.STRING)));
         assertNull(LambdaCaptures.nameOf(ClassTypeDef.of(String.class).getStaticField("name", TypeDef.STRING)));
+    }
+
+    @Test
+    void writesTheParametersWithNamesAClassFileAllows() {
+        assertEquals("this", LambdaCaptures.writtenName(LambdaCaptures.THIS));
+        assertEquals("super", LambdaCaptures.writtenName(LambdaCaptures.SUPER));
+        assertEquals("exception-java-lang-Exception", LambdaCaptures.writtenName(LambdaCaptures.exceptionName(ClassTypeDef.of(Exception.class))));
+        assertEquals("own", LambdaCaptures.writtenName("own"));
     }
 
     private static List<VariableDef> captures(StatementDef... statements) {

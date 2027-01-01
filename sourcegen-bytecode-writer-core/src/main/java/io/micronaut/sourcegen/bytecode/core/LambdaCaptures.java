@@ -34,6 +34,9 @@ import java.util.Set;
  * The variables a lambda captures: those its body reads from around it, and not the parameters, the locals and the caught
  * exceptions it declares itself. A lambda is written as a static method, which takes them as its first parameters.
  *
+ * <p>A parameter that passes no variable with a name, but the receiver or an exception, is named with a leading slash. A class
+ * file allows none in a name, so no variable of the body can have that name. {@link #writtenName} is the name to write.</p>
+ *
  * @since 2.3
  */
 @Internal
@@ -42,12 +45,12 @@ public final class LambdaCaptures {
     /**
      * The name of the parameter that passes the receiver.
      */
-    public static final String THIS = "this";
+    public static final String THIS = "/this";
 
     /**
      * The name of the parameter that passes the receiver a body makes special calls on.
      */
-    public static final String SUPER = "super";
+    public static final String SUPER = "/super";
 
     private final Map<String, VariableDef> captured = new LinkedHashMap<>();
 
@@ -87,13 +90,23 @@ public final class LambdaCaptures {
 
     /**
      * The name of an exception caught, and of the parameter that passes one caught around the lambda. The model tells
-     * exceptions apart by their type alone. The name is no identifier, so no variable of the body has it.
+     * exceptions apart by their type alone.
      *
      * @param type The type of the exception
      * @return The name
      */
     public static String exceptionName(ClassTypeDef type) {
-        return "exception-" + type.getName().replace('.', '-');
+        return "/exception-" + type.getName().replace('.', '-');
+    }
+
+    /**
+     * The name of a parameter in the class file.
+     *
+     * @param name The name of a parameter or a local, which can be one of this class
+     * @return The name to write
+     */
+    public static String writtenName(String name) {
+        return name.startsWith("/") ? name.substring(1) : name;
     }
 
     /**
