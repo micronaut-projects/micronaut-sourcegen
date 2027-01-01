@@ -32,6 +32,7 @@ import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.AnnotatedParameterizedType
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.TypeVariable
@@ -80,11 +81,18 @@ internal fun annotationsOfTypeArgument(type: Class<*>, extended: Int, argument: 
     fileOf(type)?.typeAnnotations(argument) { it is TypeAnnotation.SupertypeTarget && it.supertypeIndex() == extended }
         ?: annotationsAtRuntime((type.annotatedInterfaces[extended] as? AnnotatedParameterizedType)?.annotatedActualTypeArguments?.get(argument))
 
-/** The annotations of elements that are there at runtime, with what they set of whether a value is null: the `when` of a `@Nonnull`. */
-private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> = elements.flatMap { it?.annotations.orEmpty().toList() }.map { annotation ->
+/**
+ * The annotations of elements that are there at runtime, with what they set of whether a value is null: the `when` of a `@Nonnull`. One whose
+ * constant is not there any more says nothing.
+ */
+private fun annotationsAtRuntime(vararg elements: AnnotatedElement?): List<Annotation> = elements.flatMap { it?.annotations.orEmpty().toList() }.mapNotNull { annotation ->
     val type = annotation.annotationClass.java
     val applies = if (type.simpleName in NOT_NULL) type.declaredMethods.filter { it.name == "when" && it.returnType.isEnum && it.trySetAccessible() } else emptyList()
-    Annotation.of(ClassDesc.of(type.name), applies.map { AnnotationElement.of(it.name, AnnotationValue.of(it.invoke(annotation))) })
+    try {
+        Annotation.of(ClassDesc.of(type.name), applies.map { AnnotationElement.of(it.name, AnnotationValue.of(it.invoke(annotation))) })
+    } catch (e: InvocationTargetException) {
+        null
+    }
 }
 
 /** The annotations of a bound of a type variable a method or a class declares, by its index. */
