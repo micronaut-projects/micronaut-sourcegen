@@ -434,7 +434,7 @@ final class JavaStatementRenderer {
         builder.unindent();
         int[] index = {0};
         for (StatementDef.Try.Catch aCatch : catches.subList(0, dispatched)) {
-            RenderScope catchScope = scope.catching(objectDef, aCatch.statement(), index);
+            RenderScope catchScope = scope.catching(objectDef, aCatch, index);
             builder.add(CodeBlock.of(CATCH, types.asType(aCatch.exception(), objectDef), catchScope.caughtException()));
             builder.indent();
             builder.add(renderStatementCodeBlock(objectDef, methodDef, catchScope, aCatch.statement(), tailPosition));
@@ -446,7 +446,7 @@ final class JavaStatementRenderer {
             builder.add(CATCH, Throwable.class, throwable);
             builder.indent();
             for (StatementDef.Try.Catch aCatch : catches.subList(dispatched, catches.size())) {
-                RenderScope catchScope = dispatchScope.catching(objectDef, aCatch.statement(), index);
+                RenderScope catchScope = dispatchScope.catching(objectDef, aCatch, index);
                 builder.add("$L ($L instanceof $T $L) {\n", aCatch == catches.get(dispatched) ? "if" : "} else if",
                     throwable, types.asType(aCatch.exception(), objectDef), catchScope.caughtException());
                 builder.indent();

@@ -23,7 +23,6 @@ import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
 import org.objectweb.asm.commons.GeneratorAdapter;
 
-import java.util.List;
 import java.util.Objects;
 
 final class VariableExpressionWriter implements ExpressionWriter {
@@ -40,7 +39,7 @@ final class VariableExpressionWriter implements ExpressionWriter {
             return;
         }
         if (variableDef instanceof VariableDef.ExceptionVar exception) {
-            writeException(generatorAdapter, context, LambdaCaptures.exceptionName(exception.type()));
+            context.caughtExceptions().locationOf(exception).accept(generatorAdapter);
             return;
         }
         if (variableDef instanceof VariableDef.Local localVariableDef) {
@@ -78,26 +77,6 @@ final class VariableExpressionWriter implements ExpressionWriter {
             return;
         }
         throw new UnsupportedOperationException("Unrecognized variable: " + variableDef);
-    }
-
-    /**
-     * Writes the exception of the innermost catch block for its type, which can be around the lambda being written. One of
-     * a type no catch block is for is that of the innermost.
-     */
-    private void writeException(GeneratorAdapter generatorAdapter, MethodContext context, String name) {
-        List<MethodContext.LocalData> caught = context.caughtExceptions();
-        MethodContext.LocalData exception = caught.stream().filter(each -> each.name().equals(name)).findFirst().orElse(null);
-        if (exception == null && context.isLambda() && context.locals().containsKey(name)) {
-            writeParameterVariable(generatorAdapter, context, name);
-            return;
-        }
-        if (exception == null) {
-            if (caught.isEmpty()) {
-                throw new IllegalStateException("Accessing an exception outside of a catch block: " + name);
-            }
-            exception = caught.getFirst();
-        }
-        generatorAdapter.loadLocal(exception.index(), exception.type());
     }
 
     private void writeField(GeneratorAdapter generatorAdapter, MethodContext context, VariableDef.Field field) {

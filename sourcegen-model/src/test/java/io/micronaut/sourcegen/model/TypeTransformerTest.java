@@ -91,6 +91,32 @@ class TypeTransformerTest {
     }
 
     @Test
+    void keepsWhichCatchBlockAnExceptionIsOf() {
+        ClassTypeDef failureOfT = TypeDef.parameterized(ClassTypeDef.of("test.Failure"), T);
+        ClassTypeDef failureOfU = TypeDef.parameterized(ClassTypeDef.of("test.Failure"), U);
+        StatementDef body = new VariableDef.Local("text", TypeDef.STRING).defineAndAssign(ExpressionDef.constant("value"));
+        StatementDef.Try statement = StatementDef.doTry(body).doCatch(failureOfT, outer ->
+            StatementDef.doTry(body).doCatch(failureOfT, inner -> StatementDef.multi(outer.newLocal("first"), inner.newLocal("second"))));
+
+        StatementDef.Try.Catch outer = assertInstanceOf(StatementDef.Try.class, RENAMING.statement(statement)).catches().getFirst();
+        StatementDef.Try.Catch inner = assertInstanceOf(StatementDef.Try.class, outer.statement()).catches().getFirst();
+
+        assertEquals(failureOfU, outer.exception());
+        assertEquals(new VariableDef.ExceptionVar(failureOfU, statement.catches().getFirst().variable().identity()), outer.variable());
+        StatementDef.Multi read = assertInstanceOf(StatementDef.Multi.class, inner.statement());
+        assertEquals(List.of(outer.variable(), inner.variable()), read.statements().stream()
+            .flatMap(each -> each.flatten().stream())
+            .filter(StatementDef.DefineAndAssign.class::isInstance)
+            .map(each -> ((StatementDef.DefineAndAssign) each).expression()).toList());
+        // One that names no mapped type is kept
+        StatementDef other = StatementDef.doTry(body).doCatch(Exception.class, exception -> exception.newLocal("caught"));
+        assertSame(other, RENAMING.statement(other));
+        // A catch block without an identity stays one
+        StatementDef.Try byHand = new StatementDef.Try(body, List.of(new StatementDef.Try.Catch(failureOfT, body)), null);
+        assertEquals(new StatementDef.Try(body, List.of(new StatementDef.Try.Catch(failureOfU, body)), null), RENAMING.statement(byHand));
+    }
+
+    @Test
     void rewritesTheCasesOfASwitch() {
         VariableDef.Local local = new VariableDef.Local("value", T);
         StatementDef statement = new StatementDef.Switch(ExpressionDef.constant(1), TypeDef.Primitive.INT,

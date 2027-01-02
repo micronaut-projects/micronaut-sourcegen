@@ -18,6 +18,7 @@ package io.micronaut.sourcegen.bytecode.expression;
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
 import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
+import io.micronaut.sourcegen.bytecode.core.LambdaMethod;
 import io.micronaut.sourcegen.model.ExpressionDef.Lambda;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ParameterDef;
@@ -43,14 +44,14 @@ final class LambdaExpressionWriter extends AbstractStatementAwareExpressionWrite
 
     @Override
     public void write(GeneratorAdapter generatorAdapter, MethodContext context) {
-        List<VariableDef> capturedVariables = LambdaCaptures.of(lambda.implementation());
-        MethodDef implementationMethodDef = createLambdaMethodDef(context, lambda, capturedVariables);
-        context.lambdaMethods().add(implementationMethodDef);
+        List<LambdaCaptures.Capture> captures = LambdaCaptures.of(lambda.implementation(), context.caughtExceptions()::declares);
+        MethodDef implementationMethodDef = createLambdaMethodDef(context, lambda, captures);
+        context.lambdaMethods().add(new LambdaMethod(implementationMethodDef, captures));
         var objectDef = Objects.requireNonNull(context.objectDef(), "Object definition is required for lambda generation");
 
         // The captured variables are the parameters to the called bootstrap method
-        for (VariableDef variable : capturedVariables) {
-            new VariableExpressionWriter(variable).write(generatorAdapter, context);
+        for (LambdaCaptures.Capture capture : captures) {
+            new VariableExpressionWriter(capture.variable()).write(generatorAdapter, context);
         }
 
         String descriptor = TypeUtils.getType(objectDef.getName()).getDescriptor();
@@ -69,7 +70,7 @@ final class LambdaExpressionWriter extends AbstractStatementAwareExpressionWrite
         );
         generatorAdapter.visitInvokeDynamicInsn(
             lambda.implementation().getName(),
-            createDynamicInvocationDescriptor(capturedVariables, context),
+            createDynamicInvocationDescriptor(captures, context),
             MetafactoryHandle.BOOTSTRAP,
             Type.getType(TypeUtils.getMethodDescriptor(objectDef, lambda.target(), context.enclosingScope())),
             lambdaMethodHandle,
@@ -79,11 +80,11 @@ final class LambdaExpressionWriter extends AbstractStatementAwareExpressionWrite
         popValueIfNeeded(generatorAdapter, lambda.type());
     }
 
-    private String createDynamicInvocationDescriptor(List<VariableDef> capturedVariables, MethodContext context) {
+    private String createDynamicInvocationDescriptor(List<LambdaCaptures.Capture> captures, MethodContext context) {
         var objectDef = Objects.requireNonNull(context.objectDef(), "Object definition is required for lambda generation");
         StringBuilder dynamicDescriptor = new StringBuilder("(");
-        for (VariableDef variable : capturedVariables) {
-            dynamicDescriptor.append(TypeUtils.getScopedType(capturedType(variable, context), context));
+        for (LambdaCaptures.Capture capture : captures) {
+            dynamicDescriptor.append(TypeUtils.getScopedType(capturedType(capture.variable(), context), context));
         }
         dynamicDescriptor.append(")");
         dynamicDescriptor.append(TypeUtils.getType(lambda.type(), objectDef, context.enclosingScope()).getDescriptor());
@@ -98,13 +99,13 @@ final class LambdaExpressionWriter extends AbstractStatementAwareExpressionWrite
         return variable instanceof VariableDef.Super ? Objects.requireNonNull(context.objectDef()).asTypeDef() : variable.type();
     }
 
-    private MethodDef createLambdaMethodDef(MethodContext context, Lambda lambda, List<VariableDef> capturedVariables) {
+    private MethodDef createLambdaMethodDef(MethodContext context, Lambda lambda, List<LambdaCaptures.Capture> captures) {
         MethodDef original = lambda.implementation();
         List<ParameterDef> parameters = new ArrayList<>();
 
         // The captured variables are parameters
-        for (VariableDef variable : capturedVariables) {
-            parameters.add(ParameterDef.builder(Objects.requireNonNull(LambdaCaptures.nameOf(variable)), capturedType(variable, context)).build());
+        for (LambdaCaptures.Capture capture : captures) {
+            parameters.add(ParameterDef.builder(capture.name(), capturedType(capture.variable(), context)).build());
         }
 
         parameters.addAll(original.getParameters());

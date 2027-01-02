@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.model;
 
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.inject.ast.MethodElement;
+import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Constructor;
 import java.util.Arrays;
@@ -326,12 +327,42 @@ public sealed interface VariableDef extends ExpressionDef permits VariableDef.Ex
     /**
      * The exception that is part of Try-Catch block.
      *
-     * @param type The exception type
+     * <p>{@link StatementDef.Try#doCatch(ClassTypeDef, java.util.function.Function)} gives the variable of each catch block an
+     * identity of its own. A catch block in another one can so read the exceptions of both, also where they have the same type.
+     * Two such variables are never equal, and neither are two try statements that hold them.</p>
+     *
+     * <p>A variable without an identity is known by its type alone. It reads the exception of a catch block around it, but where
+     * there is more than one it does not tell which.</p>
+     *
+     * @param type     The exception type
+     * @param identity What tells the variable from those of other catch blocks, compared by {@link Object#equals(Object)}, or
+     *                 {@code null} if it is known by its type alone. Since 2.3
      * @author Denis Stepanov
      * @since 1.5
      */
     @Experimental
-    record ExceptionVar(ClassTypeDef type) implements VariableDef {
+    record ExceptionVar(ClassTypeDef type, @Nullable Object identity) implements VariableDef {
+
+        /**
+         * A variable without an identity.
+         *
+         * @param type The exception type
+         */
+        public ExceptionVar(ClassTypeDef type) {
+            this(type, null);
+        }
+
+        /**
+         * Whether this and another variable are certain to be that of one catch block: both have the same identity. A variable
+         * without one is the same as no other, whatever their types.
+         *
+         * @param other The other variable
+         * @return Whether they are the same variable
+         * @since 2.3
+         */
+        public boolean isSameVariable(ExceptionVar other) {
+            return identity != null && identity.equals(other.identity);
+        }
     }
 
 }

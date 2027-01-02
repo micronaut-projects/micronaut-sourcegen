@@ -23,12 +23,13 @@ import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * The variables a lambda captures: those its body reads from around it, and not the parameters, the locals and the caught
@@ -52,28 +53,36 @@ public final class LambdaCaptures {
      */
     public static final String SUPER = "/super";
 
-    private final Map<String, VariableDef> captured = new LinkedHashMap<>();
+    private final Predicate<VariableDef.ExceptionVar> caughtAround;
+    private final List<Capture> captured = new ArrayList<>();
 
-    private LambdaCaptures() {
+    private LambdaCaptures(Predicate<VariableDef.ExceptionVar> caughtAround) {
+        this.caughtAround = caughtAround;
     }
 
     /**
      * The variables a lambda captures, in the order its body first reads them.
      *
+     * <p>An exception whose catch block is known to be around the lambda is captured by its identity. Another one the lambda does
+     * not catch itself is captured by its type alone, as a variable without an identity.</p>
+     *
      * @param implementation The implementation of the lambda
+     * @param caughtAround   Whether the catch block that declares a variable is known to be around the lambda, as
+     *                       {@link CaughtExceptions#declares} tells
      * @return The captured variables
      */
-    public static List<VariableDef> of(MethodDef implementation) {
-        LambdaCaptures captures = new LambdaCaptures();
-        captures.visitBody(implementation, Set.of());
-        return List.copyOf(captures.captured.values());
+    public static List<Capture> of(MethodDef implementation, Predicate<VariableDef.ExceptionVar> caughtAround) {
+        LambdaCaptures captures = new LambdaCaptures(caughtAround);
+        captures.visitBody(implementation, new Scope(Set.of(), List.of()));
+        return List.copyOf(captures.captured);
     }
 
     /**
      * The name a lambda captures a variable by.
      *
      * @param variable The variable
-     * @return The name of the parameter that passes it, or {@code null} for a field, which is not captured: its instance is
+     * @return The name of the parameter that passes it, or {@code null} for one it does not tell: a field is not captured, its
+     * instance is, and there can be more than one exception of a type
      */
     @Nullable
     public static String nameOf(VariableDef variable) {
@@ -82,21 +91,27 @@ public final class LambdaCaptures {
             case VariableDef.MethodParameter parameter -> parameter.name();
             case VariableDef.This ignored -> THIS;
             case VariableDef.Super ignored -> SUPER;
-            case VariableDef.ExceptionVar exception -> exceptionName(exception.type());
+            case VariableDef.ExceptionVar ignored -> null;
             case VariableDef.Field ignored -> null;
             case VariableDef.StaticField ignored -> null;
         };
     }
 
     /**
-     * The name of an exception caught, and of the parameter that passes one caught around the lambda. The model tells
-     * exceptions apart by their type alone.
-     *
-     * @param type The type of the exception
-     * @return The name
+     * The name of the parameter that passes an exception caught around the lambda: by its type, and numbered from the second
+     * one of the type.
      */
-    public static String exceptionName(ClassTypeDef type) {
-        return "/exception-" + type.getName().replace('.', '-');
+    private String exceptionName(ClassTypeDef type) {
+        String name = "/exception-" + type.getName().replace('.', '-');
+        String numbered = name;
+        for (int i = 2; isCaptured(numbered); i++) {
+            numbered = name + "-" + i;
+        }
+        return numbered;
+    }
+
+    private boolean isCaptured(String name) {
+        return captured.stream().anyMatch(capture -> capture.name().equals(name));
     }
 
     /**
@@ -113,21 +128,21 @@ public final class LambdaCaptures {
      * Visits the body of the lambda, or of one in it, which reads the variables the lambda declares and has the lambda
      * capture the rest.
      */
-    private void visitBody(MethodDef implementation, Set<String> enclosing) {
-        Set<String> declared = new HashSet<>(enclosing);
-        implementation.getParameters().forEach(parameter -> declared.add(parameter.getName()));
+    private void visitBody(MethodDef implementation, Scope enclosing) {
+        Scope declared = enclosing.nested();
+        implementation.getParameters().forEach(parameter -> declared.names().add(parameter.getName()));
         implementation.getStatements().forEach(statement -> visit(statement, declared));
     }
 
     /**
-     * Visits a statement with the names declared before it, to which it adds the local it declares.
+     * Visits a statement with the variables declared before it, to which it adds the local it declares.
      */
-    private void visit(StatementDef statement, Set<String> declared) {
+    private void visit(StatementDef statement, Scope declared) {
         switch (statement) {
             case StatementDef.Multi multi -> multi.statements().forEach(each -> visit(each, declared));
             case StatementDef.DefineAndAssign define -> {
                 visit(define.expression(), declared);
-                declared.add(define.variable().name());
+                declared.names().add(define.variable().name());
             }
             case StatementDef.If anIf -> {
                 visit(anIf.condition(), declared);
@@ -153,42 +168,89 @@ public final class LambdaCaptures {
             }
             case StatementDef.Try aTry -> {
                 visitBlock(aTry.statement(), declared);
-                for (StatementDef.Try.Catch aCatch : aTry.catches()) {
-                    Set<String> caught = new HashSet<>(declared);
-                    caught.add(exceptionName(aCatch.exception()));
-                    visitBlock(aCatch.statement(), caught);
-                }
+                aTry.catches().forEach(aCatch -> visitBlock(aCatch.statement(), declared.catching(aCatch.variable())));
                 visitBlock(aTry.finallyStatement(), declared);
             }
             default -> statement.nestedExpressionsStream().forEach(expression -> visit(expression, declared));
         }
     }
 
-    private void visitBlocks(Collection<StatementDef> blocks, Set<String> declared) {
+    private void visitBlocks(Collection<StatementDef> blocks, Scope declared) {
         blocks.forEach(block -> visitBlock(block, declared));
     }
 
     /**
      * Visits a block, which keeps the locals it declares to itself.
      */
-    private void visitBlock(@Nullable StatementDef block, Set<String> declared) {
+    private void visitBlock(@Nullable StatementDef block, Scope declared) {
         if (block != null) {
-            visit(block, new HashSet<>(declared));
+            visit(block, declared.nested());
         }
     }
 
-    private void visit(ExpressionDef expression, Set<String> declared) {
+    private void visit(ExpressionDef expression, Scope declared) {
         switch (expression) {
             case VariableDef.Field field -> visit(field.instance(), declared);
+            case VariableDef.ExceptionVar exception -> visitException(exception, declared.caught());
             case VariableDef variable -> {
                 String name = nameOf(variable);
-                if (name != null && !declared.contains(name)) {
-                    captured.putIfAbsent(name, variable);
+                if (name != null && !declared.names().contains(name) && !isCaptured(name)) {
+                    captured.add(new Capture(name, variable));
                 }
             }
             case ExpressionDef.Lambda lambda -> visitBody(lambda.implementation(), declared);
             case ExpressionDef.SwitchYieldCase yieldCase -> visitBlock(yieldCase.statement(), declared);
             default -> expression.nestedExpressionsStream().forEach(nested -> visit(nested, declared));
+        }
+    }
+
+    /**
+     * Visits an exception the body reads, which is that of a catch block of its own or captured, as {@link CaughtExceptions}
+     * finds it when the body is written.
+     */
+    private void visitException(VariableDef.ExceptionVar exception, List<VariableDef.ExceptionVar> caught) {
+        if (caught.stream().anyMatch(exception::isSameVariable)) {
+            return;
+        }
+        if (caughtAround.test(exception)) {
+            if (exceptions().noneMatch(exception::isSameVariable)) {
+                captured.add(new Capture(exceptionName(exception.type()), exception));
+            }
+        } else if (Stream.concat(caught.stream(), exceptions().filter(other -> other.identity() == null))
+            .noneMatch(other -> CaughtExceptions.isSameType(exception, other))) {
+            captured.add(new Capture(exceptionName(exception.type()), new VariableDef.ExceptionVar(exception.type())));
+        }
+    }
+
+    private Stream<VariableDef.ExceptionVar> exceptions() {
+        return captured.stream().map(Capture::variable)
+            .filter(VariableDef.ExceptionVar.class::isInstance).map(VariableDef.ExceptionVar.class::cast);
+    }
+
+    /**
+     * A variable a lambda captures.
+     *
+     * @param name     The name of the parameter that passes it
+     * @param variable The variable
+     * @since 2.3
+     */
+    public record Capture(String name, VariableDef variable) {
+    }
+
+    /**
+     * The variables declared where a statement is.
+     *
+     * @param names  The names of the parameters and the locals
+     * @param caught The variables of the catch blocks
+     */
+    private record Scope(Set<String> names, List<VariableDef.ExceptionVar> caught) {
+
+        Scope nested() {
+            return new Scope(new HashSet<>(names), caught);
+        }
+
+        Scope catching(VariableDef.ExceptionVar variable) {
+            return new Scope(names, Stream.concat(Stream.of(variable), caught.stream()).toList());
         }
     }
 }

@@ -25,6 +25,7 @@ import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -62,9 +63,10 @@ final class RenderScope {
     private final Set<String> taken = new LinkedHashSet<>();
     // Of a body: the names it declares anywhere, which an allocated name does not take
     private final Set<String> reserved = new LinkedHashSet<>();
-    // Of a catch: the name the exception it catches is written as
+    // Of a catch: the name the exception it catches is written as, and the variable that reads it
     @Nullable
     private String caughtException;
+    private VariableDef.@Nullable ExceptionVar caughtVariable;
     // The copies of the captured locals a lambda of this scope is written with, by the lambda
     private final Map<ExpressionDef.Lambda, Map<String, String>> captureCopies = new IdentityHashMap<>();
     // Of a body: the locals it assigns
@@ -332,6 +334,21 @@ final class RenderScope {
     }
 
     /**
+     * @param variable The variable of a catch
+     * @return The name its exception is written as: that of the catch which declares the variable, or of the innermost
+     * one where none around it is known to, or {@code null} outside of a catch
+     */
+    @Nullable
+    String caughtException(VariableDef.ExceptionVar variable) {
+        for (RenderScope s = this; s != null; s = s.parent) {
+            if (s.caughtVariable != null && s.caughtVariable.isSameVariable(variable)) {
+                return s.caughtException;
+            }
+        }
+        return caughtException();
+    }
+
+    /**
      * Declares a parameter of the method this scope belongs to: under its own name, or another where it is a
      * keyword.
      *
@@ -417,18 +434,19 @@ final class RenderScope {
      * unqualified assignment of a field of that name would write the parameter instead.
      *
      * @param objectDef The definition being written
-     * @param handler   The body of the catch
+     * @param aCatch    The catch
      * @param index     The index of the next catch parameter, which is advanced
      * @return The scope of the body of the catch, whose {@link #caughtException()} is the name
      */
-    RenderScope catching(@Nullable ObjectDef objectDef, @Nullable StatementDef handler, int[] index) {
+    RenderScope catching(@Nullable ObjectDef objectDef, StatementDef.Try.Catch aCatch, int[] index) {
         RenderScope scope = new RenderScope(this, null);
-        Set<String> handlerLocals = handler == null ? Set.of() : JavaSourceRules.declaredLocals(List.of(handler));
+        Set<String> handlerLocals = JavaSourceRules.declaredLocals(List.of(aCatch.statement()));
         String name = "e" + index[0]++;
         while (JavaSourceRules.declaresField(objectDef, name) || isTaken(name) || handlerLocals.contains(name)) {
             name = "e" + index[0]++;
         }
         scope.caughtException = name;
+        scope.caughtVariable = aCatch.variable();
         scope.taken.add(name);
         return scope;
     }

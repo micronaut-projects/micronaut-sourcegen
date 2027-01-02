@@ -1396,7 +1396,7 @@ internal fun KotlinWriteContext.renderVariable(
         renderNullifiedField(objectDef, methodDef, scope, variableDef)?.let { return it }
     }
     if (variableDef is VariableDef.ExceptionVar) {
-        val name = scope.resolveRename(EXCEPTION_NAME)
+        val name = scope.caughtException(variableDef)
         checkNotNull(name) { "The exception variable is only available in a catch block" }
         return CodeBlock.of("%L", name)
     }

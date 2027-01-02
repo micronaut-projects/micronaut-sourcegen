@@ -426,15 +426,32 @@ public sealed interface StatementDef permits StatementDef.InvokeSuperConstructor
             );
         }
 
+        /**
+         * Adds a catch block.
+         *
+         * @param exception  The exception
+         * @param catchBlock Builds the catch statement, given a variable that no other catch block declares
+         * @return The try statement with the catch block
+         * @see #doCatch(ClassTypeDef, Function)
+         */
         public Try doCatch(Class<?> exception, Function<VariableDef.ExceptionVar, StatementDef> catchBlock) {
             return doCatch(ClassTypeDef.of(exception), catchBlock);
         }
 
+        /**
+         * Adds a catch block. Its variable has an identity of its own, so it reads the exception of this catch block in the
+         * catch blocks nested in it too.
+         *
+         * @param exception  The exception
+         * @param catchBlock Builds the catch statement, given a variable that no other catch block declares
+         * @return The try statement with the catch block
+         */
         public Try doCatch(ClassTypeDef exception, Function<VariableDef.ExceptionVar, StatementDef> catchBlock) {
+            VariableDef.ExceptionVar variable = new VariableDef.ExceptionVar(exception, new Object());
             return new Try(statement,
                 CollectionUtils.concat(
                     catches,
-                    new Catch(exception, catchBlock.apply(new VariableDef.ExceptionVar(exception)))
+                    new Catch(exception, catchBlock.apply(variable), variable)
                 ),
                 finallyStatement);
         }
@@ -451,10 +468,21 @@ public sealed interface StatementDef permits StatementDef.InvokeSuperConstructor
          *
          * @param exception The exception
          * @param statement The catch statement
+         * @param variable  The variable it declares, which the catch statement reads the exception by. Since 2.3
          * @since 1.2
          */
         @Experimental
-        public record Catch(ClassTypeDef exception, StatementDef statement) {
+        public record Catch(ClassTypeDef exception, StatementDef statement, VariableDef.ExceptionVar variable) {
+
+            /**
+             * A catch whose variable has no identity: the catch statement reads the exception by its type alone.
+             *
+             * @param exception The exception
+             * @param statement The catch statement
+             */
+            public Catch(ClassTypeDef exception, StatementDef statement) {
+                this(exception, statement, new VariableDef.ExceptionVar(exception));
+            }
         }
 
     }
