@@ -81,13 +81,13 @@ public record CaughtExceptions<L>(List<Caught<L>> blocks, List<Caught<L>> captur
     }
 
     /**
-     * Whether a variable reads one of these exceptions, be it only the innermost one.
+     * The exception a variable reads, be it only the innermost one.
      *
      * @param variable The variable
-     * @return Whether {@link #locationOf} finds an exception
+     * @return The variable of the catch block whose exception it is, or nothing outside of a catch block
      */
-    public boolean canRead(VariableDef.ExceptionVar variable) {
-        return read(variable).isPresent();
+    public Optional<VariableDef.ExceptionVar> exceptionOf(VariableDef.ExceptionVar variable) {
+        return read(variable).map(Caught::variable);
     }
 
     /**

@@ -20,6 +20,7 @@ import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
+import io.micronaut.sourcegen.model.TypeHierarchy;
 import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
@@ -63,8 +64,8 @@ public final class LambdaCaptures {
      * The variables a lambda captures, in the order its body first reads them.
      *
      * <p>An exception whose catch block is known to be around the lambda is captured by its identity. Another one the lambda has
-     * no catch block for is captured by its type alone, as a variable without an identity. Where there is no exception around
-     * the lambda to capture, it is that of the innermost catch block of the lambda.</p>
+     * no catch block for is captured by its type alone, as a variable without an identity. Where there is none around the lambda
+     * to capture, or only one that is not of its type, it is that of the innermost catch block of the lambda.</p>
      *
      * @param implementation The implementation of the lambda
      * @param caughtAround   The exceptions the code around the lambda can read
@@ -217,9 +218,23 @@ public final class LambdaCaptures {
             }
         } else if (Stream.concat(caught.stream(), exceptions().filter(other -> other.identity() == null))
             .noneMatch(other -> CaughtExceptions.isSameType(exception, other))
-            && (caught.isEmpty() || caughtAround.canRead(exception))) {
+            && !readsInnermost(exception, caught)) {
             captured.add(new Capture(exceptionName(exception.type()), new VariableDef.ExceptionVar(exception.type())));
         }
+    }
+
+    /**
+     * Whether an exception of a type the lambda has no catch block for is that of its innermost one all the same, as the code
+     * around the lambda has none to capture, or one that is of another type while the lambda's own is of the type.
+     */
+    private boolean readsInnermost(VariableDef.ExceptionVar exception, List<VariableDef.ExceptionVar> caught) {
+        return !caught.isEmpty() && caughtAround.exceptionOf(exception)
+            .map(around -> !isOfType(around, exception) && isOfType(caught.getFirst(), exception))
+            .orElse(true);
+    }
+
+    private static boolean isOfType(VariableDef.ExceptionVar caught, VariableDef.ExceptionVar exception) {
+        return TypeHierarchy.inherits(caught.type(), exception.type().getName(), null);
     }
 
     private Stream<VariableDef.ExceptionVar> exceptions() {

@@ -102,6 +102,12 @@ public abstract class CaughtExceptionTck extends AbstractByteCodeWriterTck {
         // The lambda captures the exception around it, as its own is not for the type either
         programs.add(new Program("for a type of no catch block, in the one of a lambda in another", "first", () ->
             caughtByType(ARGUMENT, FIRST, supplying(() -> caughtByType(STATE, SECOND, messages(runtime).returning())).returning())));
+        // But not one that is not of the type of the variable
+        programs.add(new Program("for a type of no catch block, in the one of a lambda in another for an error", "second", () ->
+            caughtByType(Error.class, FIRST, supplying(() -> caughtByType(STATE, SECOND, messages(runtime).returning())).returning())));
+        programs.add(new Program("for a type of no catch block, in the one of a lambda in a lambda in another for an error", "second", () ->
+            caughtByType(Error.class, FIRST, supplying(() ->
+                supplying(() -> caughtByType(STATE, SECOND, messages(runtime).returning())).returning()).returning())));
         programs.add(new Program("next to variables with one", "first,second,second", () ->
             caught(STATE, FIRST, first -> caught(STATE, SECOND, second -> supplying(() -> messages(first, second, state).returning()).returning()))));
         for (Program program : programs) {
@@ -256,11 +262,11 @@ public abstract class CaughtExceptionTck extends AbstractByteCodeWriterTck {
     /**
      * A try that throws an exception with the message, and its catch block, which declares no variable.
      */
-    private static StatementDef caughtByType(Class<? extends Exception> type, String message, StatementDef block) {
+    private static StatementDef caughtByType(Class<? extends Throwable> type, String message, StatementDef block) {
         return new StatementDef.Try(failure(type, message), List.of(new StatementDef.Try.Catch(ClassTypeDef.of(type), block)), null);
     }
 
-    private static StatementDef failure(Class<? extends Exception> type, String message) {
+    private static StatementDef failure(Class<? extends Throwable> type, String message) {
         return ClassTypeDef.of(type).instantiate(ExpressionDef.constant(message)).doThrow();
     }
 
