@@ -388,11 +388,13 @@ public final class TypeTransformer {
             case VariableDef.StaticField field -> staticField(field);
             case VariableDef.This aThis -> aThis;
             case VariableDef.Super aSuper -> superVariable(aSuper);
-            case VariableDef.ExceptionVar exception -> {
-                ClassTypeDef type = classType(exception.type());
-                yield type == exception.type() ? exception : new VariableDef.ExceptionVar(type);
-            }
+            case VariableDef.ExceptionVar exception -> exceptionVariable(exception);
         };
+    }
+
+    private VariableDef.ExceptionVar exceptionVariable(VariableDef.ExceptionVar exception) {
+        ClassTypeDef type = classType(exception.type());
+        return type == exception.type() ? exception : new VariableDef.ExceptionVar(type, exception.identity());
     }
 
     private VariableDef.Local local(VariableDef.Local local) {
@@ -529,8 +531,9 @@ public final class TypeTransformer {
     private StatementDef.Try.Catch aCatch(StatementDef.Try.Catch aCatch) {
         ClassTypeDef exception = classType(aCatch.exception());
         StatementDef statement = statement(aCatch.statement());
-        return exception == aCatch.exception() && statement == aCatch.statement() ? aCatch
-            : new StatementDef.Try.Catch(exception, statement);
+        VariableDef.ExceptionVar variable = exceptionVariable(aCatch.variable());
+        return exception == aCatch.exception() && statement == aCatch.statement() && variable == aCatch.variable() ? aCatch
+            : new StatementDef.Try.Catch(exception, statement, variable);
     }
 
     private List<ExpressionDef> expressions(List<? extends ExpressionDef> expressions) {

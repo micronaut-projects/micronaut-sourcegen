@@ -44,6 +44,19 @@ internal fun declaredLocals(statement: StatementDef?): List<String> = when (stat
     else -> emptyList()
 }
 
+/** The names of the locals declared anywhere in a statement: in its blocks, and in the lambdas and the switch expressions in it. */
+private fun allDeclaredLocals(statement: StatementDef): List<String> {
+    val names = declaredLocals(statement).toMutableList()
+    forEachExpression(statement) { expression ->
+        when (expression) {
+            is ExpressionDef.Lambda -> expression.implementation.statements.flatMapTo(names) { declaredLocals(it) }
+            is ExpressionDef.SwitchYieldCase -> names += declaredLocals(expression.statement)
+            else -> Unit
+        }
+    }
+    return names
+}
+
 /** Whether a statement returns from its function, other than from its lambdas and its switch expressions. */
 internal fun containsOwnReturn(statement: StatementDef): Boolean {
     var found = false
@@ -229,12 +242,14 @@ private fun KotlinWriteContext.renderTry(
     builder.add(renderStatementCodeBlock(objectDef, methodDef, scope, statementDef.statement(), tailPosition))
     builder.unindent()
     for (aCatch in statementDef.catches()) {
-        // Kotlin warns about shadowing, so a nested catch gets a name of its own
-        val exceptionLocal = scope.allocate(EXCEPTION_NAME)
+        // A nested catch gets a name of its own, as its block can read the exception of the one around it. The name is
+        // not one of a local of the block either, which would hide the exception
+        val names = scope.nested(null)
+        allDeclaredLocals(aCatch.statement()).forEach(names::declare)
+        val exceptionLocal = names.allocate(EXCEPTION_NAME)
         builder.add("} catch (%L: %T) {\n", exceptionLocal, asType(aCatch.exception(), objectDef))
         builder.indent()
-        val catchScope = scope.nested(null)
-        catchScope.rename(EXCEPTION_NAME, exceptionLocal)
+        val catchScope = scope.catching(aCatch.variable(), exceptionLocal)
         builder.add(renderStatementCodeBlock(objectDef, methodDef, catchScope, aCatch.statement(), tailPosition))
         builder.unindent()
     }

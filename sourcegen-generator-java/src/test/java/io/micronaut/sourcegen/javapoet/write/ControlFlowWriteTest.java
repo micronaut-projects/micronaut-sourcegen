@@ -22,6 +22,7 @@ import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -33,8 +34,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.assertSource;
 import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.compile;
 import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.intMethod;
 import static io.micronaut.sourcegen.javapoet.write.JavaCompileAssertions.invoke;
@@ -223,6 +226,88 @@ class ControlFlowWriteTest {
             .doCatch(RuntimeException.class, e -> ExpressionDef.constant("runtime").returning())
             .doCatch(IllegalStateException.class, e -> ExpressionDef.constant("state").returning()));
         assertEquals("runtime", run(def));
+    }
+
+    /**
+     * A catch block in another one reads the exceptions of both, each by the variable it is given: in a lambda too, and next
+     * to a local with the name of one.
+     */
+    @Test
+    void nestedCatchReadsTheExceptionOfEachCatch() throws Exception {
+        var def = ClassDef.builder("test.NestedCatches").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(String.class)
+                .build((self, p) -> failing("outer").doCatch(IllegalStateException.class, outer ->
+                    failing("inner").doCatch(IllegalStateException.class, inner ->
+                        TypeDef.parameterized(Supplier.class, String.class).getLambda().implement((lambda, ignored) ->
+                            ExpressionDef.constant("-local-").newLocal("e1", local ->
+                                message(outer).stringConcat(local).stringConcat(message(inner)).returning()))
+                            .invoke().cast(TypeDef.STRING).returning())))).build();
+        assertSource(def, """
+            package test;
+
+            import java.lang.IllegalStateException;
+            import java.lang.String;
+            import java.util.function.Supplier;
+
+            public class NestedCatches {
+              public String call() {
+                try {
+                  throw new java.lang.IllegalStateException("outer");
+                } catch (IllegalStateException e0) {
+                  try {
+                    throw new java.lang.IllegalStateException("inner");
+                  } catch (IllegalStateException e1) {
+                    return (String) ((Supplier<String>) () -> {
+                      String e11 = "-local-";
+                      return e0.getMessage() + e11 + e1.getMessage();
+                    }).get();
+                  }
+                }
+              }
+            }
+            """);
+        assertEquals("outer-local-inner", run(def));
+    }
+
+    /**
+     * The same for a checked exception that javac does not see the body throw, whose catch is one of any throwable that
+     * dispatches on its class.
+     */
+    @Test
+    void nestedCatchOfAnUndeclaredExceptionReadsTheExceptionOfEachCatch() throws Exception {
+        var fail = MethodDef.builder("fail").addModifiers(Modifier.PUBLIC).addParameter("message", String.class).returns(void.class)
+            .build((self, p) -> ClassTypeDef.of(IOException.class).instantiate(p.getFirst()).doThrow());
+        var def = ClassDef.builder("test.NestedDispatchedCatches").addModifiers(Modifier.PUBLIC).addMethod(fail)
+            .addMethod(MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(String.class).build((self, p) ->
+                StatementDef.multi(
+                    StatementDef.doTry(self.invoke(fail, ExpressionDef.constant("outer"))).doCatch(IOException.class, outer ->
+                        StatementDef.doTry(self.invoke(fail, ExpressionDef.constant("inner"))).doCatch(IOException.class, inner ->
+                            message(outer).stringConcat(ExpressionDef.constant("-")).stringConcat(message(inner)).returning())),
+                    ExpressionDef.constant("none").returning()))).build();
+        assertEquals("outer-inner", run(def));
+    }
+
+    /**
+     * A variable without an identity, of a model built by hand, reads the exception of the innermost catch block.
+     */
+    @Test
+    void exceptionVariableWithoutAnIdentityReadsTheInnermostException() throws Exception {
+        var type = ClassTypeDef.of(IllegalStateException.class);
+        var exception = new VariableDef.ExceptionVar(type);
+        var def = ClassDef.builder("test.CatchesByHand").addModifiers(Modifier.PUBLIC)
+            .addMethod(MethodDef.builder("call").addModifiers(Modifier.PUBLIC).returns(String.class).build((self, p) ->
+                new StatementDef.Try(failing("outer").statement(), List.of(new StatementDef.Try.Catch(type,
+                    new StatementDef.Try(failing("inner").statement(), List.of(new StatementDef.Try.Catch(type,
+                        message(exception).returning())), null))), null))).build();
+        assertEquals("inner", run(def));
+    }
+
+    private static StatementDef.Try failing(String message) {
+        return StatementDef.doTry(ClassTypeDef.of(IllegalStateException.class).instantiate(ExpressionDef.constant(message)).doThrow());
+    }
+
+    private static ExpressionDef message(VariableDef exception) {
+        return exception.invoke("getMessage", TypeDef.STRING);
     }
 
     /**

@@ -17,6 +17,7 @@ package io.micronaut.sourcegen.bytecode;
 
 import io.micronaut.sourcegen.bytecode.tck.BridgeTck;
 import io.micronaut.sourcegen.bytecode.tck.ByteCodeWriterTck;
+import io.micronaut.sourcegen.bytecode.tck.CaughtExceptionTck;
 import io.micronaut.sourcegen.bytecode.tck.ControlFlowTck;
 import io.micronaut.sourcegen.bytecode.tck.ConversionTck;
 import io.micronaut.sourcegen.bytecode.tck.ExpressionTck;
@@ -115,6 +116,15 @@ class AsmByteCodeWriterTckTest {
 
     @Nested
     class LambdasAndReferences extends LambdaAndReferenceTck {
+
+        @Override
+        protected byte[] write(ObjectDef definition) {
+            return writeWithAsm(definition);
+        }
+    }
+
+    @Nested
+    class CaughtExceptions extends CaughtExceptionTck {
 
         @Override
         protected byte[] write(ObjectDef definition) {

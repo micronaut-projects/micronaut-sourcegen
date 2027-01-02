@@ -23,6 +23,7 @@ import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
 import io.micronaut.sourcegen.bytecode.core.EnumGenUtils;
 import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
+import io.micronaut.sourcegen.bytecode.core.LambdaMethod;
 import io.micronaut.sourcegen.bytecode.core.ModifierUtils;
 import io.micronaut.sourcegen.bytecode.core.SignatureUtils;
 import io.micronaut.sourcegen.bytecode.core.TypeUtils;
@@ -93,7 +94,7 @@ final class JdkClassFileWriter {
     private final boolean verify;
     @Nullable
     private final CompilationTypes compilationTypes;
-    private final List<MethodDef> syntheticMethods = new ArrayList<>();
+    private final List<LambdaMethod> syntheticMethods = new ArrayList<>();
     /**
      * The variables of the enclosing class in scope of the class written: {@link EnclosingScope#NONE} but for the
      * writer {@link #write(ObjectDef, ClassTypeDef)} creates for an inner class.
@@ -280,7 +281,8 @@ final class JdkClassFileWriter {
             writeInterfaceProperty(builder, interfaceDef, property);
         }
         for (int i = 0; i < syntheticMethods.size(); i++) {
-            writeMethod(builder, interfaceDef, syntheticMethods.get(i), owner);
+            LambdaMethod lambda = syntheticMethods.get(i);
+            writeMethod(builder, interfaceDef, lambda.method(), lambda.captures(), owner, 0);
         }
     }
 
@@ -547,7 +549,8 @@ final class JdkClassFileWriter {
         // private static implementation methods.  Emit them after the user methods so that
         // lambdas created while writing a method can enqueue further nested lambdas.
         for (int i = 0; i < syntheticMethods.size(); i++) {
-            writeMethod(builder, classDef, syntheticMethods.get(i), owner);
+            LambdaMethod lambda = syntheticMethods.get(i);
+            writeMethod(builder, classDef, lambda.method(), lambda.captures(), owner, 0);
         }
     }
 
@@ -603,12 +606,17 @@ final class JdkClassFileWriter {
 
     private void writeMethod(ClassBuilder builder, ObjectDef objectDef, MethodDef method, ClassDesc owner,
                              int extraFlags) {
+        writeMethod(builder, objectDef, method, List.of(), owner, extraFlags);
+    }
+
+    private void writeMethod(ClassBuilder builder, ObjectDef objectDef, MethodDef method, List<LambdaCaptures.Capture> captures,
+                             ClassDesc owner, int extraFlags) {
         MethodTypeDesc type = MethodTypeDesc.ofDescriptor(TypeUtils.getMethodDescriptor(objectDef, method, enclosingScope));
         int flags = ModifierUtils.methodFlags(method) | extraFlags;
         builder.withMethod(method.getName(), type, flags, methodBuilder -> {
             addMethodMetadata(methodBuilder, objectDef, method, (extraFlags & ModifierUtils.ACC_BRIDGE) == 0);
             addTypeAnnotations(methodBuilder, method);
-            JdkMethodWriter.withCode(methodBuilder, objectDef, method, owner, enclosingScope, (code, writer) -> {
+            JdkMethodWriter.withCode(methodBuilder, objectDef, method, captures, owner, enclosingScope, (code, writer) -> {
                 if (method.getStatements().isEmpty()) {
                     code.return_();
                 } else {

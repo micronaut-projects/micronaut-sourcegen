@@ -15,12 +15,14 @@
  */
 package io.micronaut.sourcegen.bytecode.jdk;
 
+import io.micronaut.sourcegen.bytecode.core.CaughtExceptions;
 import io.micronaut.sourcegen.bytecode.core.ConcatRecipe;
 import io.micronaut.sourcegen.bytecode.core.EnclosingScope;
 import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.bytecode.core.Conversions;
 import io.micronaut.sourcegen.bytecode.core.InvocationPlan;
 import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
+import io.micronaut.sourcegen.bytecode.core.LambdaMethod;
 import io.micronaut.sourcegen.bytecode.core.ReferenceComparisons;
 import io.micronaut.sourcegen.bytecode.core.SwitchKeys;
 import io.micronaut.sourcegen.bytecode.core.TypeUtils;
@@ -85,19 +87,19 @@ final class JdkMethodWriter {
     private final ClassDesc owner;
     private final Map<String, Local> locals = new LinkedHashMap<>();
     /**
-     * The exceptions of the catch blocks being written, innermost first.
+     * The exceptions the code being written can read, each by its slot.
      */
-    private List<CaughtException> caughtExceptions = List.of();
+    private CaughtExceptions<Integer> caughtExceptions;
     private final List<Cleanup> cleanups = new ArrayList<>();
     private final List<Gap> openGaps = new ArrayList<>();
     private final Deque<YieldTarget> yieldTargets = new ArrayDeque<>();
-    private final List<MethodDef> lambdaMethods = new ArrayList<>();
+    private final List<LambdaMethod> lambdaMethods = new ArrayList<>();
     private final MethodDef methodDef;
     private final EnclosingScope enclosingScope;
     private final InstructionCounter instructions;
 
-    private JdkMethodWriter(CodeBuilder code, ObjectDef objectDef, MethodDef methodDef, ClassDesc owner,
-                            EnclosingScope enclosingScope, InstructionCounter instructions) {
+    private JdkMethodWriter(CodeBuilder code, ObjectDef objectDef, MethodDef methodDef,
+                            List<LambdaCaptures.Capture> captures, ClassDesc owner, EnclosingScope enclosingScope, InstructionCounter instructions) {
         this.code = code;
         this.enclosingScope = enclosingScope;
         this.objectDef = objectDef;
@@ -108,6 +110,7 @@ final class JdkMethodWriter {
             var parameter = methodDef.getParameters().get(i);
             locals.put(parameter.getName(), new Local(parameter.getType(), code.parameterSlot(i)));
         }
+        this.caughtExceptions = CaughtExceptions.of(captures, code::parameterSlot);
     }
 
     /**
@@ -123,14 +126,31 @@ final class JdkMethodWriter {
      */
     static void withCode(MethodBuilder methodBuilder, ObjectDef objectDef, MethodDef methodDef, ClassDesc owner,
                          EnclosingScope enclosingScope, BiConsumer<CodeBuilder, JdkMethodWriter> handler) {
+        withCode(methodBuilder, objectDef, methodDef, List.of(), owner, enclosingScope, handler);
+    }
+
+    /**
+     * Writes the code of a method with a writer, which can be the method of a lambda.
+     *
+     * @param methodBuilder  The method builder
+     * @param objectDef      The object the method belongs to
+     * @param methodDef      The method
+     * @param captures       The variables the lambda captures, which are its first parameters, or none
+     * @param owner          The class the method belongs to
+     * @param enclosingScope The enclosing scope of the class being written
+     * @param handler        Writes the code with the code builder and the writer
+     */
+    static void withCode(MethodBuilder methodBuilder, ObjectDef objectDef, MethodDef methodDef,
+                         List<LambdaCaptures.Capture> captures, ClassDesc owner, EnclosingScope enclosingScope,
+                         BiConsumer<CodeBuilder, JdkMethodWriter> handler) {
         methodBuilder.withCode(code -> {
             InstructionCounter instructions = new InstructionCounter();
             code.transforming(instructions, counted ->
-                handler.accept(counted, new JdkMethodWriter(counted, objectDef, methodDef, owner, enclosingScope, instructions)));
+                handler.accept(counted, new JdkMethodWriter(counted, objectDef, methodDef, captures, owner, enclosingScope, instructions)));
         });
     }
 
-    List<MethodDef> lambdaMethods() {
+    List<LambdaMethod> lambdaMethods() {
         return List.copyOf(lambdaMethods);
     }
 
@@ -450,10 +470,8 @@ final class JdkMethodWriter {
             int slot = code.allocateLocal(TypeKind.REFERENCE);
             code.storeLocal(TypeKind.REFERENCE, slot);
             List<Gap> gaps = addCleanup(finallyStatement);
-            List<CaughtException> caught = new ArrayList<>(caughtExceptions.size() + 1);
-            caught.add(new CaughtException(LambdaCaptures.exceptionName(handler.aCatch().exception()), slot));
-            caught.addAll(caughtExceptions);
-            withCaughtExceptions(caught, () -> writeStatement(handler.aCatch().statement()));
+            withCaughtExceptions(caughtExceptions.catching(handler.aCatch().variable(), slot),
+                () -> writeStatement(handler.aCatch().statement()));
             removeCleanup(finallyStatement);
             bodies.add(new Range(start, position(), gaps));
             if (Completion.BYTECODE.canCompleteNormally(handler.aCatch().statement())) {
@@ -463,8 +481,8 @@ final class JdkMethodWriter {
         return bodies;
     }
 
-    private void withCaughtExceptions(List<CaughtException> caught, Runnable code) {
-        List<CaughtException> around = caughtExceptions;
+    private void withCaughtExceptions(CaughtExceptions<Integer> caught, Runnable code) {
+        CaughtExceptions<Integer> around = caughtExceptions;
         caughtExceptions = caught;
         code.run();
         caughtExceptions = around;
@@ -489,7 +507,7 @@ final class JdkMethodWriter {
             return List.of();
         }
         // The finally block is outside of the catch blocks of its try, and reads the exceptions caught around it
-        List<CaughtException> around = caughtExceptions;
+        CaughtExceptions<Integer> around = caughtExceptions;
         Cleanup cleanup = new Cleanup(() -> withCaughtExceptions(around, () -> writeStatements(finallyStatement.flatten())), true);
         cleanups.add(cleanup);
         return cleanup.gaps();
@@ -864,10 +882,10 @@ final class JdkMethodWriter {
     }
 
     private void writeLambda(ExpressionDef.Lambda lambda) {
-        List<VariableDef> captured = LambdaCaptures.of(lambda.implementation());
+        List<LambdaCaptures.Capture> captures = LambdaCaptures.of(lambda.implementation(), caughtExceptions);
         List<ParameterDef> parameters = new ArrayList<>();
-        for (VariableDef variable : captured) {
-            parameters.add(ParameterDef.builder(Objects.requireNonNull(LambdaCaptures.nameOf(variable)), capturedType(variable)).build());
+        for (LambdaCaptures.Capture capture : captures) {
+            parameters.add(ParameterDef.builder(capture.name(), capturedType(capture.variable())).build());
         }
         parameters.addAll(lambda.implementation().getParameters());
         MethodDef.MethodDefBuilder builder = MethodDef.builder("lambda$" + lambdaOwnerName(methodDef) + "$" + lambdaMethods.size())
@@ -882,14 +900,14 @@ final class JdkMethodWriter {
             .filter(variable -> own.stream().noneMatch(declared -> declared.name().equals(variable.name())))
             .forEach(builder::addTypeVariable);
         MethodDef implementation = builder.build();
-        lambdaMethods.add(implementation);
-        for (VariableDef variable : captured) {
-            writeExpression(variable);
+        lambdaMethods.add(new LambdaMethod(implementation, captures));
+        for (LambdaCaptures.Capture capture : captures) {
+            writeExpression(capture.variable());
         }
         MethodHandleDesc implementationHandle = MethodHandleDesc.ofMethod(DirectMethodHandleDesc.Kind.STATIC,
             owner, implementation.getName(), methodType(implementation));
         DynamicCallSiteDesc callSite = DynamicCallSiteDesc.of(lambdaMetafactory(), lambda.target().getName(),
-            methodType(captured.stream().map(this::capturedType).toList(), lambda.type()),
+            methodType(captures.stream().map(capture -> capturedType(capture.variable())).toList(), lambda.type()),
             methodType(lambda.target()), implementationHandle, methodType(lambda.implementation()));
         code.invokedynamic(callSite);
     }
@@ -1483,7 +1501,7 @@ final class JdkMethodWriter {
             case VariableDef.StaticField field -> code.getstatic(classDesc(field.ownerType()), field.name(),
                 memberDesc(field.ownerType(), field.name(), field.type()));
             case VariableDef.ExceptionVar exception ->
-                code.loadLocal(TypeKind.REFERENCE, exceptionSlot(LambdaCaptures.exceptionName(exception.type())));
+                code.loadLocal(TypeKind.REFERENCE, caughtExceptions.locationOf(exception));
             case VariableDef.Super superVariable -> {
                 if (methodDef.getModifiers().contains(Modifier.STATIC)) {
                     // A lambda body captures the enclosing receiver as a parameter
@@ -1494,19 +1512,6 @@ final class JdkMethodWriter {
                 }
             }
         }
-    }
-
-    /**
-     * The slot of the exception of the innermost catch block for its type, which can be around the lambda being written:
-     * that one is a parameter. One of a type no catch block is for is that of the innermost.
-     */
-    private int exceptionSlot(String name) {
-        for (CaughtException caught : caughtExceptions) {
-            if (caught.name().equals(name)) {
-                return caught.slot();
-            }
-        }
-        return locals.containsKey(name) || caughtExceptions.isEmpty() ? local(name).slot() : caughtExceptions.getFirst().slot();
     }
 
     private void load(String name, TypeDef type) {
@@ -1861,15 +1866,6 @@ final class JdkMethodWriter {
     }
 
     private record Local(TypeDef type, int slot) {
-    }
-
-    /**
-     * The exception of a catch block being written.
-     *
-     * @param name The name {@link LambdaCaptures#exceptionName} gives its type
-     * @param slot The slot that holds it
-     */
-    private record CaughtException(String name, int slot) {
     }
 
     /**

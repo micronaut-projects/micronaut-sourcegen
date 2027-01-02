@@ -17,10 +17,14 @@ package io.micronaut.sourcegen.bytecode;
 
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
+import io.micronaut.sourcegen.bytecode.core.CaughtExceptions;
 import io.micronaut.sourcegen.bytecode.core.EnclosingScope;
+import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
+import io.micronaut.sourcegen.bytecode.core.LambdaMethod;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.GeneratorAdapter;
@@ -32,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * The statement context.
@@ -39,7 +44,7 @@ import java.util.Objects;
  * @param objectDef The current object definition
  * @param methodDef The current method definition.
  * @param locals    The locals
- * @param caughtExceptions The exceptions of the catch blocks being written, innermost first
+ * @param caughtExceptions The exceptions the code being written can read, each by what loads it
  * @param lambdaMethods  Lambda methods created by this method
  * @param isLambda  Whether this method is a lambda
  * @param yieldTargets  The switch yield cases being written, innermost last
@@ -51,8 +56,8 @@ import java.util.Objects;
 public record MethodContext(@Nullable ObjectDef objectDef,
                             MethodDef methodDef,
                             Map<String, LocalData> locals,
-                            List<LocalData> caughtExceptions,
-                            List<MethodDef> lambdaMethods,
+                            CaughtExceptions<Consumer<GeneratorAdapter>> caughtExceptions,
+                            List<LambdaMethod> lambdaMethods,
                             boolean isLambda,
                             Deque<YieldTarget> yieldTargets,
                             List<Gap> openGaps,
@@ -61,15 +66,31 @@ public record MethodContext(@Nullable ObjectDef objectDef,
     public MethodContext(@Nullable ObjectDef objectDef,
                          MethodDef methodDef,
                          Map<String, LocalData> locals,
-                         List<MethodDef> lambdaMethods,
+                         List<LambdaMethod> lambdaMethods,
                          boolean isLambda,
                          EnclosingScope enclosingScope) {
-        this(objectDef, methodDef, locals, List.of(), lambdaMethods, isLambda, new ArrayDeque<>(), new ArrayList<>(), enclosingScope);
+        this(objectDef, methodDef, locals, caughtExceptions(List.of()), lambdaMethods, isLambda, new ArrayDeque<>(), new ArrayList<>(), enclosingScope);
     }
 
     public MethodContext(@Nullable ObjectDef objectDef,
                          MethodDef methodDef, boolean isLambda, EnclosingScope enclosingScope) {
         this(objectDef, methodDef, new LinkedHashMap<>(), new ArrayList<>(), isLambda, enclosingScope);
+    }
+
+    /**
+     * The context of the method of a lambda, which reads the exceptions it captures from its parameters.
+     *
+     * @param objectDef      The current object definition
+     * @param lambda         The method of the lambda
+     * @param enclosingScope The enclosing scope of the class being written
+     */
+    public MethodContext(@Nullable ObjectDef objectDef, LambdaMethod lambda, EnclosingScope enclosingScope) {
+        this(objectDef, lambda.method(), new LinkedHashMap<>(), caughtExceptions(lambda.captures()), new ArrayList<>(), true,
+            new ArrayDeque<>(), new ArrayList<>(), enclosingScope);
+    }
+
+    private static CaughtExceptions<Consumer<GeneratorAdapter>> caughtExceptions(List<LambdaCaptures.Capture> captures) {
+        return CaughtExceptions.of(captures, parameter -> generatorAdapter -> generatorAdapter.loadArg(parameter));
     }
 
     /**
@@ -86,14 +107,14 @@ public record MethodContext(@Nullable ObjectDef objectDef,
     /**
      * The context of a catch block. What is written outside of it, as the finally block of its try is, keeps this one.
      *
-     * @param exception The exception caught
+     * @param variable The variable the catch block declares
+     * @param local    The local that holds the exception
+     * @param type     The type of the local
      * @return The context
      */
-    public MethodContext catching(LocalData exception) {
-        List<LocalData> caught = new ArrayList<>(caughtExceptions.size() + 1);
-        caught.add(exception);
-        caught.addAll(caughtExceptions);
-        return new MethodContext(objectDef, methodDef, locals, List.copyOf(caught), lambdaMethods, isLambda,
+    public MethodContext catching(VariableDef.ExceptionVar variable, int local, Type type) {
+        return new MethodContext(objectDef, methodDef, locals,
+            caughtExceptions.catching(variable, generatorAdapter -> generatorAdapter.loadLocal(local, type)), lambdaMethods, isLambda,
             yieldTargets, openGaps, enclosingScope);
     }
 

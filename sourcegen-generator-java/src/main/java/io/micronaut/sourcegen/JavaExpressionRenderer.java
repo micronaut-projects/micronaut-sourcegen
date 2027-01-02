@@ -1117,9 +1117,9 @@ final class JavaExpressionRenderer {
 
     CodeBlock renderVariable(@Nullable ObjectDef objectDef, @Nullable MethodDef methodDef, RenderScope scope, VariableDef variableDef) {
         switch (variableDef) {
-            case VariableDef.ExceptionVar _ -> {
+            case VariableDef.ExceptionVar exception -> {
                 // A `$` in the name is no placeholder
-                return CodeBlock.of("$L", Objects.requireNonNull(scope.caughtException()));
+                return CodeBlock.of("$L", Objects.requireNonNull(scope.caughtException(exception)));
             }
             case VariableDef.Local localVariableDef -> {
                 return CodeBlock.of("$L", scope.resolveLocal(localVariableDef.name()));

@@ -17,6 +17,7 @@ package io.micronaut.sourcegen
 
 import io.micronaut.sourcegen.model.MethodDef
 import io.micronaut.sourcegen.model.TypeDef
+import io.micronaut.sourcegen.model.VariableDef
 
 /**
  * The names visible at a point of the rendering. Kotlin allows a lambda parameter or a catch
@@ -250,21 +251,30 @@ internal class KotlinRenderScope private constructor(
         return name
     }
 
+    // Of a catch: the variable that reads the exception it catches, and the name it is emitted under
+    private var caught: Pair<VariableDef.ExceptionVar, String>? = null
+
     /**
-     * Resolves a name recorded by [rename], walking outwards.
-     *
-     * @param name The name in the model
-     * @return The name to emit, or null if no scope renamed it
+     * @param variable    The variable of a catch
+     * @param emittedName The name the exception is emitted under
+     * @return A scope nested in this one for the block of the catch
      */
-    fun resolveRename(name: String): String? {
-        var scope: KotlinRenderScope? = this
-        while (scope != null) {
-            val emittedName = scope.renames[name]
-            if (emittedName != null) {
-                return emittedName
-            }
-            scope = scope.parent
-        }
-        return null
+    fun catching(variable: VariableDef.ExceptionVar, emittedName: String): KotlinRenderScope {
+        val scope = nested(null)
+        scope.caught = variable to emittedName
+        scope.declare(emittedName)
+        return scope
+    }
+
+    /**
+     * Resolves the name an exception is emitted under: in the catch that declares the variable, or in the innermost one
+     * where none around it is known to.
+     *
+     * @param variable The variable of a catch
+     * @return The name to emit, or null outside of a catch
+     */
+    fun caughtException(variable: VariableDef.ExceptionVar): String? {
+        val caught = generateSequence(this) { it.parent }.mapNotNull { it.caught }
+        return (caught.firstOrNull { it.first.isSameVariable(variable) } ?: caught.firstOrNull())?.second
     }
 }

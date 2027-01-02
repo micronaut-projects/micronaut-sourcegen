@@ -23,6 +23,7 @@ import io.micronaut.sourcegen.bytecode.core.AnnotationTargetUtils;
 import io.micronaut.sourcegen.bytecode.core.BridgeResolver;
 import io.micronaut.sourcegen.bytecode.core.ConstructorBody;
 import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
+import io.micronaut.sourcegen.bytecode.core.LambdaMethod;
 import io.micronaut.sourcegen.bytecode.core.ModifierUtils;
 import io.micronaut.sourcegen.bytecode.statement.StatementWriter;
 import io.micronaut.sourcegen.model.AnnotationDef;
@@ -940,15 +941,15 @@ public final class ByteCodeWriter {
      * @param methodDef    The method definition
      */
     private void writeMethod(ClassVisitor classVisitor, @Nullable ObjectDef objectDef, MethodDef methodDef, Set<String> emittedBridges) {
-        writeMethod(classVisitor, objectDef, methodDef, false, 0, emittedBridges);
+        writeMethod(classVisitor, objectDef, new MethodContext(objectDef, methodDef, false, enclosingScope), 0, emittedBridges);
     }
 
     private void writeMethod(ClassVisitor classVisitor,
                              @Nullable ObjectDef objectDef,
-                             MethodDef methodDef,
-                             boolean isLambda,
+                             MethodContext context,
                              int extraModifiersFlag,
                              Set<String> emittedBridges) {
+        MethodDef methodDef = context.methodDef();
         String name = methodDef.getName();
         String methodDescriptor = TypeUtils.getMethodDescriptor(objectDef, methodDef, enclosingScope);
         int modifiersFlag = ModifierUtils.methodFlags(methodDef) | extraModifiersFlag;
@@ -960,7 +961,6 @@ public final class ByteCodeWriter {
         GeneratorAdapter generatorAdapter = new GeneratorAdapter(methodNode, modifiersFlag, name, methodDescriptor);
         writeMethodAnnotations(generatorAdapter, methodDef);
 
-        MethodContext context = new MethodContext(objectDef, methodDef, isLambda, enclosingScope);
         Label startMethod = writeParameters(generatorAdapter, objectDef, methodDef, context);
 
         List<StatementDef> statements = methodDef.getStatements();
@@ -984,11 +984,11 @@ public final class ByteCodeWriter {
         methodNode.tryCatchBlocks.removeIf(ByteCodeWriter::protectsNoInstruction);
         methodNode.accept(visitMaxs ? methodVisitor : new WithoutMaxsMethodVisitor(methodVisitor));
 
-        for (MethodDef lambdaDef: context.lambdaMethods()) {
-            writeMethod(classVisitor, objectDef, lambdaDef, true, 0, emittedBridges);
+        for (LambdaMethod lambda : context.lambdaMethods()) {
+            writeMethod(classVisitor, objectDef, new MethodContext(objectDef, lambda, enclosingScope), 0, emittedBridges);
         }
 
-        if (!isLambda && (extraModifiersFlag & ModifierUtils.ACC_BRIDGE) == 0) {
+        if (!context.isLambda() && (extraModifiersFlag & ModifierUtils.ACC_BRIDGE) == 0) {
             writeBridgeMethods(classVisitor, objectDef, methodDef, emittedBridges);
         }
     }
@@ -1221,7 +1221,7 @@ public final class ByteCodeWriter {
         // Same-name overloads of the class can each resolve the same bridge; two methods with
         // different names never collide, so the name is part of the key
         if (emittedBridges.add(bridgeDef.getName() + TypeUtils.getMethodDescriptor(objectDef, bridgeDef, enclosingScope))) {
-            writeMethod(classVisitor, objectDef, bridgeDef, false, bridge.flags(), emittedBridges);
+            writeMethod(classVisitor, objectDef, new MethodContext(objectDef, bridgeDef, false, enclosingScope), bridge.flags(), emittedBridges);
         }
     }
 

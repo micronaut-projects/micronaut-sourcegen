@@ -17,7 +17,6 @@ package io.micronaut.sourcegen.bytecode.statement;
 
 import io.micronaut.sourcegen.bytecode.MethodContext;
 import io.micronaut.sourcegen.bytecode.TypeUtils;
-import io.micronaut.sourcegen.bytecode.core.LambdaCaptures;
 import io.micronaut.sourcegen.model.Completion;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
@@ -91,8 +90,7 @@ public final class TryCatchStatementWriter implements StatementWriter {
             Type exceptionType = TypeUtils.getScopedType(aCatch.exception(), context);
             int local = generatorAdapter.newLocal(exceptionType);
             generatorAdapter.storeLocal(local);
-            MethodContext catchContext = context.catching(
-                new MethodContext.LocalData(LambdaCaptures.exceptionName(aCatch.exception()), exceptionType, catchBlock.from, local));
+            MethodContext catchContext = context.catching(aCatch.variable(), local, exceptionType);
 
             StatementWriter.of(aCatch.statement()).writeScoped(generatorAdapter, catchContext, exit(generatorAdapter, context, finallyBlock, catchBlock.gaps));
 
