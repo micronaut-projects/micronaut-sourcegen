@@ -28,7 +28,6 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -53,25 +52,25 @@ public final class LambdaCaptures {
      */
     public static final String SUPER = "/super";
 
-    private final Predicate<VariableDef.ExceptionVar> caughtAround;
+    private final CaughtExceptions<?> caughtAround;
     private final List<Capture> captured = new ArrayList<>();
 
-    private LambdaCaptures(Predicate<VariableDef.ExceptionVar> caughtAround) {
+    private LambdaCaptures(CaughtExceptions<?> caughtAround) {
         this.caughtAround = caughtAround;
     }
 
     /**
      * The variables a lambda captures, in the order its body first reads them.
      *
-     * <p>An exception whose catch block is known to be around the lambda is captured by its identity. Another one the lambda does
-     * not catch itself is captured by its type alone, as a variable without an identity.</p>
+     * <p>An exception whose catch block is known to be around the lambda is captured by its identity. Another one the lambda has
+     * no catch block for is captured by its type alone, as a variable without an identity. Where there is no exception around
+     * the lambda to capture, it is that of the innermost catch block of the lambda.</p>
      *
      * @param implementation The implementation of the lambda
-     * @param caughtAround   Whether the catch block that declares a variable is known to be around the lambda, as
-     *                       {@link CaughtExceptions#declares} tells
+     * @param caughtAround   The exceptions the code around the lambda can read
      * @return The captured variables
      */
-    public static List<Capture> of(MethodDef implementation, Predicate<VariableDef.ExceptionVar> caughtAround) {
+    public static List<Capture> of(MethodDef implementation, CaughtExceptions<?> caughtAround) {
         LambdaCaptures captures = new LambdaCaptures(caughtAround);
         captures.visitBody(implementation, new Scope(Set.of(), List.of()));
         return List.copyOf(captures.captured);
@@ -212,12 +211,13 @@ public final class LambdaCaptures {
         if (caught.stream().anyMatch(exception::isSameVariable)) {
             return;
         }
-        if (caughtAround.test(exception)) {
+        if (caughtAround.declares(exception)) {
             if (exceptions().noneMatch(exception::isSameVariable)) {
                 captured.add(new Capture(exceptionName(exception.type()), exception));
             }
         } else if (Stream.concat(caught.stream(), exceptions().filter(other -> other.identity() == null))
-            .noneMatch(other -> CaughtExceptions.isSameType(exception, other))) {
+            .noneMatch(other -> CaughtExceptions.isSameType(exception, other))
+            && (caught.isEmpty() || caughtAround.canRead(exception))) {
             captured.add(new Capture(exceptionName(exception.type()), new VariableDef.ExceptionVar(exception.type())));
         }
     }

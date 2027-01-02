@@ -95,6 +95,13 @@ public abstract class CaughtExceptionTck extends AbstractByteCodeWriterTck {
             caughtByType(STATE, FIRST, caughtByType(ARGUMENT, SECOND, supplying(() -> messages(state, argument).returning()).returning()))));
         programs.add(new Program("in a catch block of a lambda", "second", () ->
             caughtByType(STATE, FIRST, supplying(() -> caughtByType(STATE, SECOND, messages(state).returning())).returning())));
+        programs.add(new Program("for a type of no catch block, in the one of a lambda", "first", () ->
+            supplying(() -> caughtByType(STATE, FIRST, messages(runtime).returning())).returning()));
+        programs.add(new Program("for a type of no catch block, in the one of a lambda in a lambda", "first", () ->
+            supplying(() -> supplying(() -> caughtByType(STATE, FIRST, messages(runtime).returning())).returning()).returning()));
+        // The lambda captures the exception around it, as its own is not for the type either
+        programs.add(new Program("for a type of no catch block, in the one of a lambda in another", "first", () ->
+            caughtByType(ARGUMENT, FIRST, supplying(() -> caughtByType(STATE, SECOND, messages(runtime).returning())).returning())));
         programs.add(new Program("next to variables with one", "first,second,second", () ->
             caught(STATE, FIRST, first -> caught(STATE, SECOND, second -> supplying(() -> messages(first, second, state).returning()).returning()))));
         for (Program program : programs) {

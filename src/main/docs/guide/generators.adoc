@@ -24,6 +24,25 @@ snippet::io.micronaut.sourcegen.custom.visitor.GenerateInterfaceBuilder[tags="cl
 
 TIP: To see more examples take a look at some of the existing implementations like https://github.com/micronaut-projects/micronaut-sourcegen/blob/master/sourcegen-generator/src/main/java/io/micronaut/sourcegen/generator/visitors/BuilderAnnotationVisitor.java[BuilderAnnotationVisitor] that powers the ann:sourcegen.annotations.Builder[] annotation.
 
+== Caught exceptions
+
+`doCatch` gives the code of a catch block a variable for the exception it catches. The variable reads the exception of that
+block anywhere in it: in a catch block nested in it, and in a lambda, too.
+
+The variable and the catch block know each other by an identity, which is a component of `VariableDef.ExceptionVar` since
+2.3. A `StatementDef.Try.Catch` has its variable as a component. Code that takes one of these records apart with a record
+pattern has to name the new component:
+
+[source,java]
+----
+case VariableDef.ExceptionVar(var type, var identity) -> ...
+case StatementDef.Try.Catch(var exception, var statement, var variable) -> ...
+----
+
+The constructors without the new components are still there. A variable they create has no identity, and does not tell which
+of several catch blocks around it is meant. Code that copies a model should pass the components on. As each `doCatch` creates
+an identity, two try statements created by separate calls are not equal. See api:sourcegen.model.VariableDef[].
+
 == Constants
 
 A constant of the model has the value of its type, whatever the class of the value it is created with. A number or a

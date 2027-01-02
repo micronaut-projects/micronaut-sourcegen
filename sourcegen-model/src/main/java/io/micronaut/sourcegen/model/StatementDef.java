@@ -468,11 +468,19 @@ public sealed interface StatementDef permits StatementDef.InvokeSuperConstructor
          *
          * @param exception The exception
          * @param statement The catch statement
-         * @param variable  The variable it declares, which the catch statement reads the exception by. Since 2.3
+         * @param variable  The variable it declares, which the catch statement reads the exception by. It is of the type of the
+         *                  exception. Since 2.3
          * @since 1.2
          */
         @Experimental
         public record Catch(ClassTypeDef exception, StatementDef statement, VariableDef.ExceptionVar variable) {
+
+            public Catch {
+                if (!exception.getName().equals(variable.type().getName())) {
+                    throw new IllegalArgumentException("The variable of a catch of " + exception.getName()
+                        + " cannot be one of " + variable.type().getName());
+                }
+            }
 
             /**
              * A catch whose variable has no identity: the catch statement reads the exception by its type alone.

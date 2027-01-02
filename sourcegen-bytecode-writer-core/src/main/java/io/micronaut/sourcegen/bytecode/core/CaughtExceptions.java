@@ -81,6 +81,16 @@ public record CaughtExceptions<L>(List<Caught<L>> blocks, List<Caught<L>> captur
     }
 
     /**
+     * Whether a variable reads one of these exceptions, be it only the innermost one.
+     *
+     * @param variable The variable
+     * @return Whether {@link #locationOf} finds an exception
+     */
+    public boolean canRead(VariableDef.ExceptionVar variable) {
+        return read(variable).isPresent();
+    }
+
+    /**
      * Where the exception a variable reads is held.
      *
      * @param variable The variable
@@ -88,11 +98,7 @@ public record CaughtExceptions<L>(List<Caught<L>> blocks, List<Caught<L>> captur
      * @throws IllegalStateException Outside of a catch block
      */
     public L locationOf(VariableDef.ExceptionVar variable) {
-        return declared(variable)
-            .or(() -> first(blocks, exception -> isSameType(exception, variable)))
-            // One captured by its type: an exception captured by its identity is that of another variable
-            .or(() -> first(captured, exception -> exception.identity() == null && isSameType(exception, variable)))
-            .or(() -> blocks.stream().findFirst())
+        return read(variable)
             .orElseThrow(() -> new IllegalStateException("Accessing an exception outside of a catch block: " + variable.type().getName()))
             .location();
     }
@@ -102,6 +108,14 @@ public record CaughtExceptions<L>(List<Caught<L>> blocks, List<Caught<L>> captur
      */
     static boolean isSameType(VariableDef.ExceptionVar variable, VariableDef.ExceptionVar other) {
         return variable.type().getName().equals(other.type().getName());
+    }
+
+    private Optional<Caught<L>> read(VariableDef.ExceptionVar variable) {
+        return declared(variable)
+            .or(() -> first(blocks, exception -> isSameType(exception, variable)))
+            // One captured by its type: an exception captured by its identity is that of another variable
+            .or(() -> first(captured, exception -> exception.identity() == null && isSameType(exception, variable)))
+            .or(() -> blocks.stream().findFirst());
     }
 
     private Optional<Caught<L>> declared(VariableDef.ExceptionVar variable) {

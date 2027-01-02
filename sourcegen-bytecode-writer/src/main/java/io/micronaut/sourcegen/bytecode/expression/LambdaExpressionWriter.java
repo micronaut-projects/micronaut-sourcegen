@@ -44,7 +44,7 @@ final class LambdaExpressionWriter extends AbstractStatementAwareExpressionWrite
 
     @Override
     public void write(GeneratorAdapter generatorAdapter, MethodContext context) {
-        List<LambdaCaptures.Capture> captures = LambdaCaptures.of(lambda.implementation(), context.caughtExceptions()::declares);
+        List<LambdaCaptures.Capture> captures = LambdaCaptures.of(lambda.implementation(), context.caughtExceptions());
         MethodDef implementationMethodDef = createLambdaMethodDef(context, lambda, captures);
         context.lambdaMethods().add(new LambdaMethod(implementationMethodDef, captures));
         var objectDef = Objects.requireNonNull(context.objectDef(), "Object definition is required for lambda generation");

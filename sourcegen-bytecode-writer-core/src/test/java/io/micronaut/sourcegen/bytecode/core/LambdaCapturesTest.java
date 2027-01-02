@@ -52,7 +52,7 @@ class LambdaCapturesTest {
     void leavesOutTheParametersOfTheLambda() {
         var method = MethodDef.builder("apply").addParameter("value", TypeDef.STRING).returns(TypeDef.STRING)
             .build((self, p) -> p.getFirst().stringConcat(OUTER).returning());
-        assertEquals(List.of(OUTER), variables(LambdaCaptures.of(method, exception -> false)));
+        assertEquals(List.of(OUTER), variables(LambdaCaptures.of(method, new CaughtExceptions<>(List.of(), List.of()))));
     }
 
     @Test
@@ -89,9 +89,12 @@ class LambdaCapturesTest {
         StatementDef own = StatementDef.doTry(DECLARE).doCatch(Exception.class, ExpressionDef::returning);
         assertEquals(List.of(), captures(own));
         assertEquals(List.of(caught), captures(own, caught.returning()));
-        // In a catch block for another type it is not the exception of the block
-        assertEquals(List.of(caught), captures(
-            StatementDef.doTry(DECLARE).doCatch(IllegalStateException.class, other -> StatementDef.multi(other.newLocal("other"), caught.returning()))));
+        // In a catch block for another type it is not the exception of the block, unless there is none around the lambda
+        StatementDef other = StatementDef.doTry(DECLARE)
+            .doCatch(IllegalStateException.class, exception -> StatementDef.multi(exception.newLocal("other"), caught.returning()));
+        assertEquals(List.of(caught), variables(capturesIn(List.of(caught), other)));
+        assertEquals(List.of(caught), variables(capturesIn(List.of(new VariableDef.ExceptionVar(ClassTypeDef.of(Error.class))), other)));
+        assertEquals(List.of(), captures(other));
     }
 
     @Test
@@ -159,8 +162,11 @@ class LambdaCapturesTest {
     }
 
     private static List<LambdaCaptures.Capture> capturesIn(List<VariableDef.ExceptionVar> caughtAround, StatementDef... statements) {
-        return LambdaCaptures.of(MethodDef.builder("get").returns(TypeDef.OBJECT).addStatements(List.of(statements)).build(),
-            exception -> caughtAround.stream().anyMatch(exception::isSameVariable));
+        CaughtExceptions<String> around = new CaughtExceptions<>(List.of(), List.of());
+        for (VariableDef.ExceptionVar exception : caughtAround) {
+            around = around.catching(exception, "around");
+        }
+        return LambdaCaptures.of(MethodDef.builder("get").returns(TypeDef.OBJECT).addStatements(List.of(statements)).build(), around);
     }
 
     private static List<VariableDef> variables(List<LambdaCaptures.Capture> captures) {

@@ -882,7 +882,7 @@ final class JdkMethodWriter {
     }
 
     private void writeLambda(ExpressionDef.Lambda lambda) {
-        List<LambdaCaptures.Capture> captures = LambdaCaptures.of(lambda.implementation(), caughtExceptions::declares);
+        List<LambdaCaptures.Capture> captures = LambdaCaptures.of(lambda.implementation(), caughtExceptions);
         List<ParameterDef> parameters = new ArrayList<>();
         for (LambdaCaptures.Capture capture : captures) {
             parameters.add(ParameterDef.builder(capture.name(), capturedType(capture.variable())).build());

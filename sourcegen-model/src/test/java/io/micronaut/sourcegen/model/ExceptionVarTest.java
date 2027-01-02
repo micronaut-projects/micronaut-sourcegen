@@ -17,6 +17,8 @@ package io.micronaut.sourcegen.model;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -68,6 +71,17 @@ class ExceptionVarTest {
         assertFalse(new VariableDef.ExceptionVar(TYPE, "outer").isSameVariable(variable));
         assertEquals(variable, new StatementDef.Try.Catch(TYPE, EMPTY).variable());
         assertEquals(new StatementDef.Try.Catch(TYPE, EMPTY), new StatementDef.Try.Catch(TYPE, EMPTY));
+    }
+
+    @Test
+    void aCatchBlockDeclaresAVariableOfItsType() {
+        var variable = new VariableDef.ExceptionVar(ClassTypeDef.of(SQLException.class), "sql");
+        ClassTypeDef other = ClassTypeDef.of(IOException.class);
+
+        assertEquals("The variable of a catch of java.io.IOException cannot be one of java.sql.SQLException",
+            assertThrows(IllegalArgumentException.class, () -> new StatementDef.Try.Catch(other, EMPTY, variable)).getMessage());
+        // The types need not be the same definition
+        assertSame(variable, new StatementDef.Try.Catch(ClassTypeDef.of("java.sql.SQLException"), EMPTY, variable).variable());
     }
 
     @Test
